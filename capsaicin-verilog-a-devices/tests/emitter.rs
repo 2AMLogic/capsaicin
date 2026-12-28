@@ -7,7 +7,7 @@ use std::io::Write;
 
 mod common;
 
-use capsaicin_verilog_a::graph::{NodeId, NodeKind};
+use capsaicin_verilog_a::graph::{NodeId, NodeKind, MAX_LOOP_ITERATIONS};
 use capsaicin_verilog_a::{Config, EmitError, Lowerer, MemProvider, Model, Parser, Preprocessor};
 
 /// The disciplines of the smoke models, as `disciplines.va` declares them.
@@ -47,6 +47,58 @@ fn refusal(items: &str, analog: &str) -> EmitError {
         Ok(text) => panic!("emitted, refused nothing:\n{text}"),
         Err(error) => error,
     }
+}
+
+/// The loop node of a lowered module.
+fn loop_node(model: &Model) -> NodeId {
+    model
+        .graph
+        .nodes()
+        .iter()
+        .enumerate()
+        .find_map(|(index, node)| match &node.kind {
+            NodeKind::Loop(_) => Some(NodeId::from_index(index)),
+            _ => None,
+        })
+        .expect("a loop")
+}
+
+/// A `while` loop is a Rust `loop` over the carried locals: the test of
+/// the condition and the iteration bound are `if`s that break out of it,
+/// the body's statements are checked inside it, and the locals take their
+/// updated values before the next iteration.
+#[test]
+fn a_while_loop_is_emitted_as_a_rust_loop() {
+    let mut model = lowered(
+        "parameter real count = 3.0; ",
+        "begin : evaluate real acc, i; acc = 0.0; i = 0.0; \
+         while (i < count) begin acc = acc + V(p, n); i = i + 1.0; end \
+         I(p, n) <+ acc; end",
+    );
+    let text = rustfmt(&capsaicin_verilog_a::emit(&mut model, "m.va").unwrap());
+    let id = loop_node(&model);
+    let at = |what: &str| {
+        text.find(what)
+            .unwrap_or_else(|| panic!("{what:?} in\n{text}"))
+    };
+    let locals = at("let mut c");
+    let opened = at("loop {");
+    let bound = at(&format!("if count_{id} >= {MAX_LOOP_ITERATIONS} {{"));
+    let carried = at(&format!("count_{id} += 1;"));
+    let count = at(&format!("let {id}: i32 = count_{id};"));
+    assert!(locals < opened && opened < bound && bound < carried && carried < count);
+    // A lane that runs past the bound is marked invalid, as the block's
+    // other errors do, through the flag of the loop's node: declared
+    // before the loop, set at the bound, and read by the lane's check.
+    assert!(text.contains(&format!("bad_{id} = true;")), "{text}");
+    assert!(
+        text.matches(&format!("bad_{id}")).count() >= 3,
+        "declared, set and read: {text}"
+    );
+    assert!(
+        text.contains("support::invalidate_lane(out, lane);"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -221,6 +273,21 @@ fn a_zero_potential_contribution_is_bound_per_instance() {
     let text = capsaicin_verilog_a::emit(&mut lowered("", "I(p, n) <+ V(p, n);"), "m.va").unwrap();
     assert!(!text.contains("shorts"), "{text}");
     assert!(!text.contains("collapsed"), "{text}");
+}
+
+/// Terminals that shorts join only to each other are tied to a port; a
+/// chain that reaches a terminal the equations hold is left as it is.
+#[test]
+fn floating_terminals_are_tied_to_a_port() {
+    use capsaicin_verilog_a_devices::support::tie_floating;
+    assert_eq!(
+        tie_floating(vec![(2, 3)], &[2, 3, 4]),
+        [(2, 3), (0, 2), (0, 4)]
+    );
+    assert_eq!(
+        tie_floating(vec![(2, 3), (1, 3)], &[2, 3]),
+        [(2, 3), (1, 3)]
+    );
 }
 
 #[test]

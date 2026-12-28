@@ -43,7 +43,7 @@ a crate, the stage is listed under `capsaicin` as its default home.
 | Crate or directory | Holds | Issues |
 |---|---|---|
 | `capsaicin` | The solver trait and its batched entry points; DC, AC and transient analyses (linear AC and transient analyses have landed, #436 and #435); BSIM4 in struct-of-arrays form; the sweep engine. The flattened circuit and MNA assembly with a fixed pattern have landed (#14) | #12, #14, #15, #16, #20 |
-| `capsaicin-verilog-a/` | The rest of the Verilog-A compiler on the compact-model subset: the models #25's inventory adds ([`verilog-a.md`](verilog-a.md)). The lexer and the preprocessor (#276), the parser of the smoke-model subset (#277), name resolution and lowering (#278), differentiation (#279), code generation for the resistor and the diode (#280) and `ddt` with the capacitor's charge (#281) have landed | #24, #27, #249 |
+| `capsaicin-verilog-a/` | The rest of the Verilog-A compiler on the compact-model subset: the models #25's inventory adds ([`verilog-a.md`](verilog-a.md)). The lexer and the preprocessor (#276), the parser of the smoke-model subset (#277), name resolution and lowering (#278), differentiation (#279), code generation for the resistor and the diode (#280), `ddt` with the capacitor's charge (#281) and `while` loops (#524) have landed | #24, #27, #249 |
 
 ## Data-flow: one run
 

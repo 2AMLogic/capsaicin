@@ -8,8 +8,14 @@
 //! branch voltage, a parameter or `$temperature`), a constant, an
 //! operator, a call to a mathematical [`Function`], a [`Select`](NodeKind::Select)
 //! for the conditional operator and the merge of an `if`, the
-//! [`Ddt`](NodeKind::Ddt) analog operator, or a [`NetSum`](NodeKind::NetSum)
-//! of signed branch terms. Parentheses are gone, integer and
+//! [`Ddt`](NodeKind::Ddt) analog operator, a [`NetSum`](NodeKind::NetSum)
+//! of signed branch terms, or a `while` loop (LRM 5.9.1) in three parts: a
+//! [`Carried`](NodeKind::Carried) placeholder for each variable the body
+//! assigns, which the condition and the body read as the value current at
+//! the test; the [`Loop`](NodeKind::Loop) node that closes the body and
+//! runs it, whose value is the number of iterations it executed; and a
+//! [`LoopResult`](NodeKind::LoopResult) for each carried variable still in
+//! scope after the loop. Parentheses are gone, integer and
 //! real arithmetic are kept apart by explicit conversions
 //! ([`ToReal`](NodeKind::ToReal), [`ToInteger`](NodeKind::ToInteger)), and a
 //! variable that is assigned again is a new node, so a value read at a
@@ -32,11 +38,15 @@
 //! one direction of the voltage inputs, by the forward-mode rules of
 //! [`diff`](crate::diff), which also splits the flows of a model into a
 //! resistive part and a charge and gives their Jacobian.
+//! A loop runs at most [`MAX_LOOP_ITERATIONS`] iterations at one operating
+//! point; one still running its test beyond that is
+//! [`EvalError::IterationBound`].
 //! The rules come from the Verilog-AMS
 //! language reference manual, version 2.4.0 ([`docs/sources.md`]): clause
 //! 3.2 for integer arithmetic and the initial value of a variable, 4.2.1 for
 //! the conversions and the integer division, 4.2.4 for the modulus, 4.3 for
-//! the functions, 4.5.3 for `ddt` and 9.15 for `$vt`.
+//! the functions, 4.5.3 for `ddt`, 5.9.1 for the `while` loop and 9.15 for
+//! `$vt`.
 //!
 //! [`docs/sources.md`]: https://github.com/2AMLogic/capsaicin/blob/main/docs/sources.md
 
@@ -47,6 +57,70 @@ use crate::ast::{BinaryOp, Site, UnaryOp};
 use crate::diff::FlowParts;
 use crate::diff::Slope;
 use crate::source::Span;
+
+/// The most iterations a `while` loop executes at one operating point.
+///
+/// A loop whose test is still true after this many iterations has no value:
+/// [`EvalError::IterationBound`] names it in the interpreter, and the emitted
+/// block marks its lane invalid. The bound is a limit on a loop that cannot
+/// exit, not a cost: a loop that exits runs as many iterations as its test
+/// asks for, and one that exits exactly here is fine.
+pub const MAX_LOOP_ITERATIONS: usize = 10_000;
+
+/// A statement or condition that executes when its enclosing path is active.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StatementCheck {
+    /// The condition that must be nonzero for the statement to execute.
+    pub guard: Option<NodeId>,
+    /// The value the statement computes.
+    pub value: NodeId,
+    /// The assignment site when the value is an updated branch flow.
+    pub branch_assignment: Option<Span>,
+}
+
+/// One variable a `while` loop carries: a variable its body assigns, which
+/// the test and the body read as the value current at each test (LRM 5.9.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Carried {
+    /// The node the condition and the body read the variable through.
+    pub placeholder: NodeId,
+    /// The value the variable has on entry to the loop.
+    pub initial: NodeId,
+    /// The value the variable has after one execution of the body.
+    pub updated: NodeId,
+}
+
+/// A `while` loop: `while (condition) body`, executed as the LRM says, by
+/// testing before each execution and exiting on a false test.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Loop {
+    /// The index of the first node of the loop: of its placeholders, of its
+    /// condition when the condition reads one, and of its body. Every node
+    /// from here up to the loop's own is evaluated again on each iteration.
+    pub first: usize,
+    /// The variables the body assigns, in the order of their placeholders.
+    pub carried: Vec<Carried>,
+    /// The test: the body runs while this is nonzero.
+    pub condition: NodeId,
+    /// The statements of the body in order, each executed when its guard,
+    /// if it has one, is nonzero.
+    pub checks: Vec<StatementCheck>,
+}
+
+impl Loop {
+    /// Applies `operand` to every node the loop reads.
+    pub fn each_operand(&self, mut operand: impl FnMut(NodeId)) {
+        for carried in &self.carried {
+            operand(carried.initial);
+            operand(carried.updated);
+        }
+        operand(self.condition);
+        for check in &self.checks {
+            check.guard.iter().copied().for_each(&mut operand);
+            operand(check.value);
+        }
+    }
+}
 
 /// A value of the graph, or of a parameter: an integer, a real or a string
 /// (LRM clause 3).
@@ -323,6 +397,24 @@ pub enum NodeKind {
     },
     /// `ddt(x)`, the time derivative of `x` (LRM 4.5.3).
     Ddt(NodeId),
+    /// A variable carried through a `while` loop: at each test, the value
+    /// the variable had on entry to the loop, or after the last executed
+    /// iteration. It is the `index`th [`Carried`] of the [`Loop`](NodeKind::Loop)
+    /// that lists it, and nothing but that loop's condition and body read it.
+    Carried {
+        index: usize,
+    },
+    /// `while (condition) body` (LRM 5.9.1). Its value is the number of
+    /// iterations it executed at the operating point. It comes after its
+    /// condition and its body, and runs them.
+    Loop(Box<Loop>),
+    /// The value of the `index`th carried variable of loop `of` after the
+    /// loop exits: its entry value when the first test is false, else its
+    /// value after the last iteration.
+    LoopResult {
+        of: NodeId,
+        index: usize,
+    },
     /// `$simparam(name [, fallback])` (LRM 9.15): the real value of the
     /// simulation parameter `name` names, or the `fallback` when the
     /// simulator supplies none and a fallback is written.
@@ -374,6 +466,22 @@ impl NodeKind {
                 *otherwise = remap(*otherwise);
             }
             Self::Simparam { fallback, .. } => *fallback = fallback.map(remap),
+            Self::Carried { .. } => {}
+            // `first` is a position rather than an operand: the caller moves
+            // it with `Graph::set_loop_first`.
+            Self::Loop(this) => {
+                for carried in &mut this.carried {
+                    carried.placeholder = remap(carried.placeholder);
+                    carried.initial = remap(carried.initial);
+                    carried.updated = remap(carried.updated);
+                }
+                this.condition = remap(this.condition);
+                for check in &mut this.checks {
+                    check.guard = check.guard.map(&mut remap);
+                    check.value = remap(check.value);
+                }
+            }
+            Self::LoopResult { of, .. } => *of = remap(*of),
         }
     }
 
@@ -385,6 +493,8 @@ impl NodeKind {
             | NodeKind::Integer(_)
             | NodeKind::Real(_)
             | NodeKind::SimparamAbsent { .. } => {}
+            // A loop sets its carried variables before it reads the body.
+            NodeKind::Carried { .. } => {}
             NodeKind::Unary(_, a)
             | NodeKind::ToReal(a)
             | NodeKind::ToInteger(a)
@@ -406,6 +516,8 @@ impl NodeKind {
                 operand(*then);
                 operand(*otherwise);
             }
+            NodeKind::Loop(this) => this.each_operand(operand),
+            NodeKind::LoopResult { of, .. } => operand(*of),
         }
     }
 }
@@ -492,6 +604,15 @@ impl Graph {
                     && self.nodes[then.0].constant
                     && self.nodes[otherwise.0].constant
             }
+            NodeKind::Loop(this) => {
+                let mut constant = true;
+                this.each_operand(|operand| constant &= self.nodes[operand.0].constant);
+                constant
+            }
+            NodeKind::LoopResult { of, .. } => self.nodes[of.0].constant,
+            NodeKind::Carried { .. } => {
+                unreachable!("a carried variable is pushed by `Graph::carried`")
+            }
             // A simulation parameter can change during an analysis, as
             // gmin does under gmin stepping and as the iteration number
             // does at every step (LRM 4.5.14).
@@ -539,7 +660,9 @@ impl Graph {
     }
 
     /// Drops every node from index `len` on. No remaining node reads one of
-    /// them, since a node comes after the nodes it reads.
+    /// them, since a node comes after the nodes it reads: the placeholders,
+    /// condition and body of a loop come before its [`Loop`](NodeKind::Loop)
+    /// node, which comes before its results.
     pub(crate) fn truncate(&mut self, len: usize) {
         self.nodes.truncate(len);
     }
@@ -549,6 +672,29 @@ impl Graph {
     /// expression boundaries, so the lowerer supplies this distinction.
     pub(crate) fn require_all_operands(&mut self, id: NodeId) {
         self.nodes[id.0].short_circuit = false;
+    }
+
+    /// Moves the start of the loop at `id`, after lowering has rebuilt the
+    /// graph.
+    pub(crate) fn set_loop_first(&mut self, id: NodeId, first: usize) {
+        if let NodeKind::Loop(this) = &mut self.nodes[id.0].kind {
+            this.first = first;
+        }
+    }
+
+    /// A variable carried through a loop, the `index`th of the loop that
+    /// lists it: of type `ty`, and `constant` when the value it enters the
+    /// loop with cannot change during a simulation.
+    pub(crate) fn carried(&mut self, index: usize, ty: Type, constant: bool, site: Site) -> NodeId {
+        let id = NodeId(self.nodes.len());
+        self.nodes.push(Node {
+            kind: NodeKind::Carried { index },
+            ty,
+            constant,
+            short_circuit: false,
+            site,
+        });
+        id
     }
 
     /// An integer constant.
@@ -597,14 +743,59 @@ impl Graph {
     /// The value of every node at the operating point `inputs`, including
     /// inactive arms and unused defaults. For just the model outputs use
     /// [`Model::operating_point`](crate::lower::Model::operating_point).
+    ///
+    /// A loop runs here as it does in the model, and the nodes of its body
+    /// then show the values they take at the exit test, with the carried
+    /// variables at the values they leave the loop with: a body that leaves
+    /// its domain there is an error of this inspection only, as an unselected
+    /// arm of a `Select` is, and a loop that exceeds
+    /// [`MAX_LOOP_ITERATIONS`] is one too.
     pub fn evaluate(&self, inputs: &Inputs<'_>) -> Result<Vec<Value>, EvalError> {
-        let mut values = Vec::with_capacity(self.nodes.len());
+        Ok(self.inspect(inputs, None)?.0)
+    }
+
+    /// The value of every node, and along `direction` the derivative of
+    /// every real node, with every operand evaluated as this graph's
+    /// inspection does: in index order, inactive arms included, and each
+    /// loop run when its first node is reached.
+    pub(crate) fn inspect(
+        &self,
+        inputs: &Inputs<'_>,
+        direction: Option<Vec<f64>>,
+    ) -> Result<(Vec<Value>, Vec<Slope>), EvalError> {
+        let mut evaluation = Evaluation {
+            graph: self,
+            values: vec![None; self.len()],
+            direction,
+            slopes: vec![Slope::default(); self.len()],
+            eager: true,
+            exits: HashMap::new(),
+        };
+        // Loops whose body starts at each index, outermost first: the one
+        // with the later node encloses the other when both start together.
+        let mut starts: Vec<(usize, NodeId)> = Vec::new();
         for (index, node) in self.nodes.iter().enumerate() {
-            let id = NodeId(index);
-            let value = self.evaluate_node(node, |id| &values[id.0], inputs, id)?;
-            values.push(value);
+            if let NodeKind::Loop(this) = &node.kind {
+                starts.push((this.first, NodeId(index)));
+            }
         }
-        Ok(values)
+        starts.sort_unstable_by_key(|(first, id)| (*first, std::cmp::Reverse(*id)));
+        for index in 0..self.len() {
+            while starts.first().is_some_and(|(first, _)| *first == index) {
+                let (_, id) = starts.remove(0);
+                evaluation.read(id, inputs)?;
+            }
+            let id = NodeId(index);
+            if evaluation.values[index].is_none() {
+                evaluation.read(id, inputs)?;
+            }
+        }
+        let values = evaluation
+            .values
+            .into_iter()
+            .map(|value| value.expect("every node inspected"))
+            .collect();
+        Ok((values, evaluation.slopes))
     }
 
     /// Cache only completed nodes. Parameter expressions can share this
@@ -615,6 +806,8 @@ impl Graph {
             values: vec![None; self.len()],
             direction: None,
             slopes: Vec::new(),
+            eager: false,
+            exits: HashMap::new(),
         }
     }
 
@@ -628,6 +821,8 @@ impl Graph {
             values: vec![None; self.len()],
             direction: Some(direction),
             slopes: vec![Slope::default(); self.len()],
+            eager: false,
+            exits: HashMap::new(),
         }
     }
 
@@ -885,6 +1080,11 @@ impl Graph {
                 }
             }
             NodeKind::Ddt(_) => Value::Real(0.0),
+            // A loop sets its carried variables before it reads its body,
+            // and its results when it exits.
+            NodeKind::Carried { .. } | NodeKind::Loop(_) | NodeKind::LoopResult { .. } => {
+                unreachable!("a node of a loop is evaluated by the loop")
+            }
         };
         // The next operation dispatches on the value's type. Reject a
         // mismatched input or operation here, at the node that produced it.
@@ -927,6 +1127,12 @@ pub(crate) struct Evaluation<'a> {
     direction: Option<Vec<f64>>,
     /// The derivative of each node read so far along `direction`.
     slopes: Vec<Slope>,
+    /// Whether every operand is read, as [`Graph::evaluate`] does, or only
+    /// those the selected path reads, as [`Model::operating_point`] does.
+    eager: bool,
+    /// The value, and the derivative when there is a direction, of each
+    /// carried variable at the exit of every loop that has run, by loop node.
+    exits: HashMap<NodeId, Vec<(Value, Option<Slope>)>>,
 }
 
 impl Evaluation<'_> {
@@ -939,15 +1145,12 @@ impl Evaluation<'_> {
             }
             let node = self.graph.node(id);
             let missing = |id: &NodeId| self.values[id.0].is_none();
+            let short = node.short_circuit && !self.eager;
             let next = match &node.kind {
                 NodeKind::Unary(_, a) | NodeKind::ToReal(a) | NodeKind::ToInteger(a) => Some(*a),
                 NodeKind::Binary(op, a, b) => match &self.values[a.0] {
                     None => Some(*a),
-                    Some(left)
-                        if node.short_circuit && decided_logical_value(*op, left).is_some() =>
-                    {
-                        None
-                    }
+                    Some(left) if short && decided_logical_value(*op, left).is_some() => None,
                     Some(_) => Some(*b),
                 },
                 NodeKind::Call(_, args) | NodeKind::NetSum(args) => {
@@ -964,9 +1167,7 @@ impl Evaluation<'_> {
                     condition,
                     then,
                     otherwise,
-                } if !node.short_circuit => {
-                    [*condition, *then, *otherwise].into_iter().find(missing)
-                }
+                } if !short => [*condition, *then, *otherwise].into_iter().find(missing),
                 NodeKind::Select {
                     condition,
                     then,
@@ -979,6 +1180,30 @@ impl Evaluation<'_> {
                 // At an operating point ddt is zero, but its argument is still
                 // evaluated, and can be in error (LRM 4.5.3).
                 NodeKind::Ddt(a) => Some(*a),
+                // A loop is run as a unit when it is reached.
+                NodeKind::Loop(_) => {
+                    stack.pop();
+                    self.run_loop(id, inputs)?;
+                    continue;
+                }
+                NodeKind::LoopResult { of, index } => {
+                    if self.values[of.0].is_none() {
+                        Some(*of)
+                    } else {
+                        let (value, slope) = self.exits[of][*index].clone();
+                        self.values[id.0] = Some(value);
+                        if let Some(slope) = slope {
+                            self.slopes[id.0] = slope;
+                        }
+                        stack.pop();
+                        continue;
+                    }
+                }
+                // The loop sets each carried variable before it reads
+                // anything that reads it.
+                NodeKind::Carried { .. } => {
+                    unreachable!("a loop sets its carried variables before it reads the body")
+                }
                 // The fallback is evaluated whether or not the simulator
                 // supplies the parameter, so an error in it is reported.
                 NodeKind::Simparam { fallback, .. } => *fallback,
@@ -1013,6 +1238,88 @@ impl Evaluation<'_> {
         self.read(root, inputs)?;
         debug_assert!(self.direction.is_some(), "a derivative needs a direction");
         Ok(self.slopes[root.0].value())
+    }
+
+    /// Runs the loop `id` as the LRM says (5.9.1): test the condition, run
+    /// the body while it is true, exit when it is false. Each carried
+    /// variable enters with its initial value and leaves each iteration
+    /// with its updated one. The nodes of the body are evaluated again on
+    /// every iteration, with the derivatives along the direction, so the
+    /// derivative of a result is the chain rule over the iterations that
+    /// ran: it is the derivative of the loop where a small change of the
+    /// inputs leaves the number of iterations unchanged.
+    fn run_loop(&mut self, id: NodeId, inputs: &Inputs<'_>) -> Result<(), EvalError> {
+        let NodeKind::Loop(this) = &self.graph.node(id).kind else {
+            unreachable!("a loop node");
+        };
+        let slopes = self.direction.is_some();
+        let mut current = Vec::with_capacity(this.carried.len());
+        for carried in &this.carried {
+            self.read(carried.initial, inputs)?;
+            current.push((
+                self.values[carried.initial.0]
+                    .clone()
+                    .expect("the initial value"),
+                slopes.then(|| self.slopes[carried.initial.0].clone()),
+            ));
+        }
+        let mut count: usize = 0;
+        loop {
+            // Everything the body computes is the previous iteration's until
+            // it is read again.
+            for value in &mut self.values[this.first..id.index()] {
+                *value = None;
+            }
+            if slopes {
+                for slope in &mut self.slopes[this.first..id.index()] {
+                    *slope = Slope::default();
+                }
+            }
+            for (carried, (value, slope)) in this.carried.iter().zip(&current) {
+                self.values[carried.placeholder.0] = Some(value.clone());
+                if let Some(slope) = slope {
+                    self.slopes[carried.placeholder.0] = slope.clone();
+                }
+            }
+            if self.read(this.condition, inputs)?.is_zero() {
+                break;
+            }
+            if count >= MAX_LOOP_ITERATIONS {
+                return Err(EvalError::IterationBound {
+                    node: id,
+                    span: self.graph.node(id).site.start,
+                });
+            }
+            for check in &this.checks {
+                if let Some(guard) = check.guard {
+                    if self.read(guard, inputs)?.is_zero() {
+                        continue;
+                    }
+                }
+                let value = self.read(check.value, inputs)?;
+                if let Some(span) = check.branch_assignment {
+                    finite_flow(value, check.value, span)?;
+                }
+            }
+            let mut next = Vec::with_capacity(this.carried.len());
+            for carried in &this.carried {
+                self.read(carried.updated, inputs)?;
+                next.push((
+                    self.values[carried.updated.0]
+                        .clone()
+                        .expect("the updated value"),
+                    slopes.then(|| self.slopes[carried.updated.0].clone()),
+                ));
+            }
+            current = next;
+            count += 1;
+        }
+        self.exits.insert(id, current);
+        self.values[id.0] = Some(Value::Integer(i32::try_from(count).unwrap_or(i32::MAX)));
+        if slopes {
+            self.slopes[id.0] = Slope::default();
+        }
+        Ok(())
     }
 }
 
@@ -1076,6 +1383,24 @@ fn write_node(kind: &NodeKind, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             otherwise,
         } => write!(f, "(?: {condition} {then} {otherwise})"),
         NodeKind::Ddt(a) => write!(f, "(ddt {a})"),
+        NodeKind::Carried { index } => write!(f, "(carried {index})"),
+        NodeKind::Loop(this) => {
+            write!(f, "(while {}", this.condition)?;
+            for carried in &this.carried {
+                write!(f, " {}", carried.updated)?;
+            }
+            f.write_str(")")
+        }
+        NodeKind::LoopResult { of, index } => write!(f, "(after {of} {index})"),
+    }
+}
+
+/// A reached branch assignment must be finite (LRM 7.3.2.1).
+pub(crate) fn finite_flow(value: Value, node: NodeId, span: Span) -> Result<Value, EvalError> {
+    if value.to_real().is_finite() {
+        Ok(value)
+    } else {
+        Err(EvalError::NonFiniteFlow { node, span })
     }
 }
 
@@ -1162,6 +1487,10 @@ pub enum EvalError {
     /// although `ddt` of it is zero at an operating point. The span locates
     /// the charge in the source.
     NonFiniteCharge { node: NodeId, span: Span },
+    /// A `while` loop was still running its test after
+    /// [`MAX_LOOP_ITERATIONS`] iterations. The span locates the loop in the
+    /// source.
+    IterationBound { node: NodeId, span: Span },
     /// A `$simparam` call names a simulation parameter the inputs do not
     /// supply, and writes no fallback (LRM 9.15).
     MissingSimparam { node: NodeId, name: String },
@@ -1203,6 +1532,11 @@ impl fmt::Display for EvalError {
             EvalError::Ddt(id) => write!(
                 f,
                 "the derivative at {id} reads ddt, which has no derivative with respect to the voltages at an operating point: split the flow into its resistive part and its charge"
+            ),
+            EvalError::IterationBound { node, span } => write!(
+                f,
+                "the 'while' loop at {node} was still running after {MAX_LOOP_ITERATIONS} iterations (source file {}, byte {})",
+                span.file, span.start
             ),
             EvalError::NonFiniteDerivative { node, span } => write!(
                 f,

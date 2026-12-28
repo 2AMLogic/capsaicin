@@ -734,6 +734,17 @@ compact model the oracle compiles.
   lowering, each at a position found in the input's own text, including a
   diagnostic in text a macro brought, with its invocation notes, a run
   with several problems in source order and the limit of 100.
+- `tests/loops.rs` lowers `while` loops written in the test and runs them
+  through `Model::operating_point`: the shape of the loop in the graph,
+  zero, one and several iterations against a hand-computed sum with the
+  loop-carried values after exit, a condition that reads the carried
+  value, a literal condition, the iteration bound at exactly
+  `MAX_LOOP_ITERATIONS` and one iteration more, a loop behind a false
+  condition and a body in error that no iteration reaches, a loop in a
+  loop, a scaling loop under a conditional, the derivative through a loop
+  against a central difference and the slope of a voltage-dependent
+  carried value, a loop that reads `ddt`, the inspection of every node,
+  and an `if` inside the body.
 - `tests/parser.rs` is the tree of short inputs written in the test:
   ordered ports, the ANSI header, branches and their endpoints, parameter
   and variable declarations, every form of range with `inf`, statement
@@ -891,9 +902,9 @@ value:
 
 #### The constructs of the quasi-static PSP
 
-**Status, 2026-12-28 (#282, #522, #523, #525).** The parser and the name resolution read
-the module the oracle compiles, and the lowering reads its instance inputs
-and its noise functions. The input is `psp103.va` of
+**Status, 2026-12-28 (#282, #522, #523, #524, #525).** The parser and the name
+resolution read the module the oracle compiles, and the lowering reads it
+with no diagnostic left. The input is `psp103.va` of
 `IHP-GmbH/IHP-Open-PDK` at `e73adb4045731ddec21634146d536380057f6a26`
 (`PSP_REF` in [`tools/oracle/osdi.lock`](../tools/oracle/osdi.lock)), the
 top file of `ihp-sg13g2/libs.tech/verilog-a/psp103/`, with `psp103/` and
@@ -919,14 +930,11 @@ and `tests/pinned_models.rs` holds its output to the committed list.
   (`DTEMP` for `TRISE`, `TREF` for `TR`), the names of the loop's
   condition and body bind, and no diagnostic of the run is an unresolved
   name, a type error or a range problem.
-- **One diagnostic remains for #283.** The `while` loop in the scaling
-  block is the only unsupported construct in this module. The seven zero
-  potential contributions from the collapsible-resistance macro and the
-  flow read `I(NOII)` lower since #525. The 14 `white_noise` calls, two
-  `flicker_noise` calls, two `$mfactor` reads, one `$simparam` call and 34
-  `$param_given` calls of #522 lower, as do the 50 `ddx` calls of #523.
-  The other three top files (NQS, the self-heating module and JUNCAP) also parse
-  cleanly. The same command reports only `unsupported_operation` and
+- **No diagnostic remains.** The stress-scaling `while` loop (#524), the
+  instance inputs and noise functions (#522), the 50 `ddx` calls (#523), and
+  the seven zero potential contributions and the flow read `I(NOII)` (#525)
+  lower. The other three top files (NQS, the self-heating module and JUNCAP)
+  also parse cleanly. The same command reports only `unsupported_operation` and
   `implicit_equation` across those inputs. The pinned lowerer test covers
   the quasi-static module.
 - **The 50 `ddx` calls lower (#523).** Each is the derivative of a
@@ -944,8 +952,8 @@ What each construct does:
 | `aliasparam name = parameter;` | an item of the module, one alias per declaration, attributes allowed (3.4.7, A.2.1.1); in a block it is a diagnostic | the alias is a name of the module's scope, so any other declaration of that name is `duplicate_symbol`; the parameter it names is resolved once every module-level declaration is read, so either order of declaration works, several aliases may name one parameter, and a `localparam` or a string parameter can be named. An alias of an unknown name is `unknown_symbol`, of a net, a variable, a branch or another alias `invalid_declaration`. `Model::aliases` lists them and `Model::alias` gives the parameter |
 | an alias in the equations | as written | `invalid_type`: the LRM asks the equations to name a parameter by its original name, not by its alias, so an alias has no value, cannot be assigned, and hides an access function of the same name as a parameter does. The message names the parameter |
 | `aliasparam name = $mfactor;` | a hierarchical parameter system function is a legal target (3.4.7, 9.18); another system function is `invalid_declaration` | the alias names the multiplier of the instance, for overriding it: `Model::mfactor_aliases` lists them and a generated block takes the name for `$mfactor`. An alias of `$xposition`, `$yposition`, `$angle`, `$hflip` or `$vflip` is `unsupported_operation`: the function is not lowered, so neither is its alias |
-| `while (c) s` | a statement (5.9.1, A.6.8) | `unsupported_operation` at `while`: the graph has no loop and evaluates each statement once. The resolver checks the condition and body and tracks how writes can affect later iterations and statements after the loop. A variable is definitely assigned after the loop only if it was assigned on entry or the first iteration is known to execute and assigns it on every path. A contribution in the body or `ddt` in the condition or body is `unsupported_operation` (5.9, 4.5.15) |
-| `ddx(expr, probe)` | a call to a reserved word | exactly two arguments; the first a numeric expression and the second a scalar node potential, a branch to ground such as `V(a)` or `potential(a)` (4.5.6, Syntax 4-3). The probe is resolved as any signal access is, but a net it names to ground gets no voltage input. The derivative lowers to a subgraph of ordinary nodes ("Derivatives" below). A branch flow is a probe the LRM allows and the graph has no input for: `unsupported_operation` at the probe. `V(a, b)` and a named branch over two nets are `invalid_type`. A `ddx` may stand in a conditional or a loop, as it keeps no state (4.5.15); as an analog operator it makes a `&&`, `\|\|` or `?:` around it evaluate every operand (4.2.3). A real remainder under a `ddx` is `unsupported_operation` at the remainder |
+| `while (c) s` | a statement (5.9.1, A.6.8) | lowered to a loop of the graph ("The graph" below): the test runs before each execution of the body, which runs zero, one or more times. A variable the body assigns is carried through it and is the loop's result after it. A variable is definitely assigned after the loop only if it was assigned on entry or the first test is a literal true and the body assigns it on every path; a variable assigned only in a loop that can be skipped is refused at a later read, as one that may need a retained value. A contribution in the body or `ddt` in the condition or body is `unsupported_operation` where it stands (5.9, 4.5.15) |
+| `ddx(expr, probe)` | a call to a reserved word | exactly two arguments; the first a numeric expression and the second a scalar node potential, a branch to ground such as `V(a)` or `potential(a)` (4.5.6, Syntax 4-3). The probe is resolved as any signal access is, but a net it names to ground gets no voltage input. The derivative lowers to a subgraph of ordinary nodes ("Derivatives" below). A branch flow is a probe the LRM allows and the graph has no input for: `unsupported_operation` at the probe. `V(a, b)` and a named branch over two nets are `invalid_type`. A `ddx` may stand in a conditional or a loop as it keeps no state (4.5.15). A completed loop can supply a value held fixed with respect to the probe. A live carried value or a loop that depends on the probe gives `unsupported_operation` at the `ddx` call. As an analog operator it makes a `&&`, `\|\|` or `?:` around it evaluate every operand (4.2.3). A real remainder under a `ddx` is `unsupported_operation` at the remainder |
 | `white_noise(pwr [, name])`, `flicker_noise(pwr, exp [, name])` | calls to a reserved word | one or two, two or three arguments, whose names resolve; the optional name is a string literal (4.6.4). The source is zero: it is active in a small-signal noise analysis only (4.6.4), which the graph does not evaluate, and the nodes its arguments built are dropped after their names resolve |
 | `$mfactor` | a system function | takes no argument, and is an input of the graph, `Input::Mfactor`, the multiplier of the instance (9.18), 1.0 for one instance. Every contribution to a branch flow is multiplied by it, as the simulator applies that scaling automatically and no model can turn it off (6.3.6); a model that multiplies by `$mfactor` itself is scaled twice, which the lowering does not detect |
 | `$simparam(name [, fallback])` | a system function | one or two arguments; the first a string literal or a string parameter, the fallback a number (9.15). The call is a node that reads the simulation parameters of `Inputs`: a supplied value wins, an absent one takes the fallback, and a call naming an absent parameter with no fallback has no operating point, with `EvalError::MissingSimparam` naming it |
@@ -1034,7 +1042,11 @@ of the access and excludes parallel branches. Inside the model the read is
 per instance. The circuit-facing contribution applies the multiplier once
 (LRM 6.3.6). A dependency cycle between flow equations, or a flow the
 circuit determines for a probe, a potential source or a port branch,
-produces a positioned `implicit_equation` diagnostic.
+produces a positioned `implicit_equation` diagnostic. So does a read in or
+through a `while` loop of a contribution written after the loop's nodes.
+`ddx` of an expression that reads a flow is `unsupported_operation`: the
+flow is a probe of its own, which `ddx` holds fixed (LRM 4.5.6), and the
+graph keeps no node for it apart from its branch equation.
 
 **Shorts.** Switching a branch between flow and potential discards the
 previous value (LRM 5.6.1.3). The nodes share a potential when the final
@@ -1108,6 +1120,25 @@ can change during a simulation, and the `Site` of the construct it lowers.
   condition made of literals and parameters it lowers to a `Select` over
   the `Ddt`. A flow that reads `ddt` is split into a resistive part and a
   charge before it is differentiated ("Derivatives" below).
+- A `while` loop (5.9.1) is a `Carried` placeholder for each variable in
+  scope that its body assigns, the nodes of its condition and its body,
+  and a `Loop` node that closes them; a `LoopResult` follows for each
+  carried variable. The condition and the body read a carried variable
+  through its placeholder, whose value at each test is the value the
+  variable had on entry to the loop, or after the last executed
+  iteration. Each carried variable's entry value and the value the body
+  leaves it with are operands of the loop, and the statements of the body
+  are its checks, run once per iteration. The loop runs at most
+  `MAX_LOOP_ITERATIONS`, 10 000, iterations at one operating point; one
+  whose test is still true then is `EvalError::IterationBound` at the
+  loop. The loop's own value is the number of iterations it executed.
+  A loop in a loop carries its own variables, and reads the outer loop's
+  through the outer placeholders. A variable the body declares is local to
+  the loop; a read of it in the body before an assignment is refused as
+  any such read is. After the loop a carried variable is the loop's
+  result, unless the first test is a literal false, when it keeps its
+  entry value. A contribution in the body and `ddt` in the condition or
+  the body are diagnostics where they stand, so neither reaches the graph.
 - `Graph::evaluate` gives every node its value at an operating point, an
   `Inputs`: the voltage of each pair of nets, the value of each parameter,
   the temperature and the constants, and the instance inputs above. It is
@@ -1116,9 +1147,17 @@ can change during a simulation, and the `Site` of the construct it lowers.
   and a reached `ddt` still evaluates its operand, so an error there is
   reported,
   and the inspection of all nodes includes both arms of a `Select`.
+  It runs each loop when the first node of its body is reached, and the
+  nodes of the body then show the values they take at the exit test, with
+  the carried variables at the values they leave the loop with: a body
+  that leaves its domain there is an error of the inspection only, as an
+  unselected arm of a `Select` is.
   `Model::operating_point` evaluates reached conditions, assignments and
   contributions in statement order before reading flows and currents.
-  It executes only the selected path through each `if`. For `&&`, `||` and `?:`,
+  It executes only the selected path through each `if`, and runs a loop
+  when the statement check of its node is reached, so a loop behind a
+  false condition never runs, nor does a body in error that no iteration
+  reaches. For `&&`, `||` and `?:`,
   `Node::short_circuit` records whether the source expression may skip
   operands (4.2.3). When it contains `ddt`, all operands of the operation
   are evaluated, so a division by zero alongside `ddt` is observable even
@@ -1257,6 +1296,17 @@ below is the crate's own except where it cites the LRM.
   (the quotient truncates to zero on both sides) and is undefined at 1 V.
   A nonfinite flow still gives `EvalError::NonFiniteFlow` at the operating
   point before differentiation.
+- **Loops.** A loop is differentiated by running it: each iteration takes
+  the derivative of each carried variable through the body, as the chain
+  rule gives it, so the derivative of a result is that of the iterations
+  that ran. It is the derivative of the loop where a small change of the
+  inputs leaves the number of iterations unchanged; at a bias where the
+  change would add or remove one, the function has no derivative, and
+  the graph gives the slope of the iterations that ran at that bias, as a
+  `Select` gives the slope of the arm it selects at its switching point.
+  A flow that reads a loop whose body reads `ddt` cannot be split, as any
+  other use of `ddt` outside the charge of a flow: `FlowSplitError` names
+  the loop's result. This forward-mode rule is used for Jacobians.
 - **Charges.** `ddt` is zero at the operating point, so no flow shows that
   its charge is undefined. `Model::jacobian` therefore reads every selected
   charge of a flow or a net current and returns it in
@@ -1292,7 +1342,12 @@ below is the crate's own except where it cites the LRM.
   remainder has no derivative here: a `%` over reals under a `ddx` is
   `unsupported_operation` at the remainder. A `Select` in the expression
   keeps its condition and takes the derivative of each arm, so a `ddx`
-  inside an `if` is the derivative of the arm selected. The probe is
+  inside an `if` is the derivative of the arm selected. A completed loop
+  can supply a coefficient held fixed with respect to the probe. This
+  requires the loop's entry values, test, updates and checks to be
+  independent of that probe. When the derivative would need a live
+  carried value or a probe-dependent loop, the lowerer reports
+  `unsupported_operation` at the `ddx` call. The probe is
   resolved as any access is, its checks included, but a net it names to
   ground gets no voltage input: the derivative reads the inputs the
   expression already reads, and a later read of `V(a)` as a value gives
@@ -1512,7 +1567,30 @@ currents and the conductances in the `[field][lane]` layout of
 [`Linearized`]. Nothing walks the graph at evaluation time, and no lane
 reads another, so every lane of a block equals the same instance evaluated
 alone, to the bit; the loop groups lanes in no fixed width, so there is no
-partially occupied last block to check. `evaluate_charge` is written the
+partially occupied last block to check.
+
+**`while` loops.** A loop of the graph is a Rust `loop` per lane. The
+variables it carries and the derivatives a root keeps are locals.
+They are mutable when the body updates their values. The test of the loop
+follows its condition, as three `if`s in the order the
+interpreter runs them: a condition in error marks the lane invalid and
+leaves the loop, a false condition leaves it, and a true one past
+`MAX_LOOP_ITERATIONS`, 10 000, iterations marks the lane invalid and
+leaves it. The body then evaluates as the straight-line code does, the
+statements of the body are checked at its end as the block's are, and the
+carried locals take their updated values before the next iteration. The
+nodes of the body that do not change from one iteration to the next,
+which read no placeholder, are written once before the loop opens, as the
+entry values of the carried variables are. A lane whose first test is
+false leaves the loop at once, so a body that no iteration reaches is
+never evaluated; the other lanes of the same block run on. The loop's
+node is the count of iterations after the loop, and its result reads the
+carried local. `tests/compiled.rs` holds the lanes of three loop modules
+to the graph and to hand-computed values, among them a lane that finishes
+at the bound and one that needs an iteration more, which marks that lane
+alone invalid while a terminating lane beside it keeps its values.
+
+`evaluate_charge` is written the
 same way from the nodes the terminal charges read: the values and derivatives
 of the charge's expression, then the charges and the capacitances in a
 `Charges`. In `evaluate`, the current of a flow at an operating point is its
@@ -1560,6 +1638,8 @@ A string `localparam` that names a simulation parameter is followed to its
 text, or to the string parameter that gives it. A block with a call that
 writes no fallback also has `missing_simparameter(v, lane)`, which repeats
 the lane's evaluation and names the parameter the lane reaches and lacks.
+Inside nested loops it checks the condition at each test and the guarded
+statements on each executed iteration.
 
 A `ddx` needs no rule of its own: the lowering has written it as ordinary
 nodes (`src/derivative.rs`), whose values the block computes like any

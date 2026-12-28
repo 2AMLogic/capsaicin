@@ -56,14 +56,6 @@ fn psp103_preprocesses_without_a_diagnostic() {
     }
 }
 
-/// The only diagnostic left in the pinned quasi-static PSP, with the path
-/// relative to `CAPSAICIN_VA_ROOT`. The instance inputs and noise sources
-/// (#522), the 50 `ddx` calls (#523), the seven collapses and the flow read
-/// `I(NOII)` (#525) all lower. The scaling block still needs a loop (#283).
-const PSP103_REMAINING: &[&str] = &[
-    r#"psp103/PSP103_scaling.include:636:9: error[unsupported_operation]: the 'while' loop is not lowered: the graph has no loop, and evaluates each statement once"#,
-];
-
 #[test]
 #[ignore = "needs CAPSAICIN_VA_ROOT, the verilog-a directory of IHP-Open-PDK at the pinned revision"]
 fn the_quasi_static_psp_parses_and_resolves_to_the_pinned_diagnostics() {
@@ -81,7 +73,7 @@ fn the_quasi_static_psp_parses_and_resolves_to_the_pinned_diagnostics() {
         (106_124, 11)
     );
     // The parser reads the whole module: the two aliases and the loop are
-    // in the tree, not skipped.
+    // in the tree, not skipped, and the loop lowers (#524).
     let tree = Parser::default()
         .parse(stream)
         .unwrap_or_else(|diagnostics| panic!("parse: {diagnostics}"));
@@ -110,15 +102,13 @@ fn the_quasi_static_psp_parses_and_resolves_to_the_pinned_diagnostics() {
     let loops = count_while(&module.items);
     assert_eq!(loops, 1, "one while loop, in the scaling block");
 
-    // The semantic resolution covers the whole module: what is left is
-    // exactly the list above, and nothing else.
-    let diagnostics = Lowerer::new()
+    // The semantic resolution covers the whole module and leaves no
+    // diagnostic: the instance inputs and noise sources (#522), the `ddx`
+    // calls (#523), the loop (#524), and the collapses and the flow read
+    // `I(NOII)` (#525) all lower.
+    Lowerer::new()
         .lower(&tree)
-        .expect_err("the scaling block still contains a while loop");
-    let prefix = format!("{}/", root.to_string_lossy().trim_end_matches('/'));
-    let printed = diagnostics.to_string().replace(&prefix, "");
-    let lines: Vec<&str> = printed.lines().collect();
-    assert_eq!(lines, PSP103_REMAINING, "{diagnostics}");
+        .unwrap_or_else(|diagnostics| panic!("lower: {diagnostics}"));
 }
 
 /// The `while` loops among the analog statements of `items`, nested ones

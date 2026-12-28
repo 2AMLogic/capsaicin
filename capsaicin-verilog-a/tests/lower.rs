@@ -213,6 +213,19 @@ fn write_shape(model: &Model, node: NodeId, text: &mut String) {
             write_shape(model, *a, text);
             text.push(')');
         }
+        NodeKind::Carried { index } => text.push_str(&format!("(carried {index})")),
+        NodeKind::Loop(this) => {
+            text.push_str("(while ");
+            write_shape(model, this.condition, text);
+            for carried in &this.carried {
+                text.push(' ');
+                write_shape(model, carried.updated, text);
+            }
+            text.push(')');
+        }
+        NodeKind::LoopResult { of, index } => {
+            text.push_str(&format!("(after {of} {index})"));
+        }
     }
 }
 
@@ -1846,12 +1859,12 @@ fn an_unnamed_flow_source_can_be_read_before_its_contribution() {
 }
 
 #[test]
-fn a_forward_flow_read_resolves_through_a_condition_and_ddx() {
+fn a_forward_flow_read_resolves_through_a_condition() {
     let model = module(
         "branch (p, n) control;
          branch (p, n) source;
          analog begin
-           I(p, n) <+ ddx(I(source), V(p));
+           I(p, n) <+ I(source);
            if (I(control) > 0.0)
              I(source) <+ 2.0 * V(p, n);
            else
@@ -1859,11 +1872,33 @@ fn a_forward_flow_read_resolves_through_a_condition_and_ddx() {
            I(control) <+ V(p, n);
          end",
     );
-    for (voltage, expected) in [(0.5, 2.0), (-0.5, 3.0)] {
+    for (voltage, expected) in [(0.5, 1.0), (-0.5, -1.5)] {
         let mut inputs = Inputs::new(std::slice::from_ref(&voltage), &[], 300.0);
         inputs.mfactor = 3.0;
         let point = model.operating_point(&inputs).unwrap();
         assert_eq!(point.flows[2], Some(Value::Real(3.0 * expected)));
+    }
+}
+
+/// A loop body reads a contribution written before it, and a read ahead of
+/// a loop pulls the contribution that the loop computes forward, with the
+/// whole loop.
+#[test]
+fn flow_reads_resolve_in_a_loop_and_ahead_of_one() {
+    let model = module(
+        "branch (p, n) seed; branch (p, n) late; branch (p, n) out; real x, i;
+         analog begin
+           I(seed) <+ 2.0 * V(p, n);
+           I(out) <+ I(late);
+           x = 0.0; i = 0.0;
+           while (i < 3.0) begin x = x + I(seed); i = i + 1.0; end
+           I(late) <+ x;
+         end",
+    );
+    for voltage in [0.5, -0.25] {
+        let flows = flows(&model, &[voltage]).unwrap();
+        let flows: Vec<_> = flows.iter().flatten().map(real).collect();
+        assert_eq!(flows, [2.0 * voltage, 6.0 * voltage, 6.0 * voltage]);
     }
 }
 

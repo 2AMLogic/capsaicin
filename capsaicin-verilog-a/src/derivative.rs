@@ -48,10 +48,13 @@
 //!   of a flow and the forward mode refuses, as it refuses any `ddt`.
 //! - The real remainder has no derivative here: it is `Err`, and the
 //!   lowering diagnoses it where it stands.
+//! - The symbolic derivative treats a completed loop as constant when
+//!   none of its dependencies vary with the probe. A probe-dependent loop
+//!   or a live carried value is diagnosed at the `ddx` call.
 //!
 //! [`docs/sources.md`]: https://github.com/2AMLogic/capsaicin/blob/main/docs/sources.md
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{BinaryOp, Site, UnaryOp};
 use crate::graph::{Function, Graph, Input, NodeId, NodeKind, Type};
@@ -65,6 +68,11 @@ pub(crate) struct Derivatives {
     built: HashMap<(NodeId, usize), Option<NodeId>>,
 }
 
+pub(crate) enum DerivativeError {
+    RealRemainder(NodeId),
+    LoopDependency,
+}
+
 impl Derivatives {
     pub(crate) fn new() -> Self {
         Self::default()
@@ -73,19 +81,18 @@ impl Derivatives {
     /// The derivative of `root` with respect to the potential of `net`:
     /// a node appended to the graph of `model`, or `None` when it is zero
     /// by construction. Every node built stands at `site`, the `ddx` call
-    /// that asked for it. `Err` names the node whose derivative has no
-    /// symbolic form.
+    /// that asked for it.
     pub(crate) fn of(
         &mut self,
         model: &mut Model,
         root: NodeId,
         net: usize,
         site: &Site,
-    ) -> Result<Option<NodeId>, NodeId> {
+    ) -> Result<Option<NodeId>, DerivativeError> {
         if let Some(built) = self.built.get(&(root, net)) {
             return Ok(*built);
         }
-        for index in pending(&model.graph, root, net, &self.built) {
+        for index in pending(model, root, net, &self.built)? {
             let id = NodeId::from_index(index);
             let node = model.graph.node(id);
             let (kind, short_circuit) = (node.kind.clone(), node.short_circuit);
@@ -109,11 +116,12 @@ impl Derivatives {
 /// walk, as its operands are done. Use an explicit stack because a chain
 /// of assignments can be arbitrarily deep.
 fn pending(
-    graph: &Graph,
+    model: &Model,
     root: NodeId,
     net: usize,
     built: &HashMap<(NodeId, usize), Option<NodeId>>,
-) -> Vec<usize> {
+) -> Result<Vec<usize>, DerivativeError> {
+    let graph = &model.graph;
     let mut seen = vec![false; graph.len()];
     let mut stack = vec![root];
     while let Some(id) = stack.pop() {
@@ -121,15 +129,67 @@ fn pending(
             continue;
         }
         seen[id.index()] = true;
-        graph
-            .node(id)
-            .kind
-            .each_operand(|operand| stack.push(operand));
+        match &graph.node(id).kind {
+            NodeKind::Carried { .. } => return Err(DerivativeError::LoopDependency),
+            // Check the whole loop, including what decides its iteration
+            // count. Its operands are never differentiated separately.
+            NodeKind::LoopResult { of, .. } => stack.push(*of),
+            NodeKind::Loop(_) if loop_reads_probe(model, id, net) => {
+                return Err(DerivativeError::LoopDependency);
+            }
+            NodeKind::Loop(_) => {}
+            kind => kind.each_operand(|operand| stack.push(operand)),
+        }
     }
-    seen.into_iter()
+    Ok(seen
+        .into_iter()
         .enumerate()
         .filter_map(|(index, seen)| seen.then_some(index))
-        .collect()
+        .collect())
+}
+
+fn voltage_direction(model: &Model, index: usize, net: usize) -> Option<f64> {
+    let voltage = &model.voltages[index];
+    if voltage.plus == net {
+        Some(1.0)
+    } else if voltage.minus == Some(net) {
+        Some(-1.0)
+    } else {
+        None
+    }
+}
+
+/// A loop whose test, updates and checks use no voltage involving the
+/// probe can be held fixed. Following a completed loop reaches the initial
+/// and updated values of its placeholders. A placeholder of an enclosing
+/// loop still being lowered has no graph node describing its updates yet.
+fn loop_reads_probe(model: &Model, root: NodeId, net: usize) -> bool {
+    let mut seen = HashSet::new();
+    let mut carried = HashSet::new();
+    let mut defined = HashSet::new();
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let kind = &model.graph.node(id).kind;
+        match kind {
+            NodeKind::Input(Input::Voltage(index))
+                if voltage_direction(model, *index, net).is_some() =>
+            {
+                return true;
+            }
+            NodeKind::Carried { .. } => {
+                carried.insert(id);
+            }
+            NodeKind::Loop(this) => {
+                defined.extend(this.carried.iter().map(|item| item.placeholder));
+            }
+            _ => {}
+        }
+        kind.each_operand(|operand| stack.push(operand));
+    }
+    !carried.is_subset(&defined)
 }
 
 fn is_zero(graph: &Graph, id: NodeId) -> bool {
@@ -454,7 +514,7 @@ fn differentiate(
     id: NodeId,
     kind: &NodeKind,
     short_circuit: bool,
-) -> Result<Option<NodeId>, NodeId> {
+) -> Result<Option<NodeId>, DerivativeError> {
     if b.model.graph.node(id).ty == Type::Integer {
         return Ok(None);
     }
@@ -462,15 +522,7 @@ fn differentiate(
         // Raising the probe net changes a voltage input by the sign of the
         // terminal the net is.
         NodeKind::Input(Input::Voltage(index)) => {
-            let voltage = &b.model.voltages[*index];
-            let (plus, minus) = (voltage.plus, voltage.minus);
-            if plus == b.net {
-                Some(b.real(1.0))
-            } else if minus == Some(b.net) {
-                Some(b.real(-1.0))
-            } else {
-                None
-            }
+            voltage_direction(b.model, *index, b.net).map(|direction| b.real(direction))
         }
         NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) | NodeKind::ToInteger(_) => {
             None
@@ -520,7 +572,7 @@ fn differentiate(
         },
         NodeKind::Binary(BinaryOp::Power, a, c) => b.power(*a, *c, id),
         // Its derivative at a wrap is not a chain-rule expression.
-        NodeKind::Binary(BinaryOp::Modulo, ..) => return Err(id),
+        NodeKind::Binary(BinaryOp::Modulo, ..) => return Err(DerivativeError::RealRemainder(id)),
         NodeKind::Binary(..) => None,
         NodeKind::Call(Function::Pow, args) => b.power(args[0], args[1], id),
         NodeKind::Call(function, args) => b.call(*function, args, id),
@@ -545,5 +597,9 @@ fn differentiate(
         }
         // ddt(x)' is ddt(x'): the two derivatives commute.
         NodeKind::Ddt(a) => b.d(*a).map(|a| b.push(NodeKind::Ddt(a))),
+        NodeKind::Loop(_) | NodeKind::LoopResult { .. } => None,
+        NodeKind::Carried { .. } => {
+            unreachable!("the operand walk rejects live carried values")
+        }
     })
 }

@@ -19,14 +19,12 @@
 //! functions, 3.12 for branches, 4.2 for the operators and their types, 4.3
 //! for the functions, 4.4 and 5.5 for signal access, 4.5.6 for the
 //! derivative operator, 5.6 for contributions, 5.8 for the conditional
-//! statement and 5.9 for the loops, 4.6.4 for the noise functions and
-//! 9.15, 9.18 and 9.19 for `$simparam`, `$mfactor` and `$param_given`. A
-//! [`ddx`](Self::ddx) lowers to the symbolic derivative of its expression,
-//! a subgraph of ordinary nodes ([`derivative`](crate::derivative)). What
-//! it does not lower is a diagnostic, so nothing the parser accepted is
-//! dropped without one: the constructs it resolves but does not evaluate,
-//! such as [`while`](Self::while_statement) loops, are each named where
-//! they stand.
+//! statement and 5.9.1 for the `while` loop, 4.6.4 for the noise functions
+//! and 9.15, 9.18 and 9.19 for `$simparam`, `$mfactor` and `$param_given`. A
+//! [`ddx`](Self::ddx) lowers to a symbolic derivative subgraph
+//! ([`derivative`](crate::derivative)). A
+//! [`while`](Self::while_statement) loop whose condition and body lower
+//! becomes a [`Loop`](crate::graph::Loop) node.
 //!
 //! A branch is a source when a contribution assigns its potential or its
 //! flow anywhere in the module (LRM 5.4.2.2): a read of a flow source uses its complete branch equation for the
@@ -54,16 +52,15 @@ use crate::ast::{
     ParameterType, Parent, PortDeclaration, RangeKeyword, Site, Statement, StatementKind,
     SyntaxTree, Terminal, UnaryOp, ValueRange, VariableType,
 };
-use crate::derivative::Derivatives;
+use crate::derivative::{DerivativeError, Derivatives};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
 use crate::diff::FlowParts;
 use crate::graph::{
-    EvalError, Evaluation, Function, Graph, Input, Inputs, NodeId, NodeKind, SimparamName, Type,
-    Value,
+    finite_flow, Carried, EvalError, Evaluation, Function, Graph, Input, Inputs, Loop, NodeId,
+    NodeKind, SimparamName, StatementCheck, Type, Value,
 };
 use crate::lexer::{self, Base};
 use crate::preprocess::{Invocation, MAX_DIAGNOSTICS};
-use crate::source::Span;
 
 /// Resolves the names of a [`SyntaxTree`] and lowers its modules.
 ///
@@ -793,15 +790,6 @@ pub struct Model {
     pub(crate) discarded_flows: Vec<NodeId>,
 }
 
-/// A statement or condition that executes when its enclosing path is active.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct StatementCheck {
-    pub(crate) guard: Option<NodeId>,
-    pub(crate) value: NodeId,
-    /// The assignment site when the value is an updated branch flow.
-    pub(crate) branch_assignment: Option<Span>,
-}
-
 /// A net of the module.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Net {
@@ -1272,13 +1260,6 @@ struct BranchState {
     short: Option<Collapse>,
 }
 
-/// Values that need the final equations before they can enter the graph.
-#[derive(Clone, Copy)]
-enum Deferred {
-    Flow(Access),
-    Ddx { value: NodeId, net: usize },
-}
-
 /// Why the second argument of a `ddx` is no probe (LRM 4.5.6).
 const DDX_PROBE: &str = "the second argument of ddx must be a scalar node potential or a branch flow, such as V(a) or I(a, b) (LRM 4.5.6)";
 
@@ -1295,15 +1276,17 @@ struct ModelRun<'a, 'b> {
     /// The contributions of each open statement list, innermost last.
     frames: Vec<Vec<Contribution>>,
     sources: Vec<BranchState>,
-    deferred: Vec<(NodeId, Deferred)>,
+    /// Flow reads that wait for the final branch equations, by node.
+    deferred: Vec<(NodeId, Access)>,
     /// The conditions that must hold to execute the current statement.
     guard: Option<NodeId>,
     variables: Vec<VariableUsage>,
     /// How many conditionals whose condition can change during a
     /// simulation enclose what is being lowered (LRM 4.5.15).
     conditionals: usize,
-    /// How many `while` loops enclose what is being lowered (LRM 5.9).
-    loops: usize,
+    /// The `while` loops that enclose what is being lowered, innermost
+    /// last (LRM 5.9). Empty outside every loop.
+    loop_runs: Vec<LoopRun>,
     /// Number of analog operators lowered. Comparing this before and after
     /// an expression detects operators in its syntax, even in nested calls.
     analog_operators: usize,
@@ -1331,6 +1314,31 @@ struct ModelRun<'a, 'b> {
     quiet: bool,
     /// The symbolic derivatives built for the `ddx` calls so far.
     derivatives: Derivatives,
+}
+
+/// A `while` loop whose body is being lowered.
+struct LoopRun {
+    /// The variables the loop carries or was to carry, in the order of
+    /// their placeholders.
+    carried: Vec<Pending>,
+    /// The statements of the body, in order.
+    checks: Vec<StatementCheck>,
+}
+
+/// A variable a loop carries while its body is being lowered.
+struct Pending {
+    /// The variable's index in `ModelRun::variables`.
+    variable: usize,
+    /// Where the variable's binding stands in `names`.
+    position: usize,
+    /// The node the test and the body read the variable through, or `None`
+    /// when its entry value has no node and it is not carried.
+    placeholder: Option<NodeId>,
+    /// The variable's binding on entry to the loop.
+    entry: VariableValue,
+    /// The writes the body starts from: it assigns the variable when the
+    /// count has grown.
+    writes: usize,
 }
 
 /// What lowering an expression changes, for [`ModelRun::discard_to`].
@@ -1392,7 +1400,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             guard: None,
             variables: Vec::new(),
             conditionals: 0,
-            loops: 0,
+            loop_runs: Vec::new(),
             analog_operators: 0,
             constant: None,
             temperature: None,
@@ -1433,7 +1441,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             | EvalError::Ddt(id)
             | EvalError::NonFiniteFlow { node: id, .. }
             | EvalError::NonFiniteDerivative { node: id, .. }
-            | EvalError::NonFiniteCharge { node: id, .. } => (id, "has no value"),
+            | EvalError::NonFiniteCharge { node: id, .. }
+            | EvalError::IterationBound { node: id, .. } => (id, "has no value"),
             EvalError::MissingSimparam { node: id, .. } => (id, "reads no simulation parameter"),
         };
         let site = this.model.graph.node(failed).site.clone();
@@ -2941,7 +2950,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         let access = self
             .access(&call.callee, &call.arguments, &target.site, false)
             .filter(|access| !self.reject_port_branch(access, &target.site));
-        if self.loops > 0 {
+        if self.in_loop() {
             self.report(
                 DiagnosticKind::UnsupportedOperation,
                 site,
@@ -3024,11 +3033,24 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     fn check_statement(&mut self, value: NodeId) {
-        self.model.statement_checks.push(StatementCheck {
+        self.record(StatementCheck {
             guard: self.guard,
             value,
             branch_assignment: None,
         });
+    }
+
+    /// A statement of a loop body runs once per iteration, so its check
+    /// belongs to the innermost loop; any other runs once per evaluation.
+    fn record(&mut self, check: StatementCheck) {
+        match self.loop_runs.last_mut() {
+            Some(run) => run.checks.push(check),
+            None => self.model.statement_checks.push(check),
+        }
+    }
+
+    fn in_loop(&self) -> bool {
+        !self.loop_runs.is_empty()
     }
 
     fn accumulate_flow(&mut self, branch: usize, equation: NodeId, stamp: NodeId, site: &Site) {
@@ -3353,7 +3375,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
     }
 
-    /// Restores the saved graph and resolution state.
+    /// Restores the saved graph and resolution state. The diagnostics
+    /// already reported stay, and a problem reported again at the same place
+    /// is reported once.
     fn restore(&mut self, saved: Checkpoint) {
         self.discard_to(saved.expression);
         self.names = saved.names;
@@ -3365,76 +3389,215 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
     }
 
-    /// Resolve a loop's condition and body without keeping its graph nodes.
-    /// A later iteration can read earlier writes, so join those writes back
-    /// into the loop's input until the variable values stop losing precision.
+    /// Lowers `while (condition) body` (LRM 5.9.1): the test runs before
+    /// each execution of the body and the loop exits when it is false, so
+    /// the body runs zero, one or more times. A variable the body assigns
+    /// is carried through the loop: the test and the body read it through
+    /// a placeholder that holds its entry value at the first test and its
+    /// value after the last iteration at every later test, and after the
+    /// loop the variable is the loop's result. A contribution in the body
+    /// and `ddt` in the test or the body are diagnosed where they stand
+    /// (5.9, 4.5.15). A variable the body assigns is definitely assigned
+    /// after the loop only if it was assigned on entry, or the first test
+    /// is a literal true and every path through the body assigns it.
     fn while_statement(&mut self, condition: &Expr, body: &Statement, site: &Site) {
-        self.report(
-            DiagnosticKind::UnsupportedOperation,
-            site,
-            "the 'while' loop is not lowered: the graph has no loop, and evaluates each statement once",
-        );
-        let mut first_iteration = true;
-        let mut definitely_assigned = Vec::new();
-        loop {
-            let mut saved = self.checkpoint();
-            self.loops += 1;
+        // Whether the loop is known to run: its test on the values the
+        // variables have on entry is a literal (5.9.1).
+        let first_test = {
+            let saved = self.checkpoint();
+            self.loop_runs.push(LoopRun {
+                carried: Vec::new(),
+                checks: Vec::new(),
+            });
             let test = self
                 .resolve(condition, None)
-                .unwrap_or(Number::unlowered(Type::Integer, false));
-            let first_test = if first_iteration {
-                test.literal_condition(&self.model.graph)
-            } else {
-                None
-            };
-            self.statement(body);
-            self.loops -= 1;
-            if first_test == Some(false) {
-                self.restore(saved);
-                break;
-            }
-
-            let mut changed = false;
-            for (position, (_, binding)) in saved.names.iter_mut().enumerate() {
-                let Binding::Variable { value: before, .. } = binding else {
-                    continue;
-                };
-                let Binding::Variable { value: after, .. } = &self.names[position].1 else {
-                    unreachable!("the variable stays in scope");
-                };
-                if before.last_write == after.last_write {
-                    continue;
-                }
-                if first_test == Some(true) && after.assigned {
-                    definitely_assigned.push(position);
-                }
-                before.last_write = after.last_write;
-                if before.number.node.is_none() || before.number.node != after.number.node {
-                    let number = Number::unlowered(
-                        before.number.ty,
-                        before.number.constant && test.constant && after.number.constant,
-                    );
-                    changed |= before.number != number;
-                    before.number = number;
-                }
-            }
-            // Preserve usage of variables in the incoming scope along with
-            // the writes. The loop may be skipped, so its assignments only
-            // become definite after the loop if the first test was true.
-            self.variables.truncate(saved.variables.len());
-            saved.variables = std::mem::take(&mut self.variables);
+                .and_then(|test| test.literal_condition(&self.model.graph));
+            self.loop_runs.pop();
             self.restore(saved);
-            if !changed {
-                break;
-            }
-            first_iteration = false;
-        }
-        for position in definitely_assigned {
-            let Binding::Variable { value, .. } = &mut self.names[position].1 else {
-                unreachable!("the variable stays in scope");
+            test
+        };
+        let saved = self.checkpoint();
+        let assigned = assigned_names(body);
+        let first = self.model.graph.len();
+        let mut run = LoopRun {
+            carried: Vec::new(),
+            checks: Vec::new(),
+        };
+        // Every variable in scope that the body assigns is carried from its
+        // value on entry. A value with no node has been diagnosed already,
+        // and a variable assigned through one keeps no placeholder. A
+        // variable the body declares is local to it, and goes out of scope
+        // with it: a read of it before an assignment may need the value a
+        // previous evaluation retained, and is refused as any such read is.
+        let mut deferred = Vec::new();
+        for position in 0..self.names.len() {
+            let (name, binding) = &self.names[position];
+            let Binding::Variable { index, value } = binding.clone() else {
+                continue;
             };
-            value.assigned = true;
+            if !assigned.contains(name) {
+                continue;
+            }
+            if value.number.node.is_none() {
+                deferred.push(Pending {
+                    variable: index,
+                    position,
+                    placeholder: None,
+                    entry: value,
+                    writes: self.variables[index].writes,
+                });
+                continue;
+            }
+            let placeholder = self.model.graph.carried(
+                run.carried.len(),
+                value.number.ty,
+                value.number.constant,
+                site.clone(),
+            );
+            self.names[position].1 = Binding::Variable {
+                index,
+                value: VariableValue {
+                    number: Number::from_node(&self.model.graph, placeholder),
+                    ..value
+                },
+            };
+            run.carried.push(Pending {
+                variable: index,
+                position,
+                placeholder: Some(placeholder),
+                entry: value,
+                writes: self.variables[index].writes,
+            });
         }
+        self.loop_runs.push(run);
+        let test = self.resolve(condition, None);
+        self.statement(body);
+        let run = self.loop_runs.pop().expect("the loop being lowered");
+        // What the body did to each variable it was to carry: its binding
+        // after the body, when the body assigned it.
+        let mut updated = Vec::with_capacity(run.carried.len() + deferred.len());
+        for pending in run.carried.iter().chain(&deferred) {
+            let after = match &self.names[pending.position].1 {
+                Binding::Variable { index, value } if *index == pending.variable => Some(value),
+                _ => None,
+            };
+            updated.push(
+                after
+                    .filter(|_| self.variables[pending.variable].writes != pending.writes)
+                    .cloned(),
+            );
+        }
+        let Some(condition) = test.as_ref().and_then(|test| test.node) else {
+            // The loop has no test to run on. Its names were resolved; its
+            // nodes have no value and are not kept.
+            let mut usage = std::mem::take(&mut self.variables);
+            usage.truncate(saved.variables.len());
+            self.restore(saved);
+            self.variables = usage;
+            let constant = test.as_ref().is_none_or(|test| test.constant);
+            for (pending, after) in run.carried.iter().chain(&deferred).zip(&updated) {
+                let Some(after) = after else { continue };
+                let constant = constant && after.number.constant;
+                let Binding::Variable { value, .. } = &mut self.names[pending.position].1 else {
+                    unreachable!("a variable")
+                };
+                value.number = Number::unlowered(after.number.ty, constant);
+                value.last_write = after.last_write;
+                value.assigned = pending.entry.assigned;
+            }
+            return;
+        };
+        let mut carried = Vec::with_capacity(run.carried.len());
+        let mut results = Vec::new();
+        let mut unlowered = Vec::new();
+        for (pending, after) in run.carried.iter().zip(&updated) {
+            let placeholder = pending.placeholder.expect("a carried variable");
+            let initial = pending.entry.number.node.expect("a node");
+            let Some(after) = after else {
+                // Not assigned after all: a refused assignment, or a name
+                // the body declares anew. The variable keeps its entry value.
+                carried.push(Carried {
+                    placeholder,
+                    initial,
+                    updated: placeholder,
+                });
+                self.names[pending.position].1 = Binding::Variable {
+                    index: pending.variable,
+                    value: pending.entry,
+                };
+                continue;
+            };
+            carried.push(match after.number.node {
+                Some(node) => Carried {
+                    placeholder,
+                    initial,
+                    updated: node,
+                },
+                // Assigned through a value with no node, which was diagnosed:
+                // the placeholder stands for it, and the variable has no
+                // result.
+                None => Carried {
+                    placeholder,
+                    initial,
+                    updated: placeholder,
+                },
+            });
+            match after.number.node {
+                Some(_) => results.push((carried.len() - 1, pending, after)),
+                None => unlowered.push((pending, after)),
+            }
+        }
+        for (pending, after) in deferred.iter().zip(&updated[run.carried.len()..]) {
+            if let Some(after) = after {
+                unlowered.push((pending, after));
+            }
+        }
+        let test = test.expect("the condition has a node");
+        for (pending, after) in &unlowered {
+            let constant = pending.entry.number.constant && test.constant && after.number.constant;
+            let Binding::Variable { value, .. } = &mut self.names[pending.position].1 else {
+                unreachable!("a variable")
+            };
+            value.number = Number::unlowered(after.number.ty, constant);
+            value.last_write = after.last_write;
+            value.assigned = pending.entry.assigned;
+        }
+        let node = self.model.graph.push(
+            NodeKind::Loop(Box::new(Loop {
+                first,
+                carried,
+                condition,
+                checks: run.checks,
+            })),
+            Type::Integer,
+            site.clone(),
+        );
+        for (index, pending, after) in results {
+            // A loop whose first test is a literal false never runs, so
+            // each variable keeps its entry value (LRM 5.9.1).
+            let number = if first_test == Some(false) {
+                Number::from_node(
+                    &self.model.graph,
+                    pending.entry.number.node.expect("a node"),
+                )
+            } else {
+                let result = self.model.graph.push(
+                    NodeKind::LoopResult { of: node, index },
+                    after.number.ty,
+                    site.clone(),
+                );
+                Number::from_node(&self.model.graph, result)
+            };
+            let Binding::Variable { value, .. } = &mut self.names[pending.position].1 else {
+                unreachable!("a variable in scope after its loop")
+            };
+            *value = VariableValue {
+                number,
+                last_write: after.last_write,
+                assigned: pending.entry.assigned || (first_test == Some(true) && after.assigned),
+            };
+        }
+        self.check_statement(node);
     }
 
     // ---- expressions ----
@@ -3770,7 +3933,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             Aspect::Flow => {
                 let key = self.branch_key(access.branch);
                 if self.flow_sources.contains(&key) {
-                    return Some(self.defer(Deferred::Flow(*access), site));
+                    return Some(self.defer(*access, site));
                 }
                 let message = if self.potential_sources.contains(&key) {
                     "this flow cannot be read in an expression: a contribution fixes the potential of its branch, so the circuit determines the flow, which needs an implicit equation"
@@ -3847,7 +4010,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
             return None;
         }
-        let restriction = if self.loops > 0 {
+        let restriction = if self.in_loop() {
             Some("ddt cannot stand in a 'while' loop (LRM 4.5.15, 5.9)")
         } else if self.conditionals > 0 {
             Some("ddt cannot stand in a conditional statement whose condition can change during the simulation (LRM 4.5.15, 5.8.1)")
@@ -3877,7 +4040,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// expression already reads, as a subgraph of ordinary nodes
     /// ([`derivative`](crate::derivative)). A branch flow is a probe the
     /// LRM allows and the graph has no input for, and the derivative of a
-    /// real remainder has no symbolic form: each is a diagnostic here.
+    /// real remainder, probe-dependent loop, or live carried value has no
+    /// symbolic derivative here.
     fn ddx(&mut self, arguments: &[Expr], site: &Site) -> Option<Number> {
         let [value, probe] = arguments else {
             self.report(
@@ -3919,37 +4083,41 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         let node = value?.node?;
         self.analog_operators += 1;
         if self.reads_deferred(node) {
-            return Some(self.defer(
-                Deferred::Ddx {
-                    value: node,
-                    net: access.plus,
-                },
+            self.report(
+                DiagnosticKind::UnsupportedOperation,
                 site,
-            ));
+                "ddx of an expression that reads a branch flow is not supported: the flow is a probe of its own, which the branch equation that stands for it in the graph does not keep apart (LRM 4.5.6)",
+            );
+            return Some(Number::unlowered(Type::Real, false));
         }
-        Some(match self.differentiate(node, access.plus, site) {
-            Some(node) => Number::from_node(&self.model.graph, node),
-            None => Number::unlowered(Type::Real, false),
-        })
-    }
-
-    fn differentiate(&mut self, node: NodeId, net: usize, site: &Site) -> Option<NodeId> {
-        match self.derivatives.of(&mut self.model, node, net, site) {
-            Ok(Some(derivative)) => Some(derivative),
-            Ok(None) => Some(self.model.graph.real(0.0, site.clone())),
-            Err(at) => {
+        let node = match self
+            .derivatives
+            .of(&mut self.model, node, access.plus, site)
+        {
+            Ok(Some(derivative)) => derivative,
+            Ok(None) => self.model.graph.real(0.0, site.clone()),
+            Err(DerivativeError::RealRemainder(at)) => {
                 let at = self.model.graph.node(at).site.clone();
                 self.report(
                     DiagnosticKind::UnsupportedOperation,
                     &at,
                     "the real remainder '%' has no derivative inside ddx: at a wrap it is not a chain-rule expression, which is all a symbolic derivative carries",
                 );
-                None
+                return Some(Number::unlowered(Type::Real, false));
             }
-        }
+            Err(DerivativeError::LoopDependency) => {
+                self.report(
+                    DiagnosticKind::UnsupportedOperation,
+                    site,
+                    "ddx cannot differentiate a live carried value or a loop that depends on the probe",
+                );
+                return Some(Number::unlowered(Type::Real, false));
+            }
+        };
+        Some(Number::from_node(&self.model.graph, node))
     }
 
-    fn defer(&mut self, value: Deferred, site: &Site) -> Number {
+    fn defer(&mut self, value: Access, site: &Site) -> Number {
         let node = self.model.graph.unresolved_real(site);
         self.deferred.push((node, value));
         Number::from_node(&self.model.graph, node)
@@ -4432,7 +4600,6 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             return true;
         }
         let old = std::mem::take(&mut self.model.graph);
-        self.derivatives = Derivatives::new();
         let mut deferred = vec![None; old.len()];
         for (node, value) in std::mem::take(&mut self.deferred) {
             deferred[node.index()] = Some(value);
@@ -4451,7 +4618,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 let node = old.node(id);
                 let pending = deferred[index];
                 let equation = match pending {
-                    Some(Deferred::Flow(access)) => {
+                    Some(access) => {
                         let state = self.sources.get(access.branch);
                         if state.is_some_and(|source| source.short.is_some()) {
                             self.report(
@@ -4465,7 +4632,6 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                             .and_then(|source| source.flow)
                             .map(|flow| flow.equation)
                     }
-                    Some(Deferred::Ddx { value, .. }) => Some(value),
                     None => None,
                 };
                 if !emit {
@@ -4473,7 +4639,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                         let read = path[start..]
                             .iter()
                             .copied()
-                            .find(|id| matches!(deferred[id.index()], Some(Deferred::Flow(_))))
+                            .find(|id| deferred[id.index()].is_some())
                             .expect("only a flow read can refer to a later graph node");
                         self.report(
                             DiagnosticKind::ImplicitEquation,
@@ -4490,13 +4656,31 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     } else if pending.is_none() {
                         node.kind
                             .each_operand(|operand| stack.push((operand, false)));
+                        // A read can pull a loop forward. What the loop takes
+                        // from before it goes first, then its own nodes in
+                        // their order, so that they stay one run.
+                        if let NodeKind::Loop(this) = &node.kind {
+                            let body = this.first..index;
+                            stack.extend(
+                                body.clone().rev().map(|at| (NodeId::from_index(at), false)),
+                            );
+                            for at in body.chain([index]) {
+                                old.node(NodeId::from_index(at))
+                                    .kind
+                                    .each_operand(|operand| {
+                                        if operand.index() < this.first {
+                                            stack.push((operand, false));
+                                        }
+                                    });
+                            }
+                        }
                     }
                     continue;
                 }
 
                 let mapped = |operand: NodeId| remapped[operand.index()].expect("resolved operand");
                 let new = match pending {
-                    Some(Deferred::Flow(access)) => match equation {
+                    Some(access) => match equation {
                         Some(equation) => {
                             let branch = &self.model.branches[access.branch];
                             let value = mapped(equation);
@@ -4512,17 +4696,16 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                         }
                         None => self.zero(Type::Real, &node.site),
                     },
-                    Some(Deferred::Ddx { value, net }) => {
-                        let Some(derivative) = self.differentiate(mapped(value), net, &node.site)
-                        else {
-                            return false;
-                        };
-                        derivative
-                    }
                     None => {
                         let mut kind = node.kind.clone();
                         kind.remap_operands(mapped);
-                        let new = self.model.graph.push(kind, node.ty, node.site.clone());
+                        let graph = &mut self.model.graph;
+                        let new = match kind {
+                            NodeKind::Carried { index } => {
+                                graph.carried(index, node.ty, node.constant, node.site.clone())
+                            }
+                            kind => graph.push(kind, node.ty, node.site.clone()),
+                        };
                         if !node.short_circuit {
                             self.model.graph.require_all_operands(new);
                         }
@@ -4536,6 +4719,35 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
 
         let mapped = |id: NodeId| remapped[id.index()].expect("resolved graph");
+        // A loop is evaluated as the run of nodes from its first to itself,
+        // so the reordering must keep each run together. A flow read is left
+        // out: it may stand for a node computed before its loop.
+        for (index, node) in old.nodes().iter().enumerate() {
+            let NodeKind::Loop(this) = &node.kind else {
+                continue;
+            };
+            let new = |at: usize| mapped(NodeId::from_index(at)).index();
+            let end = mapped(NodeId::from_index(index));
+            let first = (this.first..=index)
+                .filter(|&at| deferred[at].is_none())
+                .map(new)
+                .min()
+                .expect("a loop has its own node");
+            let apart = (0..old.len())
+                .filter(|&at| deferred[at].is_none())
+                .any(|at| {
+                    (this.first..=index).contains(&at) != (first..=end.index()).contains(&new(at))
+                });
+            if apart {
+                self.report(
+                    DiagnosticKind::ImplicitEquation,
+                    &node.site,
+                    "a flow read in or through this loop refers to a contribution written after it, which cannot be moved ahead of the read",
+                );
+                return false;
+            }
+            self.model.graph.set_loop_first(end, first);
+        }
         self.mfactor = self.mfactor.map(mapped);
         for voltage in &mut self.model.voltages {
             voltage.node = mapped(voltage.node);
@@ -4649,6 +4861,40 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 }
 
+/// The names the statement assigns, the statements of its blocks, arms and
+/// loops included.
+fn assigned_names(statement: &Statement) -> HashSet<String> {
+    fn walk(statement: &Statement, names: &mut HashSet<String>) {
+        match &statement.kind {
+            StatementKind::Assignment { target, .. } => {
+                if let ExprKind::Ident(name) = &target.kind {
+                    names.insert(name.text.clone());
+                }
+            }
+            StatementKind::Block(block) => {
+                for statement in &block.statements {
+                    walk(statement, names);
+                }
+            }
+            StatementKind::If(if_statement) => {
+                for (_, arm) in &if_statement.arms {
+                    walk(arm, names);
+                }
+                if let Some(otherwise) = &if_statement.otherwise {
+                    walk(otherwise, names);
+                }
+            }
+            StatementKind::While { body, .. } => walk(body, names),
+            StatementKind::Contribution { .. }
+            | StatementKind::SystemTask { .. }
+            | StatementKind::Empty => {}
+        }
+    }
+    let mut names = HashSet::new();
+    walk(statement, &mut names);
+    names
+}
+
 /// A string, a name or a port probe, which no constant expression outside
 /// a module turns into a number.
 /// How the reference compiler types an integer expression as written.
@@ -4754,14 +5000,6 @@ fn add(graph: &mut Graph, total: Option<NodeId>, term: NodeId, site: &Site) -> N
             Type::Real,
             site.clone(),
         ),
-    }
-}
-
-fn finite_flow(value: Value, node: NodeId, span: Span) -> Result<Value, EvalError> {
-    if value.to_real().is_finite() {
-        Ok(value)
-    } else {
-        Err(EvalError::NonFiniteFlow { node, span })
     }
 }
 

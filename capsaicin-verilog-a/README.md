@@ -14,9 +14,9 @@ against its natures, disciplines, nets, branches, parameters and
 variables, and lowers its analog block to a typed expression graph whose
 inputs include branch voltages, parameters, temperature, the instance
 multiplier, override flags and simulation parameters. The quasi-static
-PSP 103.8.2 parses and resolves. Its `ddx` calls lower to symbolic
+PSP 103.8.2 parses, resolves and lowers: its `ddx` calls become symbolic
 derivatives, its noise sources evaluate to zero outside noise analysis,
-and the scaling block's `while` loop is the one remaining diagnostic.
+and its stress-scaling `while` loop lowers to a loop of the graph.
 Every node of the tree and of the graph carries its first and last token, so a
 construct that an include or a macro expansion split across files is still
 located. It has no dependencies.
@@ -122,10 +122,12 @@ to a typed expression graph, the input to automatic differentiation. The
 access functions come from the `access` attribute of the natures a
 discipline binds, never from the spelling; integer and real arithmetic
 stay apart; each assignment binds a new node, so a contribution has the
-value current at its statement; `ddt` is an explicit node; and the inputs
-are explicit. At an operating point the model evaluates the executed
+value current at its statement. A `ddt` is an explicit node, and the
+inputs are explicit. At an operating point the model evaluates the executed
 statements in source order. Reads that need a variable's value from a
-previous evaluation receive a diagnostic.
+previous evaluation receive a diagnostic. A `while` loop runs its body while
+its condition is true, at most `MAX_LOOP_ITERATIONS` times, and carries the
+variables the body assigns from one iteration to the next.
 
 ```rust
 # use capsaicin_verilog_a::graph::{Inputs, NodeKind, Value};
@@ -214,7 +216,8 @@ resistive current: the block's `evaluate` is the operating point, and its
 `evaluate_charge` the charge into each terminal and its derivatives, which
 `capsaicin::transient::ChargeHistory` turns into a current in time. The
 emitter walks the graph once, when it runs, and writes one `let` per node
-and per derivative; nothing walks it at evaluation time. A construct it
+and per derivative, and a Rust `loop` for a `while` loop; nothing walks it
+at evaluation time. A construct it
 does not support, or a `ddt` the split cannot take apart, is an error that
 names the construct and where it stands:
 

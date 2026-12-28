@@ -106,11 +106,10 @@
 //! # }
 //! ```
 //!
-//! A construct the parser and the name resolution read but the lowering does
-//! not evaluate is a diagnostic that names it, never a placeholder value: a
-//! `while` loop. The instance inputs the simulator supplies are leaves of
-//! the graph: the multiplier `$mfactor`, which scales every contribution to
-//! a flow (LRM 6.3.6), `$param_given` and `$simparam`; a noise source is
+//! A `while` loop becomes a loop of the graph that runs at the operating
+//! point. The simulator supplies the instance multiplier `$mfactor`, which
+//! scales every flow contribution (LRM 6.3.6), the override flags for
+//! `$param_given`, and named values for `$simparam`. A noise source is
 //! zero outside a small-signal noise analysis. A `ddx` lowers to the
 //! symbolic derivative of its expression with respect to the potential of a
 //! net, as ordinary nodes of the graph ([`derivative`](derivative)), which
@@ -196,7 +195,8 @@ pub use diff::{FlowJacobian, FlowParts, FlowSplitError, Jacobian, JacobianError,
 pub use emit::{emit, EmitError};
 pub use files::{FileProvider, FsProvider, MemProvider};
 pub use graph::{
-    Constants, EvalError, Function, Graph, Input, Inputs, Node, NodeId, NodeKind, Type, Value,
+    Carried, Constants, EvalError, Function, Graph, Input, Inputs, Loop, Node, NodeId, NodeKind,
+    StatementCheck, Type, Value, MAX_LOOP_ITERATIONS,
 };
 pub use lexer::{real_value, Base, RawToken, TokenKind};
 pub use lower::{

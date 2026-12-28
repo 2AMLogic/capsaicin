@@ -92,13 +92,22 @@ fn execute_freshly_emitted_devices() {
         ("bypass", "bypass"),
         ("switch_back", "switch_back"),
         ("local_short", "local_short"),
+        ("off_short", "off_short"),
+        ("discarded_read", "discarded_read"),
         ("flow_reads", "flow_reads"),
         ("series", "series"),
         ("sense", "sense"),
+        ("loop_inputs", "loop_inputs"),
+        ("summer", "summer"),
+        ("halver", "halver"),
+        ("nested", "nested"),
+        ("hoisted", "hoisted"),
+        ("charged", "charged"),
         ("derivative", "derivative"),
         ("transconductance", "transconductance"),
         ("charged_slope", "charged_slope"),
         ("slopes", "slopes"),
+        ("scaled_slope", "scaled_slope"),
     ] {
         let mut command = cargo();
         command

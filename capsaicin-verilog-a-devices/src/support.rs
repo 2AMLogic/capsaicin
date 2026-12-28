@@ -541,6 +541,31 @@ pub fn atan2(x: f64, y: f64) -> f64 {
     }
 }
 
+/// Adds to `shorts` what gives every terminal of `floating`, which no
+/// equation of the model holds, a node the equations do: each one that no
+/// chain of shorts joins to another terminal is shorted to terminal 0, a
+/// port. It then costs no unknown, and no current or charge reads it.
+pub fn tie_floating(mut shorts: Vec<(usize, usize)>, floating: &[usize]) -> Vec<(usize, usize)> {
+    for &terminal in floating {
+        let mut joined = vec![terminal];
+        let mut next = 0;
+        while let Some(&at) = joined.get(next) {
+            next += 1;
+            for &(a, b) in &shorts {
+                for (from, to) in [(a, b), (b, a)] {
+                    if from == at && !joined.contains(&to) {
+                        joined.push(to);
+                    }
+                }
+            }
+        }
+        if joined.iter().all(|at| floating.contains(at)) {
+            shorts.push((0, terminal));
+        }
+    }
+    shorts
+}
+
 /// The value of a select: `then` unless the condition is zero.
 pub fn choose(condition_zero: bool, then: f64, otherwise: f64) -> f64 {
     if condition_zero {

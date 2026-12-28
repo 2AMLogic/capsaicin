@@ -1744,7 +1744,6 @@ const DDX_FLOW: &str = "error[unsupported_operation]: ddx with respect to the br
 const DDX_PROBE: &str =
     "error[invalid_type]: the second argument of ddx must be a scalar node potential or a branch flow, such as V(a) or I(a, b) (LRM 4.5.6)";
 const DDX_REMAINDER: &str = "error[unsupported_operation]: the real remainder '%' has no derivative inside ddx: at a wrap it is not a chain-rule expression, which is all a symbolic derivative carries";
-const WHILE: &str = "error[unsupported_operation]: the 'while' loop is not lowered: the graph has no loop, and evaluates each statement once";
 
 #[test]
 fn param_given_takes_one_parameter_of_the_module() {
@@ -2011,12 +2010,9 @@ fn ddx_takes_an_expression_and_the_potential_of_a_scalar_net() {
     lowers(&source);
     let source = module(
         items,
-        "begin g = 1.0; while (g > 0.0) g = ddx(V(p, n), V(p)); end",
+        "begin g = 1.0; while (g > 0.0) g = -ddx(V(p, n), V(p)); end",
     );
-    assert_eq!(
-        failures(&source),
-        [format!("{}: {WHILE}", at(&source, "while"))]
-    );
+    lowers(&source);
     // A nested derivative, and one of a time derivative, lower too.
     let source = module(items, "g = ddx(ddx(V(p, n) * V(p, n), V(p)), V(n));");
     lowers(&source);
@@ -2025,6 +2021,24 @@ fn ddx_takes_an_expression_and_the_potential_of_a_scalar_net() {
         "begin q = ddt(V(p, n)); g = ddx(q, V(p)); end",
     );
     lowers(&source);
+}
+
+#[test]
+fn ddx_rejects_loop_carried_operands_at_the_call() {
+    for body in [
+        "begin x = V(p, n); while (x > 0.0) x = ddx(x * x, V(p)); end",
+        "begin x = V(p, n); while (ddx(x, V(p)) > 0.0) x = -x; end",
+        "begin x = V(p, n); while (x > 1.0) x = 0.5 * x; g = ddx(2.0 * x, V(p)); end",
+        "begin i = 0; while (i < V(n, p)) i = i + 1; g = ddx(V(p, n) * i, V(p)); end",
+        "begin x = 1.0; while (x > 0.0) begin i = 0; while (i < x) i = i + 1; g = ddx(V(p, n) * i, V(p)); x = V(p, n); end end",
+    ] {
+        let source = module("real x, g; integer i; ", body);
+        one_at(
+            &source,
+            "ddx(",
+            "error[unsupported_operation]: ddx cannot differentiate a live carried value or a loop that depends on the probe",
+        );
+    }
 }
 
 #[test]
@@ -2104,16 +2118,16 @@ fn a_noise_source_takes_its_power_an_exponent_and_a_name() {
 }
 
 #[test]
-fn a_while_loop_is_not_lowered_but_its_names_resolve() {
+fn a_while_loop_lowers_and_its_names_resolve() {
     let items = "real x, y; ";
     let source = module(items, "begin x = 1.0; while (x > 0.0) x = x - 1.0; end");
-    one_at(&source, "while", WHILE);
-    // Every name of the condition and of the body is resolved.
+    lowers(&source);
+    // Every name of the condition and of the body is resolved, and the
+    // condition comes first.
     let source = module(items, "while (nope > 0.0) begin x = other; y = 1.0; end");
     assert_eq!(
         failures(&source),
         [
-            format!("{}: {WHILE}", at(&source, "while")),
             format!(
                 "{}: error[unknown_symbol]: 'nope' is not declared",
                 at(&source, "nope")
@@ -2131,39 +2145,25 @@ fn a_while_loop_is_not_lowered_but_its_names_resolve() {
         "begin while (x > 0.0) begin : body real t = 0.0; t = 1.0; end y = body; end",
     );
     assert_eq!(
-        failures(&source),
-        [
-            format!("{}: {WHILE}", at(&source, "while")),
-            format!(
-                "{}: error[invalid_type]: 'body' is a named block and has no value",
-                after(&source, "= body", 2)
-            ),
-        ]
+        one(&source),
+        format!(
+            "{}: error[invalid_type]: 'body' is a named block and has no value",
+            after(&source, "= body", 2)
+        )
     );
     // The condition is a number.
     let source = module(items, "while (\"a\") x = 1.0;");
-    assert_eq!(
-        failures(&source),
-        [
-            format!("{}: {WHILE}", at(&source, "while")),
-            format!(
-                "{}: error[invalid_type]: a string is not a value in an analog expression",
-                at(&source, "\"a\"")
-            ),
-        ]
+    one_at(
+        &source,
+        "\"a\"",
+        "error[invalid_type]: a string is not a value in an analog expression",
     );
-    // A loop in a loop is one diagnostic each.
+    // A loop in a loop lowers.
     let source = module(
         items,
         "begin x = 1.0; while (x > 0.0) while (y > 0.0) x = 1.0; end",
     );
-    assert_eq!(
-        failures(&source),
-        [
-            format!("{}: {WHILE}", at_nth(&source, "while", 0)),
-            format!("{}: {WHILE}", at_nth(&source, "while", 1)),
-        ]
-    );
+    lowers(&source);
 }
 
 #[test]
@@ -2187,14 +2187,7 @@ fn a_while_loop_allows_no_contribution_and_no_analog_operator() {
         ),
     ] {
         let source = module(items, &format!("begin x = 1.0; while (x > 0.0) {body} end"));
-        assert_eq!(
-            failures(&source),
-            [
-                format!("{}: {WHILE}", at(&source, "while")),
-                format!("{}: {text}", at(&source, needle)),
-            ],
-            "{body}"
-        );
+        one_at(&source, needle, text);
     }
 }
 
@@ -2206,24 +2199,15 @@ fn a_while_loop_preserves_definite_assignment() {
         "real x, y; ",
         "begin x = 1.0; y = 0.0; while (x > 0.0) begin x = x - 1.0; y = 1.0; end I(p, n) <+ x + y; end",
     );
-    assert_eq!(
-        failures(&source),
-        [format!("{}: {WHILE}", at(&source, "while"))]
-    );
+    lowers(&source);
     // The body can read and update an enclosing variable.
     let source = module(
         "real x; ",
         "begin x = 1.0; while (x > 0.0) x = x + 1.0; end",
     );
-    assert_eq!(
-        failures(&source),
-        [format!("{}: {WHILE}", at(&source, "while"))]
-    );
+    lowers(&source);
     let source = module("real x; ", "begin begin : outer real t; t = 0.0; while (t < x) begin t = t + 1.0; end end I(p, n) <+ V(p, n); end");
-    assert_eq!(
-        failures(&source),
-        [format!("{}: {WHILE}", at(&source, "while"))]
-    );
+    lowers(&source);
 }
 
 #[test]
@@ -2378,6 +2362,42 @@ fn a_branch_that_can_end_short_has_an_implicit_flow() {
     );
 }
 
+/// `ddx` holds every probe but the one it names, a branch flow included
+/// (LRM 4.5.6): the reference gives 0, not 1 mS, for the first of these and
+/// 2 mS for the second. The graph has no node for the flow itself, so both
+/// are refused rather than differentiated through the branch equation.
+#[test]
+fn a_ddx_of_an_expression_that_reads_a_flow_is_refused() {
+    for expression in ["ddx(I(src), V(p))", "ddx(2m * V(p) + I(src), V(p))"] {
+        let source = module(
+            "branch (p, n) src;",
+            &format!("begin I(p, n) <+ {expression}; I(src) <+ 1m * V(p); end"),
+        );
+        one_at(
+            &source,
+            expression,
+            "error[unsupported_operation]: ddx of an expression that reads a branch flow is not supported: the flow is a probe of its own, which the branch equation that stands for it in the graph does not keep apart (LRM 4.5.6)",
+        );
+    }
+}
+
+/// A flow read in a loop body reads a contribution written before the loop.
+/// One written after it would have to be moved into the loop's nodes.
+#[test]
+fn a_loop_cannot_read_a_flow_contributed_after_it() {
+    let source = module(
+        "branch (p, n) src; real x, i;",
+        "begin x = 0.0; i = 0.0;
+         while (i < 2.0) begin x = x + I(src); i = i + 1.0; end
+         I(p, n) <+ x; I(src) <+ 1m * V(p); end",
+    );
+    let diagnostic = one(&source);
+    assert!(
+        diagnostic.contains("a flow read in or through this loop"),
+        "{diagnostic}"
+    );
+}
+
 #[test]
 fn later_flow_cannot_cancel_a_short_during_simulation() {
     let source = module(
@@ -2512,13 +2532,7 @@ fn a_while_loop_carries_control_and_data_dependencies_out_of_the_body() {
             "integer flag, next; ",
             &format!("begin flag = 0; next = 0; {body} if (flag) I(n) <+ ddt(V(n)); end"),
         );
-        assert_eq!(
-            failures(&source),
-            [
-                format!("{}: {WHILE}", at(&source, "while")),
-                format!("{}: {DDT_IN_CONDITIONAL}", at(&source, "ddt(")),
-            ],
-        );
+        one_at(&source, "ddt(", DDT_IN_CONDITIONAL);
     }
 
     for body in [
@@ -2530,7 +2544,7 @@ fn a_while_loop_carries_control_and_data_dependencies_out_of_the_body() {
             "integer flag; ",
             &format!("begin flag = 0; {body} if (flag) I(n) <+ ddt(V(n)); end"),
         );
-        one_at(&source, "while", WHILE);
+        lowers(&source);
     }
 }
 
@@ -2538,20 +2552,19 @@ fn a_while_loop_carries_control_and_data_dependencies_out_of_the_body() {
 fn a_while_loop_that_can_be_skipped_does_not_definitely_assign_a_variable() {
     let source = module("real x; ", "begin while (V(p)) x = 1; I(p,n) <+ x; end");
     assert_eq!(
-        failures(&source),
-        [
-            format!("{}: {WHILE}", at(&source, "while")),
-            format!(
-                "{}: error[unsupported_operation]: 'x' may read a value retained from a previous analog evaluation (LRM 3.2, 5.3.2)",
-                after(&source, "<+ x", 3)
-            ),
-        ]
+        one(&source),
+        format!(
+            "{}: error[unsupported_operation]: 'x' may read a value retained from a previous analog evaluation (LRM 3.2, 5.3.2)",
+            after(&source, "<+ x", 3)
+        )
     );
+    // A first test that is a literal true runs the body, which assigns on
+    // every path: the read after the loop is defined.
     let source = module(
         "real x; integer flag; ",
         "begin flag = 1; while (flag) begin x = 1; flag = 0; end I(p,n) <+ x; end",
     );
-    one_at(&source, "while", WHILE);
+    lowers(&source);
 }
 
 #[test]
@@ -2595,14 +2608,10 @@ fn the_while_condition_is_inside_the_loop() {
     let source = module("real x; ", "while (ddt(V(p,n))) x = 0;");
     assert_eq!(
         failures(&source),
-        [
-            format!("{}: {WHILE}", at(&source, "while")),
-            format!("{}: {DDT_IN_LOOP}", at(&source, "ddt(")),
-        ]
+        [format!("{}: {DDT_IN_LOOP}", at(&source, "ddt("))]
     );
     let source = module("", "while (1) I(p,n) <+ ddt(missing);");
     assert_eq!(failures(&source), [
-        format!("{}: {WHILE}", at(&source, "while")),
         format!("{}: error[unsupported_operation]: a contribution cannot stand in a 'while' loop (LRM 5.9)", at(&source, "I(p,n)")),
         format!("{}: {DDT_IN_LOOP}", at(&source, "ddt(")),
         format!("{}: error[unknown_symbol]: 'missing' is not declared", at(&source, "missing")),
