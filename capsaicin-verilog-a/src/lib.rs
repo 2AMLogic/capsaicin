@@ -108,13 +108,16 @@
 //!
 //! A construct the parser and the name resolution read but the lowering does
 //! not evaluate is a diagnostic that names it, never a placeholder value: a
-//! `while` loop, a noise source, `$mfactor`, `$simparam` or
-//! `$param_given`. A `ddx` lowers to the symbolic derivative of its
-//! expression with respect to the potential of a net, as ordinary nodes of
-//! the graph ([`derivative`](derivative)), which the derivative stage
-//! differentiates again. The quasi-static PSP 103.8.2 parses with no
-//! diagnostic, every name of its module resolves, and `tests/pinned_models.rs`
-//! holds the diagnostics its lowering leaves to a committed list.
+//! `while` loop. The instance inputs the simulator supplies are leaves of
+//! the graph: the multiplier `$mfactor`, which scales every contribution to
+//! a flow (LRM 6.3.6), `$param_given` and `$simparam`; a noise source is
+//! zero outside a small-signal noise analysis. A `ddx` lowers to the
+//! symbolic derivative of its expression with respect to the potential of a
+//! net, as ordinary nodes of the graph ([`derivative`](derivative)), which
+//! the derivative stage differentiates again. The quasi-static PSP 103.8.2
+//! parses with no diagnostic, every name of its module resolves, and
+//! `tests/pinned_models.rs` holds the diagnostics its lowering leaves to a
+//! committed list.
 //!
 //! The fourth stage differentiates a lowered model
 //! ([`diff`]): each branch flow and each net current is split into a

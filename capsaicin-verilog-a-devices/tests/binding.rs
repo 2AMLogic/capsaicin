@@ -257,6 +257,7 @@ fn a_column_of_the_wrong_length_is_diagnosed_with_its_parameter() {
         r: vec![1e3, 2e3],
         tc1: vec![0.0],
         count: vec![1, 1, 1],
+        mfactor: vec![1.0; 2],
         temperature: vec![KELVIN, KELVIN],
     })
     .unwrap_err();
@@ -268,6 +269,7 @@ fn a_column_of_the_wrong_length_is_diagnosed_with_its_parameter() {
     let error = SmokeDiode::new(SmokeDiodeColumns {
         is: vec![1e-14],
         n: vec![1.0, 1.0],
+        mfactor: vec![1.0; 2],
         temperature: vec![KELVIN, KELVIN],
     })
     .unwrap_err();
@@ -276,6 +278,7 @@ fn a_column_of_the_wrong_length_is_diagnosed_with_its_parameter() {
     SmokeDiode::new(SmokeDiodeColumns {
         is: vec![1e-14, 1e-14],
         n: vec![1.0, 1.0],
+        mfactor: vec![1.0; 2],
         temperature: vec![KELVIN, KELVIN],
     })
     .unwrap();
@@ -289,18 +292,21 @@ fn no_invalid_value_reaches_evaluate_by_any_path() {
             r: vec![1e3, 0.0],
             tc1: vec![0.0, 0.0],
             count: vec![1, 1],
+            mfactor: vec![1.0; 2],
             temperature: vec![KELVIN, KELVIN],
         },
         SmokeResistorColumns {
             r: vec![1e3, 1e3],
             tc1: vec![0.0, 0.0],
             count: vec![1, 2],
+            mfactor: vec![1.0; 2],
             temperature: vec![KELVIN, KELVIN],
         },
         SmokeResistorColumns {
             r: vec![1e3, 1e3],
             tc1: vec![0.0, f64::NAN],
             count: vec![1, 1],
+            mfactor: vec![1.0; 2],
             temperature: vec![KELVIN, KELVIN],
         },
     ] {
@@ -316,6 +322,7 @@ fn no_invalid_value_reaches_evaluate_by_any_path() {
     let error = SmokeDiode::new(SmokeDiodeColumns {
         is: vec![1e-14, f64::INFINITY],
         n: vec![1.0, 1.0],
+        mfactor: vec![1.0; 2],
         temperature: vec![KELVIN, KELVIN],
     })
     .unwrap_err();
@@ -331,6 +338,7 @@ fn no_invalid_value_reaches_evaluate_by_any_path() {
         count: 1,
         model_name: String::from("smoke_resistor"),
         temperature: KELVIN,
+        mfactor: 1.0,
     };
     let error = SmokeResistor::from_instances(&[instance]).unwrap_err();
     assert_eq!(
@@ -412,10 +420,150 @@ fn nonfinite_temperatures_fail_on_every_construction_path() {
             expected
         );
         let columns = SmokeDiodeColumns {
+            mfactor: vec![1.0; 2],
             temperature: vec![KELVIN, t],
             is: vec![1.0e-14; 2],
             n: vec![1.0; 2],
         };
         assert_eq!(SmokeDiode::new(columns).unwrap_err(), expected);
     }
+}
+
+/// The multiplier of the instance binds by `$mfactor` (LRM 9.18): one unless
+/// given, a positive finite real, and every error names `$mfactor`. The
+/// block is as many instances as the multiplier says.
+#[test]
+fn the_multiplier_binds_by_name() {
+    let defaults = SmokeDiodeInstance::bind(KELVIN, &[]).unwrap();
+    assert_eq!(defaults.mfactor, 1.0);
+    let four = SmokeDiodeInstance::bind(KELVIN, &[("$mfactor", Argument::from(4.0))]).unwrap();
+    assert_eq!((four.mfactor, four.is, four.n), (4.0, 1.0e-14, 1.0));
+    // An integer multiplier converts, as a real parameter's value does.
+    let two = SmokeDiodeInstance::bind(KELVIN, &[("$mfactor", Argument::from(2))]).unwrap();
+    assert_eq!(two.mfactor, 2.0);
+    for (value, error) in [
+        (
+            Argument::from(0.0),
+            BindError::out_of_range("smoke_diode", "$mfactor", Argument::from(0.0)),
+        ),
+        (
+            Argument::from(-1.0),
+            BindError::out_of_range("smoke_diode", "$mfactor", Argument::from(-1.0)),
+        ),
+        (
+            Argument::from(f64::NAN),
+            BindError::not_finite("smoke_diode", "$mfactor"),
+        ),
+        (
+            Argument::from(f64::INFINITY),
+            BindError::not_finite("smoke_diode", "$mfactor"),
+        ),
+        (
+            Argument::from("four"),
+            BindError::wrong_type("smoke_diode", "$mfactor", Argument::from("four")),
+        ),
+    ] {
+        assert_eq!(
+            SmokeDiodeInstance::bind(KELVIN, &[("$mfactor", value.clone())]).unwrap_err(),
+            error,
+            "{value}"
+        );
+    }
+    let error =
+        SmokeDiodeInstance::bind(KELVIN, &[("$mfactor", Argument::from(-1.0))]).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the value -1 is out of range for parameter '$mfactor' of smoke_diode"
+    );
+    let duplicate = SmokeDiodeInstance::bind(
+        KELVIN,
+        &[
+            ("$mfactor", Argument::from(2.0)),
+            ("$mfactor", Argument::from(3.0)),
+        ],
+    )
+    .unwrap_err();
+    assert_eq!(duplicate, BindError::duplicate("smoke_diode", "$mfactor"));
+    // The column of the multiplier is checked like the others.
+    let mut columns = SmokeDiodeColumns {
+        is: vec![1.0e-14],
+        n: vec![1.0],
+        temperature: vec![KELVIN],
+        mfactor: vec![1.0, 1.0],
+    };
+    assert_eq!(
+        SmokeDiode::new(columns).unwrap_err(),
+        BindError::length("smoke_diode", "$mfactor", 1, 2)
+    );
+    // Two instances in parallel draw twice the current of one, with twice
+    // the conductance, at the default inputs otherwise.
+    let one =
+        SmokeDiode::from_instances(&[SmokeDiodeInstance::bind(KELVIN, &[]).unwrap()]).unwrap();
+    columns = SmokeDiodeColumns {
+        is: vec![1.0e-14],
+        n: vec![1.0],
+        temperature: vec![KELVIN],
+        mfactor: vec![2.0],
+    };
+    let two = SmokeDiode::new(columns).unwrap();
+    let a = common::evaluate(&one, 1, |_, _| 0.6, 0.0);
+    let b = common::evaluate(&two, 1, |_, _| 0.6, 0.0);
+    assert_eq!(b.current(0, 0), 2.0 * a.current(0, 0));
+    assert_eq!(b.conductance(0, 0, 0), 2.0 * a.conductance(0, 0, 0));
+    // With gmin, the shunt scales as the current does.
+    let a = common::evaluate(&one, 1, |_, _| 0.6, 1.0e-3);
+    let b = common::evaluate(&two, 1, |_, _| 0.6, 1.0e-3);
+    assert_eq!(b.current(1, 0), 2.0 * a.current(1, 0));
+}
+
+/// The simulation parameters a block carries are the ones `$simparam`
+/// reads (LRM 9.15): a supplied value, else the fallback, else NaN with
+/// the lane invalid; and the multiplier names pass `check_names`.
+#[test]
+fn simulation_parameters_and_multiplier_names_bind() {
+    use capsaicin_verilog_a_devices::support::{self, Simparam};
+    let simparams = |name: &str, value: f64| Simparam {
+        name: name.to_owned(),
+        value,
+    };
+    let found = [simparams("gmin", 1.0e-12)];
+    assert_eq!(support::simparameter(&found, "gmin", Some(1.0)), 1.0e-12);
+    assert_eq!(support::simparameter(&found, "gmin", None), 1.0e-12);
+    assert_eq!(support::simparameter(&found, "other", Some(1.0)), 1.0);
+    assert!(support::simparameter(&found, "other", None).is_nan());
+    assert!(support::has_simparameter(&found, "gmin"));
+    assert!(!support::has_simparameter(&found, "other"));
+    assert_eq!(support::simparameter_slope(&found, "gmin", 7.0), 0.0);
+    assert_eq!(support::simparameter_slope(&found, "other", 7.0), 7.0);
+    // An empty block carries none.
+    let block =
+        SmokeDiode::from_instances(&[SmokeDiodeInstance::bind(KELVIN, &[]).unwrap()]).unwrap();
+    assert!(block.simparams.is_empty());
+    // The multiplier names are accepted beside the parameters, and refused
+    // when they are not among them.
+    let overrides = [
+        ("$mfactor", Argument::from(2.0)),
+        ("is", Argument::from(1.0)),
+    ];
+    assert_eq!(
+        support::check_names(
+            "smoke_diode",
+            &overrides,
+            &SmokeDiode::PARAMETERS,
+            &SmokeDiode::NOT_OVERRIDABLE,
+            &SmokeDiode::MULTIPLIER_NAMES,
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        support::check_names(
+            "smoke_diode",
+            &overrides,
+            &SmokeDiode::PARAMETERS,
+            &SmokeDiode::NOT_OVERRIDABLE,
+            &[],
+        ),
+        Err(BindError::unknown("smoke_diode", "$mfactor"))
+    );
+    assert_eq!(SmokeDiode::MULTIPLIER_NAMES, ["$mfactor"]);
 }

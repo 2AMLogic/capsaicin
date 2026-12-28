@@ -87,6 +87,7 @@ fn against_graph(model: &mut Model, case: &Case, out: &Linearized, constants: Co
                 boltzmann: constants.boltzmann,
                 charge: constants.charge,
             },
+            ..Inputs::new(&[], &[], 0.0)
         })
         .unwrap_or_else(|error| panic!("{error}"));
     let ports: Vec<usize> = model.ports.clone();

@@ -157,6 +157,83 @@ module logarithm(p, n);
   analog I(p, n) <+ ddt(1p * (log(0.5 + 1e308*V(p, n)) / 1e308));
 endmodule
 
+// The instance inputs of the simulator (#522), each written for this
+// repository. `$param_given` selects on an override, not on a value: a lane
+// that keeps the default of r and a lane that overrides r with that same
+// value differ.
+module given(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real r = 1.0k from (0:inf);
+  analog begin : conductance
+    real g;
+    if ($param_given(r))
+      g = 2.0 / r;
+    else
+      g = 1.0 / r;
+    I(p, n) <+ g * V(p, n);
+  end
+endmodule
+
+// The multiplier read in a condition, and an alias to override it with: the
+// scaling of every contribution is the simulator's (LRM 6.3.6), whichever
+// arm the condition selects.
+module multiplied(p, n);
+  inout p, n;
+  electrical p, n;
+  aliasparam par = $mfactor;
+  parameter real r = 1.0k, c = 1.0p;
+  analog begin
+    if ($mfactor > 1.0) begin
+      I(p, n) <+ V(p, n) / r;
+      I(p, n) <+ ddt(c * V(p, n) * V(p, n));
+    end else begin
+      I(p, n) <+ 2.0 * V(p, n) / r;
+      I(p, n) <+ ddt(3.0 * c * V(p, n) * V(p, n));
+    end
+  end
+endmodule
+
+// A model that does not read $mfactor is scaled as well: a nonlinear
+// resistor beside a nonlinear charge, away from the kink of abs at zero.
+module parallel(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real r = 1.0k, c = 1.0p;
+  analog begin
+    I(p, n) <+ V(p, n) * abs(V(p, n)) / r;
+    I(p, n) <+ ddt(c * V(p, n) * V(p, n));
+  end
+endmodule
+
+// Simulation parameters by a literal and by a string parameter, a fallback
+// that reads a voltage, and a call without one (LRM 9.15).
+module simulated(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real r = 1.0k;
+  parameter string name = "gain";
+  analog begin : current
+    real offset;
+    offset = $simparam("offset");
+    I(p, n) <+ $simparam("gain", 1.0) * V(p, n) / r + $simparam(name, 5.0e-3) + offset
+      + $simparam("absent", V(p, n) / r);
+  end
+endmodule
+
+// Noise sources with a bias-dependent power contribute nothing at an
+// operating point (LRM 4.6.4).
+module noisy(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real r = 1.0k, c = 1.0p;
+  analog begin
+    I(p, n) <+ V(p, n) / r + white_noise(4.0e-23 * $temperature * V(p, n) / r, "thermal");
+    I(p, n) <+ ddt(c * V(p, n) * V(p, n))
+      + flicker_noise(V(p, n) * abs(V(p, n)) * 1.0e-9, 1.0, "flicker");
+  end
+endmodule
+
 // A ddx feeding a contribution (LRM 4.5.6): the current is the derivative
 // of v^3 in p, 3 v^2, and the conductance a second derivative, 6 v.
 module derivative(p, n);
@@ -214,4 +291,53 @@ module slopes(p, n);
     g = ddx(a + b, V(p));
     I(p, n) <+ g;
   end
+endmodule
+
+// A net that a noise argument reads first (#522): the branch and its
+// voltage are created again where the signal is used.
+module noise_first(p, n, g);
+  inout p, n, g;
+  electrical p, n, g;
+  analog begin
+    I(p, n) <+ white_noise(V(g, n));
+    I(p, n) <+ V(g, n);
+  end
+endmodule
+
+// Integer fallbacks, string localparams as names and a ddx of a fallback
+// that depends on the voltage.
+module fallbacks(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter string base = "rhs";
+  localparam string fixed = "gain";
+  localparam string chained = base;
+  analog I(p, n) <+ $simparam("g", 1) * V(p, n) + $simparam(fixed, 1.0) * V(p, n)
+    + $simparam(chained, 0) + ddx($simparam("h", V(p, n) * V(p, n)), V(p));
+endmodule
+
+// Calls without a fallback: the block names the one a lane lacks.
+module required(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter string label = "rhs";
+  analog begin
+    if (V(p, n) > 0.0)
+      I(p, n) <+ $simparam(label) * V(p, n);
+    else
+      I(p, n) <+ $simparam("lit") * V(p, n);
+  end
+endmodule
+
+// Parameters named as the fields the block adds, two of them queried, and a
+// string parameter that $param_given alone reads.
+module collide(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real mfactor = 1.0;
+  parameter real gain = 2.0;
+  parameter real gain_given = 3.0;
+  parameter string tag = "x";
+  analog I(p, n) <+ (mfactor + gain + gain_given) * V(p, n)
+    + ($param_given(mfactor) + 2 * $param_given(gain) + 4 * $param_given(tag)) * V(p, n);
 endmodule
