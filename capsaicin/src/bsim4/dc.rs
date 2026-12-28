@@ -93,6 +93,18 @@ pub struct OperatingPoint {
     /// electrons into the bulk of a p-channel card. Its carriers of the
     /// channel type reach the operating drain.
     pub isub: f64,
+    /// Gate-induced drain leakage (chapter 6) as a magnitude, in amperes:
+    /// from the physical drain to the body in an n-channel card, from the
+    /// body to the drain in a p-channel card. It stays with the drain
+    /// terminal in reverse operation, and neither [`OperatingPoint::id`]
+    /// nor the channel conductances include it.
+    pub igidl: f64,
+    /// Gate-induced source leakage, the same at the physical source.
+    pub igisl: f64,
+    /// The derivatives of [`OperatingPoint::igidl`].
+    pub gidl: LeakageConductances,
+    /// The derivatives of [`OperatingPoint::igisl`].
+    pub gisl: LeakageConductances,
     /// Small-signal gate conductance, in siemens, at constant `Vds`
     /// and `Vbs`.
     pub gm: f64,
@@ -110,6 +122,21 @@ pub struct OperatingPoint {
     pub leff: f64,
     /// The effective channel width at this bias (1.3.2a), in metres.
     pub weff: f64,
+}
+
+/// The analytic derivatives of a gate-induced leakage magnitude, in
+/// siemens, in the voltages of the equivalent n-channel device (`type`
+/// times the applied ones) relative to the physical source, in both
+/// operating directions. With terminal resistances or a substrate network
+/// they are those of the intrinsic device, as the channel conductances are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LeakageConductances {
+    /// In `Vgs` at constant `Vds` and `Vbs`.
+    pub gm: f64,
+    /// In `Vds` at constant `Vgs` and `Vbs`.
+    pub gds: f64,
+    /// In `Vbs` at constant `Vgs` and `Vds`.
+    pub gmb: f64,
 }
 
 /// The quantities that depend on the instance geometry and the temperature
@@ -148,12 +175,6 @@ struct Body<const TRACK: bool> {
     lt: Tangent<TRACK>,
 }
 
-/// The estimated gate-induced leakage current, in amperes, above which a
-/// terminal resistance is refused.
-const GIDL_REFUSAL_CURRENT: f64 = 1.0e-9;
-/// The largest direct leakage drop allowed by the terminal guard. Smaller
-/// drops still require the displaced-observable comparison.
-const GIDL_REFUSAL_DROP: f64 = 1.0e-6;
 /// What the oracle adds to the square of a threshold stress factor before
 /// it takes the root that every stress shift of the threshold divides by:
 /// the base is even in the factor and never below `sqrt(1e-9)`
@@ -1348,11 +1369,11 @@ impl Dc {
         let Some(resistance) = self.body_resistance(inst)? else {
             return Ok(vbs);
         };
-        let (d, g, b) = forward_biases(vds, vgs, vbs);
+        let (_, _, b) = forward_biases(vds, vgs, vbs);
         let shifted = b + junction_shift;
         let residual = |body: f64| -> Result<f64, Unsupported> {
-            let core = self.core_n::<false>(inst, d.into(), g, body.into(), None)?;
-            Ok(body - shifted - resistance * core.isub)
+            let current = self.body_current(inst, vds, vgs, body)?;
+            Ok(body - shifted - resistance * current)
         };
         let settled = |body: f64, r: f64| r.abs() <= 1.0e-13 * (1.0 + body.abs());
         let (low, r_low) = (shifted, residual(shifted)?);
@@ -1444,6 +1465,26 @@ impl Dc {
         ))
     }
 
+    /// The current one device feeds into its intrinsic body, `isub`,
+    /// `igidl` and `igisl`, at the drain and gate biases of the equivalent
+    /// n-channel device against its physical source and the body bias
+    /// `body` in the frame of [`forward_biases`].
+    fn body_current(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        body: f64,
+    ) -> Result<f64, Unsupported> {
+        let (d, g, _) = forward_biases(vds, vgs, 0.0);
+        let core = self.core_n::<false>(inst, d.into(), g, body.into(), None)?;
+        // Back from the operating source to the physical one.
+        let vbs = body + vds.min(0.0);
+        let biases = [vds, vgs, vbs].map(Tangent::<false>::from);
+        let [gidl, gisl] = self.leakage(&self.size(inst)?, inst.nf, biases);
+        Ok(core.isub + gidl.value + gisl.value)
+    }
+
     /// The loop gain of the solve of [`Dc::body_node`] at the intrinsic
     /// body bias `vbs`: the resistance the substrate current crosses, times
     /// the slope of that current in the body bias, at the biases `vds`,
@@ -1461,12 +1502,9 @@ impl Dc {
         let Some(resistance) = self.body_resistance(inst)? else {
             return Ok(0.0);
         };
-        let (d, g, b) = forward_biases(vds, vgs, vbs);
+        let (_, _, b) = forward_biases(vds, vgs, vbs);
         let step = 1.0e-7 * (1.0 + b.abs());
-        let current = |body: f64| {
-            self.core_n::<false>(inst, d.into(), g, body.into(), None)
-                .map(|core| core.isub)
-        };
+        let current = |body: f64| self.body_current(inst, vds, vgs, body);
         Ok(resistance * (current(b + step)? - current(b - step)?) / (2.0 * step))
     }
 
@@ -1797,6 +1835,8 @@ impl Dc {
             (nominal.vdseff, displaced.vdseff, 0.0),
             (nominal.id, displaced.id, 1e-12),
             (nominal.isub, displaced.isub, 1e-12),
+            (nominal.igidl, displaced.igidl, 1e-12),
+            (nominal.igisl, displaced.igisl, 1e-12),
             (nominal.gm, displaced.gm, 1e-14),
             (nominal.gds, displaced.gds, 1e-14),
             (nominal.gmb, displaced.gmb, 1e-14),
@@ -1925,93 +1965,6 @@ impl Dc {
         )
     }
 
-    /// Bound the omitted gate-induced leakage at each physical terminal.
-    /// Use both the applied and solved node biases, since the resistance
-    /// can move either node, and the greater reverse body bias.
-    fn check_terminal_leakage(
-        &self,
-        inst: &Instance,
-        ports @ [vds, vgs, vbulk]: [f64; 3],
-        nodes: &TerminalNodes,
-    ) -> Result<(), Unsupported> {
-        let p = &self.params;
-        if p.agidl == 0.0 && p.agisl == 0.0 {
-            return Ok(());
-        }
-        let bulk = vbulk.min(nodes.vbs + nodes.source);
-        let sized = self.size(inst)?;
-        let width = sized.weffcj * inst.nf.max(1.0);
-        // The drain field uses Vgs after poly depletion, and the source
-        // field uses Vgd after depletion. Use the smaller of the applied
-        // and solved opposite-terminal potentials to bound each drop.
-        let leak = |[a, b, c, e]: [f64; 4], node: f64, opposite: f64| {
-            let depletion = self.poly_gate_drop(&sized, vgs - opposite);
-            let field = (node - vgs + depletion - e) / (3.0 * p.toxe());
-            let reverse = node - bulk;
-            if a <= 0.0 || b <= 0.0 || c <= 0.0 || field <= 0.0 || reverse <= 0.0 {
-                return 0.0;
-            }
-            // A zero body-bias coefficient disables the leakage in both
-            // releases (ngspice-47 reports exactly zero), not a unit factor.
-            let cube = reverse.powi(3);
-            // ngspice-47 clamps the exponent at -100 (a large-BGIDL
-            // probe gives the same nonzero leakage at 2.3e9 and 1e12).
-            width * a * field * (-b / field).max(-100.0).exp() * cube / (c + cube)
-        };
-        let source_coeffs = [p.agisl, p.bgisl, p.cgisl, p.egisl];
-        let drain_coeffs = [p.agidl, p.bgidl, p.cgidl, p.egidl];
-        let source = leak(source_coeffs, nodes.source.max(0.0), nodes.drain.min(vds));
-        let drain = leak(drain_coeffs, nodes.drain.max(vds), nodes.source.min(0.0));
-        let source_reason = if p.release == Release::Bsim45 {
-            Unsupported("gate-induced drain leakage (agidl) behind a terminal resistance")
-        } else {
-            Unsupported("gate-induced source leakage (agisl) behind a terminal resistance")
-        };
-        let drain_reason =
-            Unsupported("gate-induced drain leakage (agidl) behind a terminal resistance");
-        if !drain.is_finite()
-            || drain > GIDL_REFUSAL_CURRENT
-            || drain * nodes.drain_ohms > GIDL_REFUSAL_DROP
-        {
-            return Err(drain_reason);
-        }
-        if !source.is_finite()
-            || source > GIDL_REFUSAL_CURRENT
-            || source * nodes.source_ohms > GIDL_REFUSAL_DROP
-        {
-            return Err(source_reason);
-        }
-        // Reverse leakage extracts current from the terminal, just as a
-        // reverse-biased junction does. The observable comparison checks
-        // even sub-microvolt drops and the coupled response of both nodes.
-        let reason = if drain * nodes.drain_ohms > source * nodes.source_ohms {
-            drain_reason
-        } else {
-            source_reason
-        };
-        // Leakage flows into the intrinsic body, unlike the side junctions.
-        // Its current therefore crosses the entire equivalent body resistance.
-        let body_ohms = self.body_resistance(inst)?.unwrap_or(0.0);
-        let difference = if self.equal_fixed_resistances(nodes)
-            && source_coeffs == drain_coeffs
-            && source > 0.0
-            && drain > 0.0
-        {
-            // Across the two fields, the terminal potential and poly drop
-            // each change by at most |Vds|. The slope of F exp(-B/F) is at
-            // most one, and that of r³/(C+r³) is at most 1/cbrt(C).
-            let low = nodes.source.min(nodes.drain) - JUNCTION_DISPLACEMENT;
-            let high = nodes.source.max(nodes.drain) + JUNCTION_DISPLACEMENT;
-            let oxide = 3.0 * p.toxe();
-            let field = (high - vgs + self.poly_gate_drop(&sized, vgs - low) - p.egidl) / oxide;
-            width * p.agidl * (2.0 / oxide + field.max(0.0) / p.cgidl.cbrt()) * vds.abs()
-        } else {
-            f64::INFINITY
-        };
-        let trials = terminal_current_trials([-source, -drain], [false; 2], difference);
-        self.check_terminal_loads(inst, ports, nodes, trials, [-body_ohms; 2], reason)
-    }
-
     /// Check the trial currents at the physical source and drain,
     /// both at their direct voltage drops and after solving the coupled nodes.
     /// The body response converts each injected current to the intrinsic
@@ -2104,7 +2057,6 @@ impl Dc {
             let nodes = self.external_nodes(inst, [d, g, b], None)?;
             let (vds, vgs, body) = nodes.intrinsic_biases(g);
             self.check_body_junctions(inst, vds, vgs, body, b - nodes.source)?;
-            self.check_terminal_leakage(inst, [d, g, b], &nodes)?;
             self.check_terminal_junctions(inst, [d, g, b], &nodes)?;
             Ok((vds, vgs, body))
         } else if self.has_body_network() {
@@ -2189,6 +2141,11 @@ impl Dc {
             } else {
                 (core.id, core.id + core.isub)
             };
+            // The leakage enters each physical terminal and leaves through
+            // the body.
+            let biases = [intrinsic_vds, intrinsic_vgs, intrinsic_vbs].map(Tangent::<false>::from);
+            let [gidl, gisl] = self.leakage(&self.size(inst)?, inst.nf, biases);
+            let (at_source, at_drain) = (at_source - gisl.value, at_drain + gidl.value);
             let body = x[0] + intrinsic_vbs;
             Ok([
                 resistance(x[0], body, p.rsw, p.rswmin, source_diffusion)
@@ -2482,10 +2439,10 @@ impl Dc {
     /// Vgs - Vfb - Φs` and `a = εox² / (2 q NGATE εsi Toxe²)`, for a
     /// positive `Vgvo`. The bandgap limit measured in `docs/bsim4.md`
     /// applies to this depletion before it is subtracted from the overdrive.
-    fn poly_gate_drop(&self, s: &Sized, vgs: f64) -> f64 {
+    fn poly_gate_drop<const TRACK: bool>(&self, s: &Sized, vgs: Tangent<TRACK>) -> Tangent<TRACK> {
         let vgvo = vgs - s.vfb - s.phis;
-        if self.params.ngate <= 1.0e18 || vgvo <= 0.0 {
-            return 0.0;
+        if self.params.ngate <= 1.0e18 || vgvo.value <= 0.0 {
+            return Tangent::from(0.0);
         }
 
         let ngate = self.params.ngate * 1.0e6;
@@ -2501,6 +2458,55 @@ impl Dc {
         2.0 * bandgap * depletion / (depletion + bandgap + width + root)
     }
 
+    /// The gate-induced drain and source leakage of one device (BSIM4.5
+    /// manual, chapter 6), `[igidl, igisl]` in amperes, at the biases of
+    /// the equivalent n-channel device referred to its physical source:
+    /// `weffcj nf agidl Es exp(-bgidl / Es) Vdb³ / (cgidl + Vdb³)` with
+    /// `Es = (Vds - Vgs,eff - egidl) / (3 toxe)`, and the source form with
+    /// `Vsd`, `Vgd` and `Vsb`. The poly-gate depletion of `Vgs,eff` is taken
+    /// at the gate bias to the other terminal of the pair. As measured on
+    /// ngspice-47 (`docs/bsim4.md`), the denominator of `Es` is `3 toxe`
+    /// whatever `epsrox` and `epsrsub` are, the exponential stops falling at
+    /// `exp(-100)`, and a non-positive `agidl`, `bgidl`, `cgidl`, field or
+    /// terminal-to-body voltage gives no leakage.
+    fn leakage<const TRACK: bool>(
+        &self,
+        s: &Sized,
+        nf: f64,
+        [vds, vgs, vbs]: [Tangent<TRACK>; 3],
+    ) -> [Tangent<TRACK>; 2] {
+        let p = &self.params;
+        let width = s.weffcj * nf.max(1.0);
+        let oxide = 3.0 * p.toxe();
+        // One terminal, its voltages referred to the other one of the pair,
+        // whose poly-gate depletion applies.
+        let current = |[a, b, c, e]: [f64; 4], [node, gate, body]: [Tangent<TRACK>; 3]| {
+            if a <= 0.0 || b <= 0.0 || c <= 0.0 {
+                return Tangent::from(0.0);
+            }
+            let field = (node - gate + self.poly_gate_drop(s, gate) - e) / oxide;
+            let reverse = node - body;
+            if field.value <= 0.0 || reverse.value <= 0.0 {
+                return Tangent::from(0.0);
+            }
+            let exponent = -(b / field);
+            let exponential = if exponent.value < -100.0 {
+                Tangent::from((-100.0_f64).exp())
+            } else {
+                exponent.exp()
+            };
+            let cube = reverse.powi(3);
+            width * a * field * exponential * (cube / (c + cube))
+        };
+        [
+            current([p.agidl, p.bgidl, p.cgidl, p.egidl], [vds, vgs, vbs]),
+            current(
+                [p.agisl, p.bgisl, p.cgisl, p.egisl],
+                [-vds, vgs - vds, vbs - vds],
+            ),
+        ]
+    }
+
     /// The gate overdrive of (3.1.6a), Vgs - Vth, less poly-gate depletion.
     fn gate_overdrive<const TRACK: bool>(
         &self,
@@ -2508,7 +2514,7 @@ impl Dc {
         vgs: f64,
         vth: Tangent<TRACK>,
     ) -> Tangent<TRACK> {
-        vgs - vth - self.poly_gate_drop(s, vgs)
+        vgs - vth - self.poly_gate_drop(s, Tangent::<false>::from(vgs)).value
     }
 
     /// The operating point at the applied terminal voltages `vds`, `vgs`
@@ -2531,6 +2537,9 @@ impl Dc {
     /// n-channel device in forward operation. `isub` is returned as a
     /// magnitude: the signed external drain current of a forward p-channel
     /// card is `id - isub`, of a forward n-channel card `id + isub`.
+    /// The gate-induced leakage `igidl` and `igisl` flows from its terminal
+    /// to the body beside these, crosses the resistance of that terminal and
+    /// loads the substrate network.
     ///
     /// Where the DIBL shift is too steep for reliable current evaluation
     /// (including at zero `dsub`), the threshold is available without a
@@ -2699,7 +2708,24 @@ impl Dc {
             // The external drain also moves the operating gate and body.
             operating_gds - (gm + gmb)
         };
+        // The leakage belongs to the physical terminals: no frame swap.
+        let sized = self.size(inst)?;
+        let biases = [vds, vgs, vbs];
+        let along = |seed: usize| {
+            let v = std::array::from_fn(|i| Tangent::<true>::new(biases[i], f64::from(i == seed)));
+            self.leakage(&sized, inst.nf, v)
+        };
+        let [by_vds, by_vgs, by_vbs] = [along(0), along(1), along(2)];
+        let conductances = |side: usize| LeakageConductances {
+            gm: inst.m * by_vgs[side].slope,
+            gds: inst.m * by_vds[side].slope,
+            gmb: inst.m * by_vbs[side].slope,
+        };
         Ok(OperatingPoint {
+            igidl: inst.m * by_vds[0].value,
+            igisl: inst.m * by_vds[1].value,
+            gidl: conductances(0),
+            gisl: conductances(1),
             vth: core.vth,
             vgsteff: core.vgsteff,
             vdsat: core.vdsat,
@@ -6740,7 +6766,7 @@ mod tests {
     }
 
     #[test]
-    fn gate_edge_junction_and_gidl_behind_resistance_are_refused() {
+    fn gate_edge_junction_behind_resistance_is_refused_and_gidl_is_not() {
         // ngspice-47: with jswgs = 1e-9 the m10 device at Vbs = 0.5 V carries
         // 1.999946 mA and id = 936.402 uA; with agidl = 1e-5, bgidl = 1e8 at
         // (2.5, 0.5, -0.5) V igidl = 3.404309 mA and gds moves by 4.26 %.
@@ -6751,8 +6777,6 @@ mod tests {
         };
         let junction =
             Unsupported("a gate-edge junction current (jswgs, jswgd) behind a terminal resistance");
-        let leakage =
-            Unsupported("gate-induced drain leakage (agidl) behind a terminal resistance");
         for rdsmod in [0.0, 1.0] {
             for name in ["jswgs", "jswgd"] {
                 let mut dc = intrinsic_card();
@@ -6761,29 +6785,21 @@ mod tests {
                 dc.params.set(name, 1.0e-9);
                 assert_eq!(dc.evaluate(&inst, 0.5, 1.5, 0.5), Err(junction.clone()));
             }
-            // Drain side forward, and the mirrored source side in reverse,
-            // where the external source is the operating drain.
-            for bias in [(2.5, 0.5, -0.5), (-2.5, -2.0, -0.5)] {
-                let mut dc = intrinsic_card();
-                dc.params.set("rsh", 10.0);
-                dc.params.set("rdsmod", rdsmod);
-                dc.params.set("agidl", 1.0e-5);
-                dc.params.set("bgidl", 1.0e8);
-                let got = dc.evaluate(&inst, bias.0, bias.1, bias.2);
-                assert_eq!(got, Err(leakage.clone()), "{bias:?} rdsmod={rdsmod}");
-            }
-            // Negligible leakage at a bias below the band-bending threshold.
+            // Gate-induced leakage is in the solve (`leakage/` decks hold
+            // the values). A gate below the drain alone leaks at the drain,
+            // whichever way the channel conducts.
             let mut dc = intrinsic_card();
             dc.params.set("rsh", 10.0);
             dc.params.set("rdsmod", rdsmod);
             dc.params.set("agidl", 1.0e-5);
-            assert!(dc.evaluate(&inst, 0.5, 1.5, 0.0).is_ok());
+            dc.params.set("bgidl", 1.0e8);
+            let forward = dc.evaluate(&inst, 2.5, 0.5, -0.5).unwrap();
+            assert!(forward.igidl > 1e-3 && forward.igisl == 0.0);
+            let reverse = dc.evaluate(&inst, -2.5, -2.0, -0.5).unwrap();
+            assert!(reverse.igisl > 1e-4 && reverse.igidl == 0.0);
             // The 4.5 oracle does not read the gate-induced source leakage
             // parameters: a 4.5 card that writes them alone evaluates as the
-            // card without them. The 4.6 line reads them (ngspice-47,
-            // `version=4.62`, `agisl=1e-7 bgisl=1e6 cgisl=0.1 egisl=0`,
-            // `(-0.1, -0.1, -0.5) V`: `igisl = 3.88651 uA`), so the same
-            // card there is refused, and its control without `agisl` is not.
+            // card without them.
             let mut plain = intrinsic_card();
             plain.params.set("rsh", 10.0);
             plain.params.set("rdsmod", rdsmod);
@@ -6798,52 +6814,11 @@ mod tests {
                 plain.evaluate(&inst, 2.5, 0.5, -0.5),
                 "rdsmod={rdsmod}"
             );
-            let mut active = plain.clone();
-            active.params.release = Release::Bsim46;
-            for (name, value) in [
-                ("agisl", 1.0e-7),
-                ("bgisl", 1.0e6),
-                ("cgisl", 0.1),
-                ("egisl", 0.0),
-            ] {
-                active.params.set(name, value);
-            }
-            let source_leakage =
-                Unsupported("gate-induced source leakage (agisl) behind a terminal resistance");
-            for vds in [-0.1, 0.1] {
-                assert_eq!(
-                    active.evaluate(&inst, vds, -0.1, -0.5),
-                    Err(source_leakage.clone()),
-                    "vds={vds} rdsmod={rdsmod}"
-                );
-            }
-            // A gate above the physical source switches GISL off in
-            // either direction, even with a reverse-biased body.
-            assert!(active.evaluate(&inst, 0.5, 0.3, -0.5).is_ok());
-            assert!(active.evaluate(&inst, -0.3, 0.1, -0.5).is_ok());
-            active.params.set("agisl", 0.0);
-            assert!(
-                active.evaluate(&inst, -0.1, -0.1, -0.5).is_ok(),
-                "rdsmod={rdsmod}"
-            );
-            // At 10 megohms the source drop matters even below 1 nA:
-            // ngspice-47 gives 0.3874 nA for the reverse probe.
-            active.params.set("rsh", 1e7);
-            let source_resistance = Instance { nrd: 0.0, ..inst };
-            assert!(active
-                .evaluate(&source_resistance, -0.1, -0.1, -0.5)
-                .is_ok());
-            active.params.set("agisl", 1e-11);
-            assert_eq!(
-                active.evaluate(&source_resistance, -0.1, -0.1, -0.5),
-                Err(source_leakage),
-                "rdsmod={rdsmod}"
-            );
         }
     }
 
     #[test]
-    fn sub_nanoamp_gidl_across_a_large_resistance_is_refused() {
+    fn sub_nanoamp_gidl_across_a_large_resistance_moves_the_drain() {
         // ngspice-47, `rsh=1e7 agidl=1e-11 bgidl=1e6 cgidl=0.1 egidl=0`,
         // `nrd=1`, `(0.1, 0, -0.4) V`: `igidl = 0.387 nA` shifts the intrinsic
         // drain by 3.87 mV and `gds` by 13.6 %.
@@ -6853,7 +6828,8 @@ mod tests {
         };
         let mut dc = intrinsic_card();
         dc.params.set("rsh", 1.0e7);
-        assert!(dc.evaluate(&inst, 0.1, 0.0, -0.4).is_ok());
+        let without = dc.evaluate(&inst, 0.1, 0.0, -0.4).unwrap();
+        assert_eq!((without.igidl, without.igisl), (0.0, 0.0));
         for (name, value) in [
             ("agidl", 1.0e-11),
             ("bgidl", 1.0e6),
@@ -6862,12 +6838,68 @@ mod tests {
         ] {
             dc.params.set(name, value);
         }
-        assert_eq!(
-            dc.evaluate(&inst, 0.1, 0.0, -0.4),
-            Err(Unsupported(
-                "gate-induced drain leakage (agidl) behind a terminal resistance"
-            ))
-        );
+        let with = dc.evaluate(&inst, 0.1, 0.0, -0.4).unwrap();
+        assert!((with.igidl - 0.387e-9).abs() < 1e-12, "{}", with.igidl);
+        assert!((without.gds / with.gds - 1.0).abs() > 0.1);
+    }
+
+    #[test]
+    fn leakage_conductances_are_the_derivatives_of_the_currents() {
+        // Both polarities, both sides, with poly-gate depletion, two fingers
+        // and three devices, against central differences of the currents.
+        for polarity in [Polarity::Nmos, Polarity::Pmos] {
+            let mut dc = intrinsic_card();
+            dc.polarity = polarity;
+            dc.params.release = Release::Bsim46;
+            for (name, value) in [
+                ("ngate", 5.0e18),
+                ("vfb", -1.2),
+                ("agidl", 1.0e-8),
+                ("bgidl", 1.0e9),
+                ("cgidl", 0.3),
+                ("egidl", 0.2),
+                ("agisl", 2.0e-8),
+                ("bgisl", 1.2e9),
+                ("cgisl", 0.4),
+                ("egisl", 0.1),
+            ] {
+                assert!(dc.params.set(name, value));
+            }
+            let inst = Instance {
+                nf: 2.0,
+                m: 3.0,
+                ..Instance::default()
+            };
+            let sign = dc.sign();
+            for bias in [[1.5, 0.2, -0.5], [-1.5, -1.2, -2.0], [0.0, -1.0, -0.7]] {
+                let at = |v: [f64; 3]| {
+                    let v = v.map(|v| sign * v);
+                    dc.evaluate(&inst, v[0], v[1], v[2]).unwrap()
+                };
+                let point = at(bias);
+                assert!(point.igidl + point.igisl > 0.0, "{bias:?}");
+                for (index, pick) in [1, 0, 2].into_iter().zip([
+                    (|g: LeakageConductances| g.gm) as fn(LeakageConductances) -> f64,
+                    |g| g.gds,
+                    |g| g.gmb,
+                ]) {
+                    let h = 1.0e-6;
+                    let (mut up, mut down) = (bias, bias);
+                    up[index] += h;
+                    down[index] -= h;
+                    let (up, down) = (at(up), at(down));
+                    for (analytic, difference) in [
+                        (pick(point.gidl), (up.igidl - down.igidl) / (2.0 * h)),
+                        (pick(point.gisl), (up.igisl - down.igisl) / (2.0 * h)),
+                    ] {
+                        assert!(
+                            (analytic - difference).abs() <= 1e-6 * difference.abs() + 1e-18,
+                            "{polarity:?} {bias:?} {index}: {analytic} {difference}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -6897,7 +6929,8 @@ mod tests {
             for (prefix, value) in [("a", 1.0e-11), ("b", 1.0e6), ("c", 0.0), ("e", 0.0)] {
                 dc.params.set(&name(prefix), value);
             }
-            assert!(dc.evaluate(&inst, vds, vgs, vbs).is_ok(), "{kind} c=0");
+            let zero = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+            assert_eq!((zero.igidl, zero.igisl), (0.0, 0.0), "{kind} c=0");
             let mut off = dc.clone();
             off.params.set(&name("a"), 0.0);
             assert_eq!(
@@ -6906,7 +6939,12 @@ mod tests {
                 "{kind}"
             );
             dc.params.set(&name("c"), 0.1);
-            assert!(dc.evaluate(&inst, vds, vgs, vbs).is_err(), "{kind} c=0.1");
+            let on = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+            let current = if kind == "gidl" { on.igidl } else { on.igisl };
+            assert!(
+                (current - 0.387409e-9).abs() < 4e-14,
+                "{kind} c=0.1: {current}"
+            );
         }
     }
 
