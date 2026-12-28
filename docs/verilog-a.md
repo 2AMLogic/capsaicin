@@ -851,7 +851,9 @@ reported where the value stands, and a read after it does not also report
 a retained value.
 Environment functions
 such as `$temperature` and `$vt` are diagnosed in constant expressions,
-including `$vt(t)` with an explicit temperature. `Model::parameter_values`
+including `$vt(t)` with an explicit temperature, and so are the instance
+inputs `$mfactor`, `$simparam` and `$param_given`: a constant expression
+holds constant numbers and parameters only (3.4). `Model::parameter_values`
 evaluates defaults in declaration order using the final values of earlier
 parameters. An override reaches every default that reads it, including
 string defaults. Binding reads only the requested defaults and range bounds. A value must belong to at least one `from`
@@ -889,8 +891,9 @@ value:
 
 #### The constructs of the quasi-static PSP
 
-**Status, 2026-12-28 (#282).** The parser and the name resolution read
-the module the oracle compiles. The input is `psp103.va` of
+**Status, 2026-12-28 (#282, #522).** The parser and the name resolution read
+the module the oracle compiles, and the lowering reads its instance inputs
+and its noise functions. The input is `psp103.va` of
 `IHP-GmbH/IHP-Open-PDK` at `e73adb4045731ddec21634146d536380057f6a26`
 (`PSP_REF` in [`tools/oracle/osdi.lock`](../tools/oracle/osdi.lock)), the
 top file of `ihp-sg13g2/libs.tech/verilog-a/psp103/`, with `psp103/` and
@@ -916,14 +919,12 @@ and `tests/pinned_models.rs` holds its output to the committed list.
   (`DTEMP` for `TRISE`, `TREF` for `TR`), the names of the loop's
   condition and body bind, and no diagnostic of the run is an unresolved
   name, a type error or a range problem.
-- **23 diagnostics cover 62 construct occurrences for #283.** Repeated
-  calls from the same macro definition share one diagnostic, with an
-  invocation note for each call site. There are 14 `white_noise` calls,
-  two `flicker_noise` calls, two `$mfactor` reads, one `$simparam` call and
-  34 `$param_given` calls. The remaining sites are the `while` loop, the
-  seven zero potential contributions from the collapsible-resistance macro
-  and the flow read `I(NOII)`. Before #523 the list also held the 50
-  `ddx` calls, 73 diagnostics for 112 occurrences. The other
+- **9 diagnostics cover 9 construct occurrences for #283.** The sites are
+  the `while` loop, the seven zero potential contributions from the
+  collapsible-resistance macro and the flow read `I(NOII)`. The 14
+  `white_noise` calls, two `flicker_noise` calls, two `$mfactor` reads, one
+  `$simparam` call and 34 `$param_given` calls of #522 lower, as do the 50
+  `ddx` calls of #523. The other
   three top files (NQS, the self-heating module and JUNCAP) also parse
   cleanly. The same command reports only `unsupported_operation` and
   `implicit_equation` across those inputs. The pinned lowerer test covers
@@ -944,14 +945,40 @@ What each construct does:
 |---|---|---|
 | `aliasparam name = parameter;` | an item of the module, one alias per declaration, attributes allowed (3.4.7, A.2.1.1); in a block it is a diagnostic | the alias is a name of the module's scope, so any other declaration of that name is `duplicate_symbol`; the parameter it names is resolved once every module-level declaration is read, so either order of declaration works, several aliases may name one parameter, and a `localparam` or a string parameter can be named. An alias of an unknown name is `unknown_symbol`, of a net, a variable, a branch or another alias `invalid_declaration`. `Model::aliases` lists them and `Model::alias` gives the parameter |
 | an alias in the equations | as written | `invalid_type`: the LRM asks the equations to name a parameter by its original name, not by its alias, so an alias has no value, cannot be assigned, and hides an access function of the same name as a parameter does. The message names the parameter |
-| `aliasparam name = $mfactor;` | a hierarchical parameter system function is a legal target (3.4.7, 9.18); another system function is `invalid_declaration` | `unsupported_operation`: the function is not lowered, so neither is its alias |
+| `aliasparam name = $mfactor;` | a hierarchical parameter system function is a legal target (3.4.7, 9.18); another system function is `invalid_declaration` | the alias names the multiplier of the instance, for overriding it: `Model::mfactor_aliases` lists them and a generated block takes the name for `$mfactor`. An alias of `$xposition`, `$yposition`, `$angle`, `$hflip` or `$vflip` is `unsupported_operation`: the function is not lowered, so neither is its alias |
 | `while (c) s` | a statement (5.9.1, A.6.8) | `unsupported_operation` at `while`: the graph has no loop and evaluates each statement once. The resolver checks the condition and body and tracks how writes can affect later iterations and statements after the loop. A variable is definitely assigned after the loop only if it was assigned on entry or the first iteration is known to execute and assigns it on every path. A contribution in the body or `ddt` in the condition or body is `unsupported_operation` (5.9, 4.5.15) |
 | `ddx(expr, probe)` | a call to a reserved word | exactly two arguments; the first a numeric expression and the second a scalar node potential, a branch to ground such as `V(a)` or `potential(a)` (4.5.6, Syntax 4-3). The probe is resolved as any signal access is, but a net it names to ground gets no voltage input. The derivative lowers to a subgraph of ordinary nodes ("Derivatives" below). A branch flow is a probe the LRM allows and the graph has no input for: `unsupported_operation` at the probe. `V(a, b)` and a named branch over two nets are `invalid_type`. A `ddx` may stand in a conditional or a loop, as it keeps no state (4.5.15); as an analog operator it makes a `&&`, `\|\|` or `?:` around it evaluate every operand (4.2.3). A real remainder under a `ddx` is `unsupported_operation` at the remainder |
-| `white_noise(pwr [, name])`, `flicker_noise(pwr, exp [, name])` | calls to a reserved word | one or two, two or three arguments, whose names resolve; the optional name is a string literal (4.6.4). Then `unsupported_operation`: a noise source is not in the graph |
-| `$mfactor` | a system function | takes no argument. Then `unsupported_operation`: the multiplier of the instance is not an input of the graph |
-| `$simparam(name [, fallback])` | a system function | one or two arguments; the first a string literal or a string parameter, the fallback a number (9.15). Then `unsupported_operation`: a simulation parameter is not an input of the graph |
-| `$param_given(p)` | a system function | one argument, the name of a parameter of the module; a net, a variable, a parameter of a named block or an alias is `invalid_type` and an unknown name `unknown_symbol` (9.19). Then `unsupported_operation`: whether the instance overrides a parameter is not an input of the graph |
+| `white_noise(pwr [, name])`, `flicker_noise(pwr, exp [, name])` | calls to a reserved word | one or two, two or three arguments, whose names resolve; the optional name is a string literal (4.6.4). The source is zero: it is active in a small-signal noise analysis only (4.6.4), which the graph does not evaluate, and the nodes its arguments built are dropped after their names resolve |
+| `$mfactor` | a system function | takes no argument, and is an input of the graph, `Input::Mfactor`, the multiplier of the instance (9.18), 1.0 for one instance. Every contribution to a branch flow is multiplied by it, as the simulator applies that scaling automatically and no model can turn it off (6.3.6); a model that multiplies by `$mfactor` itself is scaled twice, which the lowering does not detect |
+| `$simparam(name [, fallback])` | a system function | one or two arguments; the first a string literal or a string parameter, the fallback a number (9.15). The call is a node that reads the simulation parameters of `Inputs`: a supplied value wins, an absent one takes the fallback, and a call naming an absent parameter with no fallback has no operating point, with `EvalError::MissingSimparam` naming it |
+| `$param_given(p)` | a system function | one argument, the name of a parameter of the module; a net, a variable, a parameter of a named block or an alias is `invalid_type` and an unknown name `unknown_symbol` (9.19). The call is an input of the graph, `Input::Given`, that reads whether the instance overrides the parameter: 1 or 0, the same for an override equal to the default as for any other, and 0 for a `localparam` |
+| `$mfactor`, `$simparam`, `$param_given` in a parameter default, a range bound or an initialiser | as above | `invalid_declaration`: a constant expression holds constant numbers and parameters only (3.4), and these read the instance or the simulator. The value keeps its type as a deferred one, so the uses that follow still check |
+
+In a parameter default the three are refused, as `$temperature` is, and
+the PSP uses each of them in the analog block alone.
 | `V(a, b) <+ 0.0` | a contribution | `implicit_equation`: a zero potential shorts the branch and collapses its nodes into one, which is not lowered. A nonzero contribution to a potential keeps its own message |
+
+**The instance inputs and the noise functions (#522).** `Inputs` carries
+what an instance adds to the voltages and the parameters: `given`, whether
+the instance overrides each parameter, as `$param_given` reads it (9.19);
+`mfactor`, the multiplier of the instance (9.18), 1.0 for one; and
+`simparams`, the simulation parameters `$simparam` reads by name (9.15).
+`Inputs::new` gives none of them: nothing overridden, one instance, no
+simulation parameter. A `$simparam` call is one node, with the fallback for
+operand; the fallback is evaluated whether or not the simulator supplies
+the parameter, so an error in it is reported, and the derivative of the
+call is zero when the parameter is supplied and the fallback's otherwise.
+The simulation parameters can change during an analysis, as `gmin` does
+under gmin stepping, so the node is not constant: it cannot condition an
+analog operator (4.5.15) and cannot scale a `ddt` in the split. The
+multiplier scales each contribution where it is made, so a flow, its
+charge and both derivatives carry it exactly once, whether the model reads
+`$mfactor` or not; `Model::contributions` holds the scaled values and
+`Model::mfactor` the input node. A noise source lowers to the literal zero,
+and the nodes its arguments built are dropped once their names resolved:
+at an operating point and in the charges it adds nothing to any value or
+derivative. Compiled models do not support small-signal noise analysis, so
+the power and the exponent of a source are read for their names alone.
 
 Before #523 lowered `ddx`, the module produced eight "may read a value
 retained from a previous analog evaluation" diagnostics (`css`, `csd`,
@@ -1006,17 +1033,21 @@ A contribution cannot touch an `input` port (5.6.1).
 #### The graph
 
 A node is one of: an input, `Input::Voltage(i)` for the `i`th voltage,
-`Input::Parameter(i)` for the `i`th parameter or `Input::Temperature` for
-`$temperature`; an integer or a real constant; a unary or binary operator
+`Input::Parameter(i)` for the `i`th parameter, `Input::Temperature` for
+`$temperature`, `Input::Given(i)` for `$param_given` of the `i`th
+parameter or `Input::Mfactor` for `$mfactor`; an integer or a real
+constant; a unary or binary operator
 over the `UnaryOp` and `BinaryOp` of the tree, with parentheses gone;
 `ToReal` or `ToInteger`, the conversions of 4.2.1; a call to a
 mathematical `Function` of 4.3 (Tables 4-14 and 4-15, with `log` the
 decimal logarithm) or to `$vt`; a `Select`, the conditional operator of
-4.2.12; or `Ddt`, the time derivative of 4.5.3. A `ddx` is no kind of its
-own: it lowers to the derivative of its expression as ordinary nodes of
-these kinds, appended after it ("Derivatives" below). For a net with three or
-more signed branch terms, lowering emits a `NetSum` that rounds their sum
-once. The same operation combines the resistive and charge terms after
+4.2.12; `Ddt`, the time derivative of 4.5.3; or `Simparam` and
+`SimparamAbsent`, a call to `$simparam` (9.15) and whether the simulator
+supplies none for it, as the call's derivative selects on. A `ddx` is no
+kind of its own: it lowers to the derivative of its expression as ordinary
+nodes of these kinds, appended after it ("Derivatives" below). For a net with
+three or more signed branch terms, lowering emits a `NetSum` that rounds
+their sum once. The same operation combines the resistive and charge terms after
 the split. Source additions follow their written expression order.
 Every node has a type, integer or real, a flag saying whether its value
 can change during a simulation, and the `Site` of the construct it lowers.
@@ -1061,7 +1092,8 @@ can change during a simulation, and the `Site` of the construct it lowers.
   charge before it is differentiated ("Derivatives" below).
 - `Graph::evaluate` gives every node its value at an operating point, an
   `Inputs`: the voltage of each pair of nets, the value of each parameter,
-  the temperature and the constants. It is the operating-point value,
+  the temperature and the constants, and the instance inputs above. It is
+  the operating-point value,
   where `ddt` is zero (4.5.3: "In DC analysis, ddt() returns zero (0)")
   and a reached `ddt` still evaluates its operand, so an error there is
   reported,
@@ -1288,10 +1320,10 @@ below.
 |---|---|---|
 | `unknown_symbol` | a name no declaration binds; a name that is neither an access function of the discipline nor a supported function; an undeclared discipline or nature | `'x' is not declared`; `'Q' is neither an access function of the discipline 'electrical' (V for the potential and I for the flow) nor a supported function` |
 | `duplicate_symbol` | a name declared twice in one scope; a nature or a discipline declared twice; a net with two disciplines | `'x' is declared twice in one scope` |
-| `invalid_declaration` | a nonconstant parameter default, range bound or variable initialiser; numeric range syntax on a string parameter; a derived nature that declares `access` or `units`; a discipline that binds one nature to both aspects or overrides an unbound one; an `abstol` that is not a numeric constant or cannot be evaluated, or a `ddt_nature` or `idt_nature` that is not a name; a nature that derives from itself | `a parameter default must be a constant expression: 'v' is a variable (LRM 3.4)` |
+| `invalid_declaration` | a nonconstant parameter default, range bound or variable initialiser, `$temperature`, `$vt`, `$mfactor`, `$simparam` and `$param_given` in one included; numeric range syntax on a string parameter; a derived nature that declares `access` or `units`; a discipline that binds one nature to both aspects or overrides an unbound one; an `abstol` that is not a numeric constant or cannot be evaluated, or a `ddt_nature` or `idt_nature` that is not a name; a nature that derives from itself | `a parameter default must be a constant expression: 'v' is a variable (LRM 3.4)` |
 | `invalid_branch` | a terminal or a branch reference that names no branch; terminals of incompatible disciplines; a net with no discipline; a generic access to an absent aspect; a contribution touching an `input` port | `'x' is not a net or a branch` |
 | `invalid_type` | a string in arithmetic or as the default of a numeric parameter; a bitwise operator over a real; a parameter that is assigned; a wrong number of arguments; a based constant with an unknown digit or an unsupported width or signedness | `the operator '&' needs integer operands (LRM Table 4-2)` |
-| `unsupported_operation` | an analog operator other than `ddt` and `ddx` (`limexp`, `transition`, the noise functions, `idt`); a system task other than `$strobe`; a system function other than `$temperature` and `$vt`; a reduction operator, an arithmetic shift or a case equality in an analog expression; a `time` or `realtime` parameter; `ddt` in a conditional whose condition can change; a `ddx` with respect to a branch flow, or of a real remainder; a net of a discrete discipline | `'limexp' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt`; `ddx with respect to the branch flow I(a, b) is not supported: a flow is not an input of the graph, so there is no derivative with respect to one; differentiate with respect to the potential of a net, as V(a) (LRM 4.5.6)` |
+| `unsupported_operation` | an analog operator other than `ddt` and `ddx` (`limexp`, `transition`, `idt`); a noise function other than `white_noise` and `flicker_noise` (`noise_table`, `noise_table_log`); a system task other than `$strobe`; a system function other than `$temperature`, `$vt`, `$mfactor`, `$simparam` and `$param_given`; a reduction operator, an arithmetic shift or a case equality in an analog expression; a `time` or `realtime` parameter; `ddt` in a conditional whose condition can change; a `ddx` with respect to a branch flow, or of a real remainder; a net of a discrete discipline | `'limexp' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt`; `ddx with respect to the branch flow I(a, b) is not supported: a flow is not an input of the graph, so there is no derivative with respect to one; differentiate with respect to the potential of a net, as V(a) (LRM 4.5.6)` |
 | `implicit_equation` | a flow read in an expression (`I(a, b)`, `flow(a, b)`, a port probe `I(<p>)`, a port branch): a probe where nothing contributes, and a value the contributions do not give; a contribution to a potential, which would fix a branch voltage | `a flow such as I(a, b) cannot be read in an expression: ...`; `a contribution to the potential V(p, n) fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'` |
 
 A flow cannot be read because its value is not the module's alone: where
@@ -1342,17 +1374,25 @@ One module gives three types, named after it in upper camel case
 - **The block**, `SmokeDiode`. `Block::terminals()` is the number of the
   module's ports and `TERMINAL_NAMES` their names; `PARAMETERS` names the
   parameters an instance binds, in the order of the module, and
-  `NOT_OVERRIDABLE` those that are `localparam`; `lanes()` is the number of
+  `NOT_OVERRIDABLE` those that are `localparam`; `MULTIPLIER_NAMES` the
+  names that override the multiplier of the instance, `$mfactor` and each
+  alias of it the module declares (6.3.6, 9.18); `lanes()` is the number of
   instances the block holds a column for. Its `constants` field is public:
-  the `k` and `q` of `$vt`, the LRM's selection by default.
+  the `k` and `q` of `$vt`, the LRM's selection by default. Its `simparams`
+  field is public too: the simulation parameters `$simparam` reads (9.15),
+  as `Vec<Simparam>`, empty until the circuit supplies them.
 - **The columns**, `SmokeDiodeColumns`: the per-instance data as a struct
-  of arrays, one public `Vec` per overridable numeric parameter and one for
-  temperature, with one entry per lane. `SmokeDiode::new(columns)` checks that every column
+  of arrays, one public `Vec` per overridable numeric parameter, one for
+  temperature and one for the multiplier, with one entry per lane, and a
+  `Vec<bool>` per parameter some `$param_given` reads, whether the lane
+  overrides it. `SmokeDiode::new(columns)` checks that every column
   has the length of the temperature column and every value of every lane
   against the ranges of its parameter, and gives the block. A string
-  parameter has no column, as no expression reads it.
+  parameter has no column unless `$simparam` names it, as no expression
+  reads it.
 - **The instance**, `SmokeDiodeInstance`: the value of each overridable
-  parameter and the temperature, in kelvin. `SmokeDiodeInstance::bind(temperature,
+  parameter, the temperature in kelvin and the multiplier `mfactor`, with a
+  `bool` per parameter `$param_given` reads. `SmokeDiodeInstance::bind(temperature,
   &[(name, value)])` evaluates the defaults in declaration order with the
   overrides applied by name, checks every value and gives the instance;
   `SmokeDiode::from_instances(&[instance])` gives a block of a list of them.
@@ -1403,7 +1443,15 @@ parameter's type, an integer as a real and a real rounded to the nearest
 integer and away from zero at one half for an integer parameter, and a real
 that fits no 32-bit integer is of the wrong type (4.2.1); a value must lie
 in a `from` interval when any is given and in no `exclude` (3.4.2); and a
-`localparam` is not overridden. A parameter of a named block is private to
+`localparam` is not overridden. The multiplier binds beside the parameters:
+an override named `$mfactor` or one of `MULTIPLIER_NAMES` gives it, as a
+positive real (Table 9-29 of the LRM), and it is 1.0 when none does; a
+name given twice, a value that is not a positive finite real, and a column
+of the wrong length are errors naming `$mfactor`. Whether a lane overrides
+a parameter is what `bind` saw in its overrides and what `new` reads from
+the `given` columns: an override equal to the default counts, and a
+`localparam` is never overridden. A parameter alias other than one of the
+multiplier does not bind by name, as before. A parameter of a named block is private to
 it and has no name here. Every error, a `BindError` of
 `capsaicin_verilog_a_devices`, names the parameter: an unknown name, a name
 given twice, a wrong type, a value out of range, an interval whose lower
@@ -1466,6 +1514,19 @@ biases, parameters, temperatures and constant selections in `tests/agreement.rs`
 (2026-12-27), the largest difference from the graph was one unit in the last
 place. The test uses a relative tolerance of 1e-12.
 
+**The instance inputs.** `Input::Mfactor` reads `columns.mfactor[lane]`
+and `Input::Given` a `given` column, so the block scales each contribution
+and selects on `$param_given` as the graph does, lane by lane. A
+`$simparam` call reads `self.simparams` by its literal or by the string
+parameter of the lane: `support::simparameter` gives the supplied value or
+the fallback, and a call with no fallback and no supplied parameter marks
+the lane invalid, as the graph refuses the operating point; a supplied
+parameter has derivative zero and a fallback keeps its own.
+A string `localparam` that names a simulation parameter is followed to its
+text, or to the string parameter that gives it. A block with a call that
+writes no fallback also has `missing_simparameter(v, lane)`, which repeats
+the lane's evaluation and names the parameter the lane reaches and lacks.
+
 A `ddx` needs no rule of its own: the lowering has written it as ordinary
 nodes (`src/derivative.rs`), whose values the block computes like any
 other and whose derivatives the rules above give, one order up. The probe
@@ -1491,9 +1552,10 @@ with the graph.
 the device places across its nonlinear branches" ([`block.rs`]). The
 Verilog-A source has no gmin term and the LRM names none. The block places
 `gmin` across every branch the module contributes a flow to and that has a
-voltage: `gmin v` into the current of the branch's first terminal and out
-of its second, and `gmin` in the conductance between the two terminals of
-either sign. A branch whose flow carries a charge is one of these: the
+voltage: `gmin m v` into the current of the branch's first terminal and out
+of its second, and `gmin m` in the conductance between the two terminals of
+either sign, where `m` is the multiplier of the lane: the block is as many
+instances as the multiplier says, and each carries its shunt. A branch whose flow carries a charge is one of these: the
 capacitor's branch takes `gmin v` into its resistive current and `gmin`
 into its conductances, so that at `leak = 0` and `gmin = 0` its direct
 current and conductance are zero whatever `c` and the voltage are, and
@@ -1655,6 +1717,12 @@ and each deck's header states it:
 The blocks list no limiter: a Verilog-A model cannot declare one, and the
 limiting of a junction is the simulator's ([`newton.md`](newton.md)). A deck
 whose direct path would need it converges through the stepping aids.
+
+**Noise.** A compiled model does not support small-signal noise analysis:
+`white_noise` and `flicker_noise` are zero in `evaluate` and
+`evaluate_charge`, as they are in every analysis but a noise analysis
+(4.6.4), and the power and exponent the source reads are not evaluated.
+The noise contribution of a circuit is not computed here.
 
 ## What would change this
 
