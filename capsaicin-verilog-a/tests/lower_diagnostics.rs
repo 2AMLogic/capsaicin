@@ -1560,13 +1560,19 @@ fn an_alias_names_a_parameter_of_the_module() {
             "{items}"
         );
     }
-    // A hierarchical parameter system function is a legal target, which is
-    // not lowered; any other system function is not a legal one (LRM 9.18).
-    let source = module("aliasparam m = $mfactor; ", "");
+    // A hierarchical parameter system function is a legal target: the alias
+    // of $mfactor names the multiplier of the instance and lowers; the
+    // geometrical ones are not lowered; any other system function is not a
+    // legal one (LRM 9.18).
+    lowers(&module(
+        "aliasparam m = $mfactor; ",
+        "I(p, n) <+ V(p, n) / $mfactor;",
+    ));
+    let source = module("aliasparam x = $xposition; ", "");
     one_at(
         &source,
-        "$mfactor;",
-        "error[unsupported_operation]: the alias 'm' of the hierarchical parameter system function '$mfactor' is not lowered: the value of that function is not an input of the graph (LRM 3.4.7, 9.18)",
+        "$xposition;",
+        "error[unsupported_operation]: the alias 'x' of the hierarchical parameter system function '$xposition' is not lowered: the value of that function is not an input of the graph (LRM 3.4.7, 9.18)",
     );
     let source = module("aliasparam v = $vt; ", "");
     one_at(
@@ -1681,28 +1687,29 @@ fn an_alias_is_not_a_value_in_the_equations() {
     );
 }
 
-const PARAM_GIVEN: &str = "error[unsupported_operation]: $param_given is not lowered: whether the instance overrides a parameter is not an input of the graph";
-const MFACTOR: &str = "error[unsupported_operation]: $mfactor is not lowered: the multiplier of the instance is not an input of the graph";
-const SIMPARAM: &str =
-    "error[unsupported_operation]: $simparam is not lowered: a simulation parameter is not an input of the graph";
+const POSITION: &str =
+    "error[unsupported_operation]: the system function '$xposition' is not supported";
 const DDX: &str =
     "error[unsupported_operation]: ddx is not lowered: a derivative with respect to a branch probe is not in the graph";
 const DDX_PROBE: &str =
     "error[invalid_type]: the second argument of ddx must be a scalar node potential or a branch flow, such as V(a) or I(a, b) (LRM 4.5.6)";
-const NOISE: &str =
-    "error[unsupported_operation]: {name} is not lowered: a noise source is not in the graph";
 const WHILE: &str = "error[unsupported_operation]: the 'while' loop is not lowered: the graph has no loop, and evaluates each statement once";
 
 #[test]
-fn param_given_takes_one_parameter_of_the_module_and_is_not_lowered() {
+fn param_given_takes_one_parameter_of_the_module() {
     const IDENTIFIER: &str = "error[invalid_type]: the argument of $param_given is a parameter identifier, as $param_given(r) (LRM 9.19)";
     const NOT_A_PARAMETER: &str =
         "error[invalid_type]: '{}' is not a parameter: $param_given takes a parameter identifier (LRM 9.19)";
+    const NOT_CONSTANT: &str =
+        "error[invalid_declaration]: a parameter default must be a constant expression: $param_given is not one (LRM 3.4)";
     let items = "parameter real r = 1.0; localparam real l = 2.0; parameter string s = \"a\"; ";
-    // Any parameter of the module, a localparam or a string one included.
+    // Any parameter of the module, a localparam or a string one included,
+    // is an input of the graph and lowers.
     for parameter in ["r", "l", "s"] {
-        let source = module(items, &format!("I(p, n) <+ $param_given({parameter});"));
-        one_at(&source, "$param_given(", PARAM_GIVEN);
+        lowers(&module(
+            items,
+            &format!("I(p, n) <+ $param_given({parameter});"),
+        ));
     }
     // The argument names a parameter: not a net, an unknown name, a
     // variable, or an expression.
@@ -1761,36 +1768,48 @@ fn param_given_takes_one_parameter_of_the_module_and_is_not_lowered() {
             ),
         );
     }
+    // A parameter default is a constant expression, which this is not
+    // (LRM 3.4), as the value is fixed at elaboration, not at declaration.
+    let source = module(
+        "parameter real r = 1.0; parameter real q = $param_given(r) ? 1.0 : 2.0; ",
+        "",
+    );
+    one_at(&source, "$param_given(", NOT_CONSTANT);
 }
 
 #[test]
-fn mfactor_takes_no_argument_and_is_not_lowered() {
-    let source = module("", "I(p, n) <+ V(p, n) * $mfactor;");
-    one_at(&source, "$mfactor", MFACTOR);
-    // The LRM's badres: the scaling is automatic (6.3.6). It is not the
-    // lowering's to judge yet, beyond the arity.
-    let source = module("", "if ($mfactor > 1.0) I(p, n) <+ 1.0;");
-    one_at(&source, "$mfactor", MFACTOR);
+fn mfactor_takes_no_argument_and_is_the_multiplier_of_the_instance() {
+    // The simulator scales every contribution by the multiplier itself
+    // (LRM 6.3.6); a model that scales again, as the LRM's badres does, is
+    // not refused.
+    lowers(&module("", "I(p, n) <+ V(p, n) * $mfactor;"));
+    lowers(&module("", "if ($mfactor > 1.0) I(p, n) <+ 1.0;"));
     let source = module("", "I(p, n) <+ $mfactor(2);");
     one_at(
         &source,
         "$mfactor(",
         "error[invalid_type]: $mfactor takes no argument, 1 given",
     );
+    // A parameter default is a constant expression (LRM 3.4).
+    let source = module("parameter k = ($mfactor > 0) ? 1 : 2; ", "");
+    one_at(
+        &source,
+        "$mfactor",
+        "error[invalid_declaration]: a parameter default must be a constant expression: $mfactor is not one (LRM 3.4)",
+    );
 }
 
 #[test]
-fn simparam_takes_a_string_and_a_number_and_is_not_lowered() {
+fn simparam_takes_a_string_and_a_number() {
     let items = "parameter real r = 1.0; parameter string s = \"gmin\"; ";
     // A string literal or a string parameter, with a fallback or without.
-    for (call, needle) in [
-        ("$simparam(\"gmin\", 1e-12)", "$simparam("),
-        ("$simparam(\"gmin\")", "$simparam("),
-        ("$simparam(s, r)", "$simparam("),
-        ("$simparam(s)", "$simparam("),
+    for (call, _) in [
+        ("$simparam(\"gmin\", 1e-12)", ""),
+        ("$simparam(\"gmin\")", ""),
+        ("$simparam(s, r)", ""),
+        ("$simparam(s)", ""),
     ] {
-        let source = module(items, &format!("I(p, n) <+ {call};"));
-        one_at(&source, needle, SIMPARAM);
+        lowers(&module(items, &format!("I(p, n) <+ {call};")));
     }
     // The name is a string.
     for argument in ["1.0", "r"] {
@@ -1826,6 +1845,14 @@ fn simparam_takes_a_string_and_a_number_and_is_not_lowered() {
             &format!("error[invalid_type]: $simparam takes a parameter name and an optional fallback: 1 or 2 arguments, {count} given"),
         );
     }
+    // A parameter default is a constant expression (LRM 3.4): the simulator
+    // supplies no simulation parameter while the parameters bind.
+    let source = module("parameter real g = $simparam(\"gmin\", 1e-12); ", "");
+    one_at(
+        &source,
+        "$simparam(",
+        "error[invalid_declaration]: a parameter default must be a constant expression: $simparam is not one (LRM 3.4)",
+    );
 }
 
 #[test]
@@ -1929,15 +1956,16 @@ fn ddx_takes_an_expression_and_a_branch_probe_and_is_not_lowered() {
 }
 
 #[test]
-fn a_noise_source_takes_its_power_an_exponent_and_a_name_and_is_not_lowered() {
-    for (call, name) in [
-        ("white_noise(1.0)", "white_noise"),
-        ("white_noise(1.0, \"thermal\")", "white_noise"),
-        ("flicker_noise(1.0, 2.0)", "flicker_noise"),
-        ("flicker_noise(1.0, 2.0, \"flicker\")", "flicker_noise"),
+fn a_noise_source_takes_its_power_an_exponent_and_a_name() {
+    // A noise source returns zero outside a small-signal noise analysis
+    // (LRM 4.6.4) and lowers; its arguments are still checked.
+    for call in [
+        "white_noise(1.0)",
+        "white_noise(1.0, \"thermal\")",
+        "flicker_noise(1.0, 2.0)",
+        "flicker_noise(1.0, 2.0, \"flicker\")",
     ] {
-        let source = module("", &format!("I(p, n) <+ V(p, n) / 1.0k + {call};"));
-        one_at(&source, call, &NOISE.replace("{name}", name));
+        lowers(&module("", &format!("I(p, n) <+ V(p, n) / 1.0k + {call};")));
     }
     // Arity.
     for (call, name, takes) in [
@@ -2130,15 +2158,11 @@ fn a_while_loop_preserves_definite_assignment() {
 fn a_refused_assignment_does_not_report_a_retained_value() {
     // The value is refused where it stands; the read after it must not add
     // that the variable may keep a value from the last evaluation.
-    let source = module(
+    // A noise source is zero, so this lowers without a diagnostic.
+    lowers(&module(
         "real a, b; ",
         "begin if (V(p, n) > 0.5) begin a = white_noise(1.0); b = a; end else b = 1.0; I(p, n) <+ b; end",
-    );
-    one_at(
-        &source,
-        "white_noise(",
-        &NOISE.replace("{name}", "white_noise"),
-    );
+    ));
     // Two arms, each reading after a refused assignment, as a model that
     // differentiates both ways round does.
     let source = module(
@@ -2213,50 +2237,38 @@ fn an_assignment_without_a_graph_value_keeps_both_conditional_paths() {
 }
 
 #[test]
-fn a_deferred_value_keeps_its_type_and_control_dependencies() {
-    let source = module(
-        "real x; ",
-        "begin x = ddx(V(p), V(p)); I(p,n) <+ x << 1; end",
-    );
-    assert_eq!(
-        failures(&source),
-        [
-            format!("{}: {DDX}", at(&source, "ddx(")),
-            format!(
-                "{}: {}",
-                at(&source, "x <<"),
-                INTEGER_OPERANDS.replace("{}", "<<")
-            ),
-        ]
-    );
+fn the_multiplier_is_constant_through_a_variable_until_a_condition_selects_it() {
     // An unchanged instance parameter stays constant across a varying test.
-    let source = module(
+    lowers(&module(
         "real x; ",
         "begin x = $mfactor; if (V(p)) ; if (x) I(p,n) <+ ddt(V(p)); end",
-    );
-    one_at(&source, "$mfactor", MFACTOR);
+    ));
     // Selecting between two such values on a voltage makes the result varying.
     let source = module(
         "real x; ",
         "begin x = $mfactor; if (V(p)) x = $mfactor + 1; if (x) I(p,n) <+ ddt(V(p)); end",
     );
-    assert_eq!(
-        failures(&source),
-        [
-            format!("{}: {MFACTOR}", at_nth(&source, "$mfactor", 0)),
-            format!("{}: {MFACTOR}", at_nth(&source, "$mfactor", 1)),
-            format!("{}: {DDT_IN_CONDITIONAL}", at(&source, "ddt(")),
-        ]
-    );
+    one_at(&source, "ddt(", DDT_IN_CONDITIONAL);
 }
 
 #[test]
-fn a_deferred_parameter_default_keeps_its_inferred_type() {
+fn the_multiplier_is_not_a_constant_expression() {
     let source = module(
         "parameter k = ($mfactor > 0) ? 1 : 2; parameter shifted = k << 1; ",
         "I(p,n) <+ (shifted << 1) * V(p,n);",
     );
-    one_at(&source, "$mfactor", MFACTOR);
+    assert_eq!(
+        failures(&source),
+        [format!(
+            "{}: {}",
+            at(&source, "$mfactor"),
+            CONSTANT.replacen("{}", "a parameter default", 1).replacen(
+                "{}",
+                "$mfactor is not one",
+                1
+            )
+        )]
+    );
 }
 
 #[test]
@@ -2315,48 +2327,37 @@ fn a_while_loop_that_can_be_skipped_does_not_definitely_assign_a_variable() {
 #[test]
 fn a_deferred_operand_does_not_hide_an_independent_operand() {
     for expression in [
-        "flicker_noise($mfactor, undeclared)",
-        "max($mfactor, undeclared)",
-        "$mfactor + undeclared",
-        "$mfactor ? undeclared : 2",
+        "flicker_noise(ddx(V(p), V(p)), undeclared)",
+        "max(ddx(V(p), V(p)), undeclared)",
+        "ddx(V(p), V(p)) + undeclared",
+        "ddx(V(p), V(p)) ? undeclared : 2",
     ] {
         let source = module("", &format!("I(p,n) <+ {expression};"));
         let found = failures(&source);
         assert!(
-            found.contains(&format!("{}: {MFACTOR}", at(&source, "$mfactor"))),
+            found.contains(&format!("{}: {DDX}", at(&source, "ddx("))),
             "{found:?}"
         );
         assert!(
-            found.contains(&format!(
-                "{}: error[unknown_symbol]: 'undeclared' is not declared",
-                at(&source, "undeclared")
-            )),
+            found
+                .iter()
+                .any(|d| d.contains("'undeclared' is not declared")),
             "{found:?}"
         );
     }
-    let source = module("", "I(p,n) <+ white_noise(1) + flicker_noise(1, 2);");
-    assert_eq!(
-        failures(&source),
-        ["white_noise", "flicker_noise"].map(|word| format!(
-            "{}: {}",
-            at(&source, word),
-            NOISE.replace("{name}", word)
-        ))
-    );
-    let source = module("", "I(p,n) <+ white_noise($mfactor);");
-    assert_eq!(
-        failures(&source),
-        [
-            format!("{}: {MFACTOR}", at(&source, "$mfactor")),
-            format!(
-                "{}: {}",
-                at(&source, "white_noise"),
-                NOISE.replace("{name}", "white_noise")
-            )
-        ]
+    // The noise sources and the instance inputs lower and leave nothing;
+    // a name in a noise argument still resolves.
+    lowers(&module(
+        "parameter real r = 1.0; ",
+        "I(p,n) <+ white_noise(1) + flicker_noise(1, 2) + $mfactor * $param_given(r);",
+    ));
+    let source = module("", "I(p,n) <+ white_noise($mfactor + undeclared);");
+    one_at(
+        &source,
+        "undeclared",
+        "error[unknown_symbol]: 'undeclared' is not declared",
     );
 }
-
 #[test]
 fn the_while_condition_is_inside_the_loop() {
     const DDT_IN_LOOP: &str =
@@ -2380,8 +2381,8 @@ fn the_while_condition_is_inside_the_loop() {
 
 #[test]
 fn a_diagnostic_keeps_each_macro_invocation_chain() {
-    let source = format!("{ELECTRICAL}`define INNER $mfactor\n`define OUTER `INNER\nmodule m(p); inout p; electrical p; analog I(p) <+ `OUTER + `OUTER; endmodule");
-    let mut expected = vec![format!("{}: {MFACTOR}", at(&source, "$mfactor"))];
+    let source = format!("{ELECTRICAL}`define INNER $xposition\n`define OUTER `INNER\nmodule m(p); inout p; electrical p; analog I(p) <+ `OUTER + `OUTER; endmodule");
+    let mut expected = vec![format!("{}: {POSITION}", at(&source, "$xposition"))];
     for n in 0..2 {
         expected.push(format!(
             "while expanding macro `INNER invoked at {}",

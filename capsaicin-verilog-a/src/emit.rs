@@ -8,8 +8,10 @@
 //! holds:
 //!
 //! - the device struct, its per-instance columns (struct of arrays, one
-//!   `Vec` per parameter and one for the temperature) and one instance
-//!   (array of structs), so parameters and temperature bind per instance;
+//!   `Vec` per parameter, one for the temperature, one for the multiplier
+//!   of the instance and one flag per parameter `$param_given` reads) and
+//!   one instance (array of structs), so parameters, temperature and
+//!   multiplier bind per instance;
 //! - a `bind` that evaluates the parameter defaults in declaration order,
 //!   applies overrides by name and checks every value against the
 //!   parameter's ranges, naming the parameter in every error, so no invalid
@@ -66,7 +68,7 @@ use std::fmt;
 
 use crate::ast::{BinaryOp, Direction, ParameterKeyword, RangeKeyword, Site, UnaryOp};
 use crate::diff::FlowSplitError;
-use crate::graph::{Function, Input, NodeId, NodeKind, Type};
+use crate::graph::{Function, Input, NodeId, NodeKind, SimparamName, Type};
 use crate::lower::{Bound, Model, Parameter, ParameterDefault, RangeBound};
 
 /// The Rust device of `model`, a module lowered and split, as the text of
@@ -108,10 +110,11 @@ use crate::lower::{Bound, Model, Parameter, ParameterDefault, RangeBound};
 /// assert!(text.contains("impl Block for C {"));
 /// // The charge of each terminal, and its derivative, beside the resistive part.
 /// assert!(text.contains("fn evaluate_charge(&self, v: &[f64], out: &mut capsaicin::newton::Charges) {"));
-/// assert!(text.contains("out.set_charge(0, lane, n2);"));
-/// assert!(text.contains("out.set_capacitance(0, 0, lane, d0_n2);"));
-/// // The resistive part of a flow with a charge alone is zero: gmin only.
-/// assert!(text.contains("out.set_current(0, lane, 0.0 + gmin * n0);"));
+/// assert!(text.contains("out.set_charge(0, lane, n7);"));
+/// assert!(text.contains("out.set_capacitance(0, 0, lane, d0_n7);"));
+/// // A flow with a charge alone has no resistive part: gmin only, which the
+/// // multiplier of the instance scales as it scales every current.
+/// assert!(text.contains("out.set_current(0, lane, 0.0 + gmin * n4 * n0);"));
 /// // A product of a ddt and a voltage has no resistive part and charge.
 /// # let mut files = MemProvider::new();
 /// # files.add("d.va", "nature Voltage; units = \"V\"; access = V; abstol = 1e-6; endnature\nnature Current; units = \"A\"; access = I; abstol = 1e-12; endnature\ndiscipline electrical; potential Voltage; flow Current; enddiscipline\n");
@@ -212,7 +215,35 @@ pub fn emit_with_options(
         reads_ddt: Vec::new(),
         depends: Vec::new(),
         slopes: Vec::new(),
+        queried: Vec::new(),
+        named: Vec::new(),
     };
+    emitter.queried = vec![false; model.parameters.len()];
+    emitter.named = vec![false; model.parameters.len()];
+    for node in model.graph.nodes() {
+        match &node.kind {
+            NodeKind::Input(Input::Given(k)) => emitter.queried[*k] = true,
+            // A string parameter the call names gets a column; a string
+            // localparam has none, and is refused here, so that writing
+            // the name cannot fail later.
+            NodeKind::Simparam {
+                name: SimparamName::Parameter(k),
+                ..
+            } => {
+                if Emitter::is_fixed(&model.parameters[*k]) {
+                    return Err(unsupported(
+                        format!(
+                            "the name of $simparam is the string localparam '{}', whose value the block does not carry: name a string parameter or write a string literal",
+                            model.parameters[*k].name
+                        ),
+                        &node.site,
+                    ));
+                }
+                emitter.named[*k] = true;
+            }
+            _ => {}
+        }
+    }
     emitter.write(source, options)
 }
 
@@ -282,6 +313,12 @@ struct Emitter<'a> {
     /// The derivative of each real node with respect to each net, as Rust
     /// text, or `None` where that derivative is zero by construction.
     slopes: Vec<Vec<Option<String>>>,
+    /// For each parameter, whether a `$param_given` reads it, so that the
+    /// instance and the columns carry whether it was overridden.
+    queried: Vec<bool>,
+    /// For each string parameter, whether a `$simparam` names it, so that
+    /// the columns carry its value for `evaluate` to read.
+    named: Vec<bool>,
 }
 
 /// Where an expression stands: in `evaluate`, over the columns of a lane,
@@ -303,6 +340,16 @@ impl Emitter<'_> {
             module: self.model.name.clone(),
             what,
             site: site.clone(),
+        }
+    }
+
+    /// The simulation parameter a `$simparam` call names, as `evaluate`
+    /// reads it: a string literal, or a string parameter of the lane. A
+    /// string localparam was refused before this pass.
+    fn simparam_name(&self, name: &SimparamName) -> String {
+        match name {
+            SimparamName::Literal(name) => format!("{name:?}"),
+            SimparamName::Parameter(k) => format!("&self.columns.{}[lane]", self.fields[*k]),
         }
     }
 
@@ -702,6 +749,15 @@ impl Emitter<'_> {
                     varies,
                 )
             }
+            // A supplied simulation parameter does not vary with the
+            // voltages; otherwise the fallback's derivative is the call's.
+            NodeKind::Simparam { name, fallback } => {
+                let slope = fallback.and_then(d)?;
+                Some(format!(
+                    "support::simparameter_slope(&self.simparams, {}, {slope})",
+                    self.simparam_name(name)
+                ))
+            }
             // At an operating point `ddt` has zero voltage derivative.
             NodeKind::Ddt(_) => None,
         }
@@ -759,6 +815,27 @@ impl Emitter<'_> {
             NodeKind::Call(function, args) => {
                 self.call(*function, args, ty, context, &node.site)?
             }
+            NodeKind::Simparam { name, fallback } => match context {
+                Context::Evaluate => {
+                    let fallback = match fallback {
+                        Some(fallback) => format!("Some({fallback})"),
+                        None => "None".to_owned(),
+                    };
+                    format!(
+                        "support::simparameter(&self.simparams, {}, {fallback})",
+                        self.simparam_name(name)
+                    )
+                }
+                Context::Bind { parameter } => {
+                    return Err(self.unsupported(
+                        format!(
+                            "the default or a range of parameter '{}' reads $simparam, which binds no simulation parameter: the emitter binds parameters without them",
+                            self.model.parameters[parameter].name
+                        ),
+                        &node.site,
+                    ))
+                }
+            },
             NodeKind::Select {
                 condition,
                 then,
@@ -878,6 +955,15 @@ impl Emitter<'_> {
             NodeKind::ToInteger(x) if matches!(context, Context::Bind { .. }) => errors.push(format!(
                 "!(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&{x}.round())"
             )),
+            // Without a fallback a missing simulation parameter is an error
+            // the block reports by invalidating the lane.
+            NodeKind::Simparam {
+                name,
+                fallback: None,
+            } => errors.push(format!(
+                "!support::has_simparameter(&self.simparams, {})",
+                self.simparam_name(name)
+            )),
             _ => {}
         }
         if !errors.is_empty() {
@@ -898,6 +984,36 @@ impl Emitter<'_> {
                 format!("v[{plus} * lanes + lane] - v[{minus} * lanes + lane]")
             }
             (Input::Temperature, Context::Evaluate) => "self.columns.temperature[lane]".to_owned(),
+            (Input::Mfactor, Context::Evaluate) => "self.columns.mfactor[lane]".to_owned(),
+            (Input::Given(k), Context::Evaluate) => {
+                let parameter = &self.model.parameters[k];
+                // A localparam is never overridden (LRM 3.4).
+                if Self::is_fixed(parameter) {
+                    "0".to_owned()
+                } else {
+                    format!("i32::from(self.columns.{}_given[lane])", self.fields[k])
+                }
+            }
+            (Input::Mfactor, Context::Bind { parameter }) => {
+                let parameter = &self.model.parameters[parameter];
+                return Err(self.unsupported(
+                    format!(
+                        "the default or a range of parameter '{}' reads $mfactor, which binds no multiplier: the emitter binds parameters without it",
+                        parameter.name
+                    ),
+                    &parameter.site,
+                ));
+            }
+            (Input::Given(_), Context::Bind { parameter }) => {
+                let parameter = &self.model.parameters[parameter];
+                return Err(self.unsupported(
+                    format!(
+                        "the default or a range of parameter '{}' reads $param_given, which the emitter binds no value for",
+                        parameter.name
+                    ),
+                    &parameter.site,
+                ));
+            }
             (Input::Parameter(k), Context::Evaluate) => {
                 let field = &self.fields[k];
                 if Self::is_fixed(&self.model.parameters[k]) {
@@ -1111,10 +1227,11 @@ impl Emitter<'_> {
             .filter(|(_, p)| Self::is_fixed(p))
             .map(|(_, p)| p.name.as_str())
             .collect();
+        // A string parameter has no column unless `$simparam` names it.
         let columns: Vec<_> = public
             .iter()
             .copied()
-            .filter(|(_, p)| !Self::is_fixed(p) && p.ty != Type::String)
+            .filter(|(k, p)| !Self::is_fixed(p) && (p.ty != Type::String || self.named[*k]))
             .collect();
         let ports = &model.ports;
         let terminal_names: Vec<String> = ports
@@ -1176,6 +1293,16 @@ impl Emitter<'_> {
                 .to_owned(),
         );
         lines.push("    pub constants: support::Constants,".to_owned());
+        lines.push(
+            "    /// The simulation parameters `$simparam` reads (LRM 9.15), by name; none until"
+                .to_owned(),
+        );
+        lines.push(
+            "    /// the circuit supplies them. A call naming one that is absent takes its fallback,"
+                .to_owned(),
+        );
+        lines.push("    /// or marks the lane invalid when it writes none.".to_owned());
+        lines.push("    pub simparams: Vec<support::Simparam>,".to_owned());
         lines.push("}".to_owned());
         lines.push(String::new());
         lines.push(format!(
@@ -1203,9 +1330,21 @@ impl Emitter<'_> {
                 self.fields[k],
                 rust_type(parameter.ty)
             ));
+            if self.queried[k] && !Self::is_fixed(parameter) {
+                lines.push(format!(
+                    "    /// Whether the instance overrides `{}`, as `$param_given` reads it (LRM 9.19).",
+                    parameter.name.escape_debug()
+                ));
+                lines.push(format!("    pub {}_given: bool,", self.fields[k]));
+            }
         }
         lines.push("    /// `$temperature`, in kelvin.".to_owned());
         lines.push("    pub temperature: f64,".to_owned());
+        lines.push(
+            "    /// `$mfactor`, the multiplier of the instance (LRM 9.18): 1.0 for one."
+                .to_owned(),
+        );
+        lines.push("    pub mfactor: f64,".to_owned());
         lines.push("}".to_owned());
         lines.push(String::new());
         lines.push(format!(
@@ -1224,9 +1363,18 @@ impl Emitter<'_> {
                 self.fields[k],
                 rust_type(parameter.ty)
             ));
+            if self.queried[k] {
+                lines.push(format!(
+                    "    /// Whether each lane overrides parameter `{}`, as `$param_given` reads it.",
+                    parameter.name.escape_debug()
+                ));
+                lines.push(format!("    pub {}_given: Vec<bool>,", self.fields[k]));
+            }
         }
         lines.push("    /// `$temperature` of each lane, in kelvin.".to_owned());
         lines.push("    pub temperature: Vec<f64>,".to_owned());
+        lines.push("    /// `$mfactor` of each lane, the multiplier of the instance.".to_owned());
+        lines.push("    pub mfactor: Vec<f64>,".to_owned());
         lines.push("}".to_owned());
         lines.push(String::new());
         lines.extend(self.bind_body(&struct_name)?);
@@ -1265,6 +1413,25 @@ impl Emitter<'_> {
                 .map(|name| format!("{name:?}"))
                 .collect::<Vec<_>>()
                 .join(", ")
+        ));
+        let mut multiplier_names: Vec<String> = vec![format!("{:?}", "$mfactor")];
+        multiplier_names.extend(
+            model
+                .mfactor_aliases
+                .iter()
+                .map(|alias| format!("{:?}", alias.name)),
+        );
+        lines.push(
+            "    /// The names that override the multiplier of the instance (LRM 6.3.6, 9.18): the"
+                .to_owned(),
+        );
+        lines.push(
+            "    /// system parameter and each alias of it declared in the module.".to_owned(),
+        );
+        lines.push(format!(
+            "    pub const MULTIPLIER_NAMES: [&'static str; {}] = [{}];",
+            multiplier_names.len(),
+            multiplier_names.join(", ")
         ));
         lines.push(String::new());
         lines.push("    /// The instances the block holds a column for.".to_owned());
@@ -1329,9 +1496,12 @@ impl Emitter<'_> {
         lines.push("    ) -> Result<Self, support::BindError> {".to_owned());
         lines.push(format!("        let module = {module:?};"));
         lines.push(format!(
-            "        support::check_names(module, overrides, &{struct_name}::PARAMETERS, &{struct_name}::NOT_OVERRIDABLE)?;"
+            "        support::check_names(module, overrides, &{struct_name}::PARAMETERS, &{struct_name}::NOT_OVERRIDABLE, &{struct_name}::MULTIPLIER_NAMES)?;"
         ));
-        let mut args = vec!["temperature".to_owned()];
+        lines.push(format!(
+            "        let mfactor = support::multiplier(module, overrides, &{struct_name}::MULTIPLIER_NAMES)?;"
+        ));
+        let mut args = vec!["mfactor".to_owned(), "temperature".to_owned()];
         for (k, parameter) in self.free_parameters() {
             let name = &parameter.name;
             args.push(format!("p{k}"));
@@ -1352,20 +1522,46 @@ impl Emitter<'_> {
             };
             lines.push(format!("        let p{k} = support::override_of(overrides, {name:?}).map(|value| {convert}).transpose()?;"));
         }
+        for (k, parameter) in self.free_parameters() {
+            if self.queried[k] {
+                let field = &self.fields[k];
+                args.push(format!("{field}_given"));
+                lines.push(format!(
+                    "        let {field}_given = support::override_of(overrides, {:?}).is_some();",
+                    parameter.name
+                ));
+            }
+        }
         lines.push(format!("        Self::resolve({})", args.join(", ")));
         lines.push("    }".into());
         lines.push(String::new());
-        let mut parameters = vec!["temperature: f64".to_owned()];
+        let mut parameters = vec!["mfactor: f64".to_owned(), "temperature: f64".to_owned()];
         parameters.extend(
             self.free_parameters()
                 .map(|(k, p)| format!("p{k}: Option<{}>", rust_type(p.ty))),
         );
+        for (k, _) in self.free_parameters() {
+            if self.queried[k] {
+                parameters.push(format!("{}_given: bool", self.fields[k]));
+            }
+        }
         lines.push("    #[allow(unused_variables)]".into());
         lines.push(format!(
             "    fn resolve({}) -> Result<Self, support::BindError> {{",
             parameters.join(", ")
         ));
         lines.push(format!("        let module = {module:?};"));
+        lines.push("        if !mfactor.is_finite() {".into());
+        lines.push(
+            "            return Err(support::BindError::not_finite(module, \"$mfactor\"));".into(),
+        );
+        lines.push("        }".into());
+        lines.push("        if mfactor <= 0.0 {".into());
+        lines.push(
+            "            return Err(support::BindError::out_of_range(module, \"$mfactor\", mfactor.into()));"
+                .into(),
+        );
+        lines.push("        }".into());
         lines.push("        if !temperature.is_finite() {".into());
         lines.push(
             "            return Err(support::BindError::not_finite(module, \"$temperature\"));"
@@ -1412,8 +1608,12 @@ impl Emitter<'_> {
             if !parameter.local || parameter.ty != Type::String {
                 lines.push(format!("            {}: p{k},", self.fields[k]));
             }
+            if self.queried[k] && !Self::is_fixed(parameter) {
+                lines.push(format!("            {}_given,", self.fields[k]));
+            }
         }
         lines.push("            temperature,".to_owned());
+        lines.push("            mfactor,".to_owned());
         lines.push("        })".to_owned());
         lines.push("    }".to_owned());
         lines.push("}".to_owned());
@@ -1601,16 +1801,21 @@ impl Emitter<'_> {
         lines.push(format!(
             "    pub fn new(columns: {struct_name}Columns) -> Result<Self, support::BindError> {{"
         ));
-        if !columns.is_empty() {
-            lines.push(format!("        let module = {module:?};"));
-        }
+        lines.push(format!("        let module = {module:?};"));
         lines.push("        let lanes = columns.temperature.len();".to_owned());
+        let mut lengths: Vec<(String, String)> =
+            vec![("mfactor".to_owned(), "$mfactor".to_owned())];
         for &(k, parameter) in columns {
             let column = &self.fields[k];
+            if self.queried[k] {
+                lengths.push((format!("{column}_given"), parameter.name.clone()));
+            }
+            lengths.push((column.clone(), parameter.name.clone()));
+        }
+        for (column, name) in &lengths {
             lines.push(format!("        if columns.{column}.len() != lanes {{"));
             lines.push(format!(
-                "            return Err(support::BindError::length(module, {:?}, lanes, columns.{column}.len()));",
-                parameter.name
+                "            return Err(support::BindError::length(module, {name:?}, lanes, columns.{column}.len()));"
             ));
             lines.push("        }".to_owned());
         }
@@ -1619,13 +1824,19 @@ impl Emitter<'_> {
                 "        let mut derived{k} = Vec::with_capacity(lanes);"
             ));
         }
-        let mut arguments = vec!["columns.temperature[lane]".to_owned()];
+        let mut arguments = vec![
+            "columns.mfactor[lane]".to_owned(),
+            "columns.temperature[lane]".to_owned(),
+        ];
         for (k, p) in self.free_parameters() {
             arguments.push(if p.ty == Type::String {
                 "None".into()
             } else {
                 format!("Some(columns.{}[lane])", self.fields[k])
             });
+            if self.queried[k] {
+                arguments.push(format!("columns.{}_given[lane]", self.fields[k]));
+            }
         }
         lines.push("        for lane in 0..lanes {".to_owned());
         let bind = if self.fixed_numbers().next().is_some() {
@@ -1650,6 +1861,7 @@ impl Emitter<'_> {
         }
         lines.push("            columns,".to_owned());
         lines.push("            constants: support::Constants::default(),".to_owned());
+        lines.push("            simparams: Vec::new(),".to_owned());
         lines.push("        })".to_owned());
         lines.push("    }".to_owned());
         lines.push(String::new());
@@ -1663,13 +1875,27 @@ impl Emitter<'_> {
             "        let mut columns = {struct_name}Columns::default();"
         ));
         lines.push("        for instance in instances {".to_owned());
-        for &(k, _) in columns {
+        for &(k, parameter) in columns {
             let column = &self.fields[k];
+            let clone = if parameter.ty == Type::String {
+                ".clone()"
+            } else {
+                ""
+            };
             lines.push(format!(
-                "            columns.{column}.push(instance.{column});"
+                "            columns.{column}.push(instance.{column}{clone});"
             ));
         }
+        for &(k, _) in columns {
+            if self.queried[k] {
+                let column = &self.fields[k];
+                lines.push(format!(
+                    "            columns.{column}_given.push(instance.{column}_given);"
+                ));
+            }
+        }
         lines.push("            columns.temperature.push(instance.temperature);".to_owned());
+        lines.push("            columns.mfactor.push(instance.mfactor);".to_owned());
         lines.push("        }".to_owned());
         lines.push("        Self::new(columns)".to_owned());
         lines.push("    }".to_owned());
@@ -1725,6 +1951,13 @@ impl Emitter<'_> {
             .charged()
             .then(|| self.kept_slopes(self.charge_roots()));
         let gmin = self.gmin_branches();
+        // The block is as many instances as the multiplier says, and each
+        // carries its gmin shunt.
+        let mfactor = self
+            .model
+            .mfactor
+            .map(Self::var)
+            .unwrap_or_else(|| "1.0".to_owned());
         let mut lines = Vec::new();
         lines.push(format!("impl Block for {struct_name} {{"));
         lines.push("    fn terminals(&self) -> usize {".to_owned());
@@ -1764,7 +1997,7 @@ impl Emitter<'_> {
                     continue;
                 }
                 let sign = if (side < 0) != reversed { "-" } else { "" };
-                current.push(format!("{sign}gmin * {}", Self::var(node)));
+                current.push(format!("{sign}gmin * {mfactor} * {}", Self::var(node)));
             }
             lines.push(format!(
                 "            out.set_current({terminal}, lane, {});",
@@ -1781,8 +2014,8 @@ impl Emitter<'_> {
                     let other_side = i32::from(plus == other_net) - i32::from(minus == other_net);
                     match side * other_side {
                         0 => {}
-                        product if product < 0 => conductance.push("-gmin".to_owned()),
-                        _ => conductance.push("gmin".to_owned()),
+                        product if product < 0 => conductance.push(format!("-gmin * {mfactor}")),
+                        _ => conductance.push(format!("gmin * {mfactor}")),
                     }
                 }
                 lines.push(format!(

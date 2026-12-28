@@ -58,6 +58,11 @@ fn execute_freshly_emitted_devices() {
     for (module, file) in [
         ("transfer{probe}", "transfer"),
         ("junction", "junction"),
+        ("given", "given"),
+        ("multiplied", "multiplied"),
+        ("parallel", "parallel"),
+        ("simulated", "simulated"),
+        ("noisy", "noisy"),
         ("guarded", "guarded"),
         ("binding", "binding"),
         ("varactor", "varactor"),

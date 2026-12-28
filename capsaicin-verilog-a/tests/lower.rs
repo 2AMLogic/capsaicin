@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use capsaicin_verilog_a::ast::RangeKeyword;
 use capsaicin_verilog_a::graph::{
-    Constants, EvalError, Function, Input, Inputs, NodeId, NodeKind, Type, Value,
+    Constants, EvalError, Function, Input, Inputs, NodeId, NodeKind, SimparamName, Type, Value,
 };
 use capsaicin_verilog_a::lower::{Bound, Model, ParameterDefault, ParameterError, RangeBound};
 use capsaicin_verilog_a::{Config, FsProvider, Lowerer, Parser, Preprocessor, SyntaxTree};
@@ -101,10 +101,27 @@ fn close(actual: f64, expected: f64) {
     );
 }
 
-/// The node of the one contribution of a model.
+/// The node of the one contribution of a model, under the multiplier the
+/// simulator applies to it (LRM 6.3.6).
 fn contributed(model: &Model) -> NodeId {
     assert_eq!(model.contributions.len(), 1, "{:#?}", model.contributions);
-    model.contributions[0].value
+    unscaled(model, model.contributions[0].value)
+}
+
+/// The contribution under the multiplier the simulator applies to every
+/// contribution to a flow (LRM 6.3.6): the expression the source wrote.
+fn unscaled(model: &Model, node: NodeId) -> NodeId {
+    match model.graph.node(node).kind {
+        NodeKind::Binary(capsaicin_verilog_a::ast::BinaryOp::Multiply, factor, value)
+            if matches!(
+                model.graph.node(factor).kind,
+                NodeKind::Input(Input::Mfactor)
+            ) =>
+        {
+            value
+        }
+        _ => panic!("a contribution is multiplied by $mfactor"),
+    }
 }
 
 fn shape(model: &Model, node: NodeId) -> String {
@@ -119,6 +136,10 @@ fn write_shape(model: &Model, node: NodeId, text: &mut String) {
         NodeKind::Input(Input::Voltage(index)) => text.push_str(&format!("V{index}")),
         NodeKind::Input(Input::Parameter(index)) => text.push_str(&model.parameters[*index].name),
         NodeKind::Input(Input::Temperature) => text.push_str("$temperature"),
+        NodeKind::Input(Input::Mfactor) => text.push_str("$mfactor"),
+        NodeKind::Input(Input::Given(index)) => {
+            text.push_str(&format!("(given {})", model.parameters[*index].name))
+        }
         NodeKind::Integer(i) => text.push_str(&format!("{i}")),
         NodeKind::Real(x) => text.push_str(&format!("{x:?}")),
         NodeKind::Unary(op, a) => {
@@ -131,6 +152,20 @@ fn write_shape(model: &Model, node: NodeId, text: &mut String) {
             write_shape(model, *a, text);
             text.push(' ');
             write_shape(model, *b, text);
+            text.push(')');
+        }
+        NodeKind::Simparam { name, fallback } => {
+            let named = match name {
+                SimparamName::Literal(name) => format!("($simparam {name:?}"),
+                SimparamName::Parameter(index) => {
+                    format!("($simparam {}", model.parameters[*index].name)
+                }
+            };
+            text.push_str(&named);
+            if let Some(fallback) = fallback {
+                text.push(' ');
+                write_shape(model, *fallback, text);
+            }
             text.push(')');
         }
         NodeKind::ToReal(a) => {
@@ -203,8 +238,10 @@ fn the_resistor_capacitor_and_diode_lower_with_no_diagnostic() {
             if let NodeKind::Input(input) = &node.kind {
                 match input {
                     Input::Voltage(index) => assert!(*index < model.voltages.len()),
-                    Input::Parameter(index) => assert!(*index < model.parameters.len()),
-                    Input::Temperature => {}
+                    Input::Parameter(index) | Input::Given(index) => {
+                        assert!(*index < model.parameters.len())
+                    }
+                    Input::Temperature | Input::Mfactor => {}
                 }
             }
         }
@@ -254,7 +291,7 @@ fn the_resistor_graph_is_the_voltage_over_the_series_resistance() {
     );
     assert_eq!(model.branch("res").unwrap(), 0);
     assert_eq!(model.contributions.len(), 1);
-    let flow = model.flows[model.branch("res").unwrap()].unwrap();
+    let flow = unscaled(&model, model.flows[model.branch("res").unwrap()].unwrap());
     assert_eq!(
         shape(&model, flow),
         "(/ V0 (* (* (to_real count) r) (+ 1.0 (* tc1 (- $temperature 273.15)))))"
@@ -308,7 +345,7 @@ fn the_diode_graph_is_the_exponential_with_n_and_the_thermal_voltage() {
     let model = lower_fixture("diode.va");
     assert_eq!(model.branch("jd").unwrap(), 0);
     assert_eq!(
-        shape(&model, model.flows[0].unwrap()),
+        shape(&model, unscaled(&model, model.flows[0].unwrap())),
         "(* is (- (exp (/ V0 (* n ($vt $temperature)))) 1.0))"
     );
     assert_eq!(
@@ -375,16 +412,20 @@ fn the_capacitor_charge_is_inside_ddt_and_the_leak_stays_outside() {
     assert_eq!(model.branches.len(), 1);
     assert_eq!(model.contributions.len(), 2);
     assert_eq!(
-        shape(&model, model.contributions[0].value),
+        shape(&model, unscaled(&model, model.contributions[0].value)),
         "(ddt (* c V0))"
     );
     assert_eq!(
-        shape(&model, model.contributions[1].value),
+        shape(&model, unscaled(&model, model.contributions[1].value)),
         "(* leak V0)",
         "the leak is outside ddt"
     );
     // The charge is the operand of ddt.
-    let NodeKind::Ddt(charge) = model.graph.node(model.contributions[0].value).kind else {
+    let NodeKind::Ddt(charge) = model
+        .graph
+        .node(unscaled(&model, model.contributions[0].value))
+        .kind
+    else {
         panic!("the first contribution is a ddt");
     };
     assert_eq!(shape(&model, charge), "(* c V0)");
@@ -579,8 +620,14 @@ fn assignments_lower_in_statement_order() {
         "  real x;\n  analog begin\n    x = 1.0;\n    I(p, n) <+ x;\n    x = x + V(p, n);\n    I(p, n) <+ x;\n    x = 3.0;\n  end\n",
     );
     assert_eq!(model.contributions.len(), 2);
-    assert_eq!(shape(&model, model.contributions[0].value), "1.0");
-    assert_eq!(shape(&model, model.contributions[1].value), "(+ 1.0 V0)");
+    assert_eq!(
+        shape(&model, unscaled(&model, model.contributions[0].value)),
+        "1.0"
+    );
+    assert_eq!(
+        shape(&model, unscaled(&model, model.contributions[1].value)),
+        "(+ 1.0 V0)"
+    );
     let values = values(&model, &[10.0], 300.0);
     close(real(&values[model.contributions[0].value.index()]), 1.0);
     close(real(&values[model.contributions[1].value.index()]), 11.0);
@@ -644,7 +691,7 @@ fn branch_direction_holds_for_voltages_and_for_contributions() {
         model
             .contributions
             .iter()
-            .map(|c| shape(&model, c.value))
+            .map(|c| shape(&model, unscaled(&model, c.value)))
             .collect::<Vec<_>>(),
         ["1.0", "(- 2.0)", "(- 3.0)"]
     );
@@ -703,7 +750,11 @@ fn integer_division_does_not_become_real_division() {
     let model = module(
         "  parameter integer a = 7, b = 2;\n  analog begin\n    I(p, n) <+ a / b;\n    I(p, n) <+ a / 2.0;\n  end\n",
     );
-    let quotient = match model.graph.node(model.contributions[0].value).kind {
+    let quotient = match model
+        .graph
+        .node(unscaled(&model, model.contributions[0].value))
+        .kind
+    {
         NodeKind::ToReal(operand) => {
             assert_eq!(model.graph.node(operand).ty, Type::Integer);
             operand
@@ -712,7 +763,7 @@ fn integer_division_does_not_become_real_division() {
     };
     assert_eq!(shape(&model, quotient), "(/ a b)");
     assert_eq!(
-        shape(&model, model.contributions[1].value),
+        shape(&model, unscaled(&model, model.contributions[1].value)),
         "(/ (to_real a) 2.0)"
     );
     let values = values(&model, &[0.0], 300.0);
@@ -768,10 +819,16 @@ fn ddt_in_a_conditional_needs_a_condition_that_cannot_change() {
     let model = module(
         "  parameter integer integrate = 1;\n  analog if (integrate) I(p, n) <+ ddt(V(p, n));\n",
     );
+    // The multiplier of the instance scales the contribution inside the arm.
+    let flow = model.flows[0].unwrap();
     assert!(matches!(
-        model.graph.node(contributed(&model)).kind,
+        model.graph.node(flow).kind,
         NodeKind::Select { .. }
     ));
+    assert_eq!(
+        shape(&model, flow),
+        "(?: integrate (* $mfactor (ddt V0)) 0.0)"
+    );
     let tree = common::tree(&format!(
         "{ELECTRICAL}module m(p, n);\n  inout p, n;\n  electrical p, n;\n  analog begin : evaluate\n    real x;\n    x = V(p, n) > 0.5;\n    if (x) I(p, n) <+ ddt(V(p, n));\n  end\nendmodule\n"
     ));
@@ -1695,4 +1752,101 @@ fn an_alias_resolves_to_its_parameter_whichever_is_declared_first() {
     // The equations read the parameter by its original name, as before.
     let flow = model.flows[model.branches.len() - 1].unwrap();
     assert_eq!(real(&values(&model, &[1.0], 300.0)[flow.index()]), 1.0);
+}
+
+/// `$param_given` is an input of the graph (LRM 9.19): 0 when the instance
+/// keeps the parameter's default, 1 when it overrides it, even with a value
+/// equal to the default; and a `localparam` is never overridden.
+#[test]
+fn param_given_reads_whether_the_instance_overrides_a_parameter() {
+    let model = module(
+        "  parameter real r = 1.0e3; localparam real l = 2.0; parameter string s = \"a\"; \
+         analog I(p, n) <+ ($param_given(r) + $param_given(l) + $param_given(s)) * V(p, n);\n",
+    );
+    // A module that contributes a flow reads $mfactor: the scaling of 6.3.6.
+    assert!(model.mfactor.is_some());
+    let contribution = unscaled(&model, model.contributions[0].value);
+    assert_eq!(
+        shape(&model, contribution),
+        "(* (to_real (+ (+ (given r) (given l)) (given s))) V0)"
+    );
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    let flow = model.flows[0].unwrap();
+    let at = |given: &[bool]| {
+        real(
+            &model
+                .graph
+                .evaluate(&Inputs {
+                    given,
+                    ..Inputs::new(&[0.5], &parameters, 300.0)
+                })
+                .unwrap()[flow.index()],
+        )
+    };
+    assert_eq!(
+        at(&[]),
+        0.0,
+        "nothing overridden: $param_given is 0 for each"
+    );
+    // The override equals the default: still given.
+    assert_eq!(at(&[true, false, false]), 0.5);
+    assert_eq!(at(&[true, true, true]), 1.5);
+    // An override equal to the default reaches the parameter's value and
+    // the flag alike.
+    let overrides = vec![
+        Some(Value::Real(1.0e3)),
+        None,
+        Some(Value::String("a".to_owned())),
+    ];
+    let values = model.parameter_values(300.0, &overrides).unwrap();
+    assert_eq!(values[0], Value::Real(1.0e3));
+    let given: Vec<bool> = overrides.iter().map(Option::is_some).collect();
+    let inputs = Inputs {
+        given: &given,
+        ..Inputs::new(&[0.25], &values, 300.0)
+    };
+    assert_eq!(
+        model.operating_point(&inputs).unwrap().currents[model.net("p").unwrap()],
+        Some(Value::Real(0.5))
+    );
+}
+
+/// A noise source returns zero at an operating point (LRM 4.6.4), whatever
+/// its power and exponent read, and its arguments leave no node.
+#[test]
+fn a_noise_source_is_zero_and_leaves_no_node() {
+    let model = module(
+        "  parameter real k = 1.0; \
+         analog I(p, n) <+ V(p, n) / 1.0e3 + white_noise(4.0 * k * $temperature * V(p, n), \"thermal\") \
+           + flicker_noise(k * V(p, n) * V(p, n), 1.0, \"flicker\");\n",
+    );
+    assert_eq!(
+        shape(&model, model.flows[0].unwrap()),
+        "(* $mfactor (+ (+ (/ V0 1000.0) 0.0) 0.0))"
+    );
+    assert!(
+        !model
+            .graph
+            .nodes()
+            .iter()
+            .any(|node| matches!(node.kind, NodeKind::Input(Input::Temperature))),
+        "the power's $temperature was resolved and dropped"
+    );
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    let inputs = Inputs::new(&[0.7], &parameters, 300.0);
+    let values = model.graph.evaluate(&inputs).unwrap();
+    let flow = model.flows[0].unwrap();
+    assert_eq!(real(&values[flow.index()]), 0.7e-3);
+    assert_eq!(
+        model.mfactor,
+        Some(
+            model
+                .graph
+                .nodes()
+                .iter()
+                .position(|node| matches!(node.kind, NodeKind::Input(Input::Mfactor)))
+                .map(NodeId::from_index)
+                .unwrap()
+        )
+    );
 }

@@ -156,3 +156,80 @@ module logarithm(p, n);
   electrical p, n;
   analog I(p, n) <+ ddt(1p * (log(0.5 + 1e308*V(p, n)) / 1e308));
 endmodule
+
+// The instance inputs of the simulator (#522), each written for this
+// repository. `$param_given` selects on an override, not on a value: a lane
+// that keeps the default of r and a lane that overrides r with that same
+// value differ.
+module given(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real r = 1.0k from (0:inf);
+  analog begin : conductance
+    real g;
+    if ($param_given(r))
+      g = 2.0 / r;
+    else
+      g = 1.0 / r;
+    I(p, n) <+ g * V(p, n);
+  end
+endmodule
+
+// The multiplier read in a condition, and an alias to override it with: the
+// scaling of every contribution is the simulator's (LRM 6.3.6), whichever
+// arm the condition selects.
+module multiplied(p, n);
+  inout p, n;
+  electrical p, n;
+  aliasparam par = $mfactor;
+  parameter real r = 1.0k, c = 1.0p;
+  analog begin
+    if ($mfactor > 1.0) begin
+      I(p, n) <+ V(p, n) / r;
+      I(p, n) <+ ddt(c * V(p, n) * V(p, n));
+    end else begin
+      I(p, n) <+ 2.0 * V(p, n) / r;
+      I(p, n) <+ ddt(3.0 * c * V(p, n) * V(p, n));
+    end
+  end
+endmodule
+
+// A model that does not read $mfactor is scaled as well: a nonlinear
+// resistor beside a nonlinear charge, away from the kink of abs at zero.
+module parallel(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real r = 1.0k, c = 1.0p;
+  analog begin
+    I(p, n) <+ V(p, n) * abs(V(p, n)) / r;
+    I(p, n) <+ ddt(c * V(p, n) * V(p, n));
+  end
+endmodule
+
+// Simulation parameters by a literal and by a string parameter, a fallback
+// that reads a voltage, and a call without one (LRM 9.15).
+module simulated(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real r = 1.0k;
+  parameter string name = "gain";
+  analog begin : current
+    real offset;
+    offset = $simparam("offset");
+    I(p, n) <+ $simparam("gain", 1.0) * V(p, n) / r + $simparam(name, 5.0e-3) + offset
+      + $simparam("absent", V(p, n) / r);
+  end
+endmodule
+
+// Noise sources with a bias-dependent power contribute nothing at an
+// operating point (LRM 4.6.4).
+module noisy(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real r = 1.0k, c = 1.0p;
+  analog begin
+    I(p, n) <+ V(p, n) / r + white_noise(4.0e-23 * $temperature * V(p, n) / r, "thermal");
+    I(p, n) <+ ddt(c * V(p, n) * V(p, n))
+      + flicker_noise(V(p, n) * abs(V(p, n)) * 1.0e-9, 1.0, "flicker");
+  end
+endmodule

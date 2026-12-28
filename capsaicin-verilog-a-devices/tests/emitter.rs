@@ -73,12 +73,13 @@ fn the_capacitor_is_emitted_with_its_charge_beside_its_resistive_part() {
         "{text}"
     );
     // The charge out of p is c * (v_p - v_n) and out of n its negation,
-    // each with its derivative; the leak stays in `evaluate`.
-    assert!(text.contains("out.set_charge(0, lane, n7);"), "{text}");
-    assert!(text.contains("out.set_charge(1, lane, n13);"), "{text}");
+    // each with its derivative and each under the multiplier of the
+    // instance; the leak stays in `evaluate`.
+    assert!(text.contains("out.set_charge(0, lane, n15);"), "{text}");
+    assert!(text.contains("out.set_charge(1, lane, n17);"), "{text}");
     assert!(text.contains("let n7: f64 = n1 * n6;"), "{text}");
     assert!(
-        text.contains("out.set_current(0, lane, n9 + gmin * n6);"),
+        text.contains("out.set_current(0, lane, n12 + gmin * n9 * n6);"),
         "{text}"
     );
     assert!(rustfmt(&text).contains("impl Block for SmokeCapacitor {"));
