@@ -4,7 +4,7 @@
 
 mod common;
 
-use capsaicin_verilog_a::graph::{Inputs, Value};
+use capsaicin_verilog_a::graph::{EvalError, Inputs, Value};
 use capsaicin_verilog_a::{Jacobian, Lowerer, Model};
 
 /// A module `m(p, n)` of `electrical` nets with `body`.
@@ -58,6 +58,8 @@ fn current(jacobian: &Jacobian) -> (f64, f64) {
 /// Both bodies lower, and agree in every value and derivative at each bias
 /// and each value of the first parameter.
 fn agree(case: &str, chain: &str, biases: &[f64], firsts: &[Option<i32>]) {
+    assert!(!biases.is_empty(), "supply at least one bias");
+    assert!(!firsts.is_empty(), "use None for default parameters");
     let (mut case, mut chain) = (module(case), module(chain));
     for &bias in biases {
         for &first in firsts {
@@ -151,13 +153,44 @@ fn a_bias_selects_the_item_at_every_evaluation() {
             else y = V(p, n) * V(p, n) * V(p, n);
             I(p, n) <+ x + y;
         end";
-    agree(case, chain, &[0.0, 0.1, 0.5, 0.9, 1.0, 2.0], &[]);
-    agree(case, chain, &[0.0, 0.5, 1.0, 2.0], &[None]);
+    agree(case, chain, &[0.0, 0.1, 0.5, 0.9, 1.0, 2.0], &[None]);
     let mut model = module(case);
     assert_eq!(current(&jacobian(&mut model, 0.0, None)), (0.0, 5.0));
     assert_eq!(current(&jacobian(&mut model, 0.5, None)), (4.5, 9.0));
     assert_eq!(current(&jacobian(&mut model, 1.0, None)), (2.0, 5.0));
     assert_eq!(current(&jacobian(&mut model, 2.0, None)), (10.0, 13.0));
+}
+
+#[test]
+fn a_match_skips_later_expressions_even_with_an_analog_operator() {
+    let model = module(
+        "real x;
+         analog begin
+             case (1)
+                 ddx(V(p, n) * V(p, n), V(p)), 1 / 0: x = 42;
+                 default: x = 0;
+             endcase
+             I(p, n) <+ x;
+         end",
+    );
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    let point = |v: f64| model.operating_point(&Inputs::new(&[v, 0.0], &parameters, 300.0));
+    assert_eq!(point(0.5).unwrap().flows[0], Some(Value::Real(42.0)));
+    assert!(matches!(point(0.0), Err(EvalError::DivideByZero(_))));
+}
+
+#[test]
+fn an_analog_operator_still_requires_both_operands_within_a_case_expression() {
+    let model = module(
+        "analog case (1)
+             (1 || (ddx(V(p), V(p)) + 1 / 0)), 7: I(p, n) <+ 42;
+         endcase",
+    );
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    assert!(matches!(
+        model.operating_point(&Inputs::new(&[0.5, 0.0], &parameters, 300.0)),
+        Err(EvalError::DivideByZero(_))
+    ));
 }
 
 #[test]
@@ -186,7 +219,7 @@ fn a_case_of_only_a_default_runs_it() {
             I(p, n) <+ x; end",
         "real x; analog begin x = 2.0 * V(p, n); I(p, n) <+ x; end",
         &[0.5],
-        &[],
+        &[None],
     );
 }
 

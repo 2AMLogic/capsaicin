@@ -578,6 +578,20 @@ module fallbacks(p, n);
     + $simparam(chained, 0) + ddx($simparam("h", V(p, n) * V(p, n)), V(p));
 endmodule
 
+// A match on the derivative skips the missing simulation parameter.
+module case_search(p, n);
+  inout p, n;
+  electrical p, n;
+  real x;
+  analog begin
+    case (1)
+      ddx(V(p, n) * V(p, n), V(p)), $simparam("unbound"): x = 42;
+      default: x = 0;
+    endcase
+    I(p, n) <+ x;
+  end
+endmodule
+
 // Calls without a fallback: the block names the one a lane lacks.
 module required(p, n);
   inout p, n;

@@ -1165,9 +1165,11 @@ can change during a simulation, and the `Site` of the construct it lowers.
   (5.8.1).
 - A `case` (5.8.3) lowers as the `if` chain it stands for: one arm per item,
   in source order, whose condition is `selector == e` for each of the item's
-  expressions joined by `||`, and the `default` as the final `else`. The
-  selector is lowered once. The first matching item wins, the `default` runs
-  only when no item matches, and with neither nothing runs. Every rule of an
+  expressions joined by short-circuiting `||`, and the `default` as the final
+  `else`. The selector is lowered once. The search stops at the first match
+  even when an expression contains an analog operator. Within each expression
+  the evaluation rules of 4.2.3 apply. If no item matches, only the `default`
+  runs, if present. Every rule of an
   `if` follows: a selector and expressions made of literals and parameters
   admit `ddt` and zero potential contributions in the arms, one that can
   change does not, and without a `default` a variable assigned only in the

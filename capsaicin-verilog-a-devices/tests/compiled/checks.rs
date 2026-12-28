@@ -4,6 +4,7 @@ pub use capsaicin_verilog_a_devices::support;
 pub mod angle;
 pub mod binding;
 pub mod bypass;
+pub mod case_search;
 pub mod charged;
 pub mod charged_slope;
 pub mod charges;
@@ -2131,6 +2132,19 @@ fn simparameter_fallbacks_and_their_ddx_match_the_graph() {
         near(out.current(0, 0), current, "the current");
         near(out.conductance(0, 0, 0), slope, "the slope");
     }
+}
+
+#[test]
+fn a_case_match_skips_the_missing_simulation_parameter() {
+    use case_search::{CaseSearch, CaseSearchInstance};
+    let instance = CaseSearchInstance::bind(300.0, &[]).unwrap();
+    let block = CaseSearch::from_instances(&[instance]).unwrap();
+    let matched = [0.5, 0.0];
+    assert_eq!(block.missing_simparameter(&matched, 0), None);
+    assert_eq!(evaluated(&block, &matched).current(0, 0), 42.0);
+    let missed = [0.0, 0.0];
+    assert_eq!(block.missing_simparameter(&missed, 0), Some("unbound"));
+    assert!(evaluated(&block, &missed).current(0, 0).is_nan());
 }
 
 /// A lane without a simulation parameter it needs is invalid, and the block

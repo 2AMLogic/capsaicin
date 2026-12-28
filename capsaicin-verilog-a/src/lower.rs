@@ -3185,10 +3185,10 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         self.arms(&arms, statement.default.as_deref(), site);
     }
 
-    /// Whether the selector equals one of the values, as the condition
-    /// `s == a || s == b` would be lowered.
+    /// Search the values in order (LRM 5.8.3). The synthetic ORs stop at
+    /// the first match. Only logical expressions written within a value
+    /// can require all operands because of an analog operator (LRM 4.2.3).
     fn matches(&mut self, written: &Expr, selector: Number, values: &[Expr]) -> Option<Number> {
-        let operators = self.analog_operators;
         let mut test: Option<Number> = None;
         // Every value is resolved, so that each one's problems are reported.
         let mut failed = false;
@@ -3204,11 +3204,6 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 (left, None) => left,
             };
             failed |= equal.is_none();
-        }
-        if values.len() > 1 && operators != self.analog_operators {
-            if let Some(id) = test.and_then(|test| test.node) {
-                self.model.graph.require_all_operands(id);
-            }
         }
         test.filter(|_| !failed)
     }
