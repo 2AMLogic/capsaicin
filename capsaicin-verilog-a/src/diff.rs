@@ -869,8 +869,8 @@ impl Graph {
             return Ok(());
         }
         let len = self.len();
-        let reads = reads_ddt(self);
-        let operands = operands_of(self, missing.iter().copied());
+        let reads = self.reads_ddt();
+        let operands = self.reachable(missing.iter().copied());
         // The parts of each node, or the node that stops its split.
         let zero = FlowParts {
             resistive: None,
@@ -1160,38 +1160,6 @@ fn chosen(
         Type::Real,
         site.clone(),
     ))
-}
-
-/// Whether each node of the graph is one of `roots`, the flows, or,
-/// recursively, an operand of one. Use an explicit stack because a chain
-/// of assignments can be arbitrarily deep.
-fn operands_of(graph: &Graph, roots: impl IntoIterator<Item = NodeId>) -> Vec<bool> {
-    let mut operands = vec![false; graph.len()];
-    let mut stack: Vec<NodeId> = roots.into_iter().collect();
-    while let Some(node) = stack.pop() {
-        if operands[node.index()] {
-            continue;
-        }
-        operands[node.index()] = true;
-        graph
-            .node(node)
-            .kind
-            .each_operand(|operand| stack.push(operand));
-    }
-    operands
-}
-
-/// Whether each node of the graph reads `ddt`, directly or through an
-/// operand.
-fn reads_ddt(graph: &Graph) -> Vec<bool> {
-    let mut reads = Vec::with_capacity(graph.len());
-    for node in graph.nodes() {
-        let mut read = matches!(node.kind, NodeKind::Ddt(_));
-        node.kind
-            .each_operand(|operand| read |= reads[operand.index()]);
-        reads.push(read);
-    }
-    reads
 }
 
 /// Whether `node` can scale a `ddt`: it cannot change during a simulation
