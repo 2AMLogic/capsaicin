@@ -19,6 +19,10 @@ pub struct SmokeDiode {
     /// The `k` and `q` of `$vt` (LRM 9.15). The default is the LRM's selection,
     /// NIST 1998 (Annex D.2); the pinned oracle agrees with `CODATA_2014`.
     pub constants: support::Constants,
+    /// The simulation parameters `$simparam` reads (LRM 9.15), by name; none until
+    /// the circuit supplies them. A call naming one that is absent takes its fallback,
+    /// or marks the lane invalid when it writes none.
+    pub simparams: Vec<support::Simparam>,
 }
 
 /// One instance of `smoke_diode`: the value of each parameter it takes, and its
@@ -31,6 +35,8 @@ pub struct SmokeDiodeInstance {
     pub n: f64,
     /// `$temperature`, in kelvin.
     pub temperature: f64,
+    /// `$mfactor`, the multiplier of the instance (LRM 9.18): 1.0 for one.
+    pub mfactor: f64,
 }
 
 /// The per-instance columns of a block of `smoke_diode`: one entry per lane.
@@ -42,6 +48,8 @@ pub struct SmokeDiodeColumns {
     pub n: Vec<f64>,
     /// `$temperature` of each lane, in kelvin.
     pub temperature: Vec<f64>,
+    /// `$mfactor` of each lane, the multiplier of the instance.
+    pub mfactor: Vec<f64>,
 }
 
 impl SmokeDiodeInstance {
@@ -60,23 +68,36 @@ impl SmokeDiodeInstance {
             overrides,
             &SmokeDiode::PARAMETERS,
             &SmokeDiode::NOT_OVERRIDABLE,
+            &SmokeDiode::MULTIPLIER_NAMES,
         )?;
+        let mfactor = support::multiplier(module, overrides, &SmokeDiode::MULTIPLIER_NAMES)?;
         let p0 = support::override_of(overrides, "is")
             .map(|value| value.real(module, "is"))
             .transpose()?;
         let p1 = support::override_of(overrides, "n")
             .map(|value| value.real(module, "n"))
             .transpose()?;
-        Self::resolve(temperature, p0, p1)
+        Self::resolve(mfactor, temperature, p0, p1)
     }
 
     #[allow(unused_variables)]
     fn resolve(
+        mfactor: f64,
         temperature: f64,
         p0: Option<f64>,
         p1: Option<f64>,
     ) -> Result<Self, support::BindError> {
         let module = "smoke_diode";
+        if !mfactor.is_finite() {
+            return Err(support::BindError::not_finite(module, "$mfactor"));
+        }
+        if mfactor <= 0.0 {
+            return Err(support::BindError::out_of_range(
+                module,
+                "$mfactor",
+                mfactor.into(),
+            ));
+        }
         if !temperature.is_finite() {
             return Err(support::BindError::not_finite(module, "$temperature"));
         }
@@ -126,6 +147,7 @@ impl SmokeDiodeInstance {
             is: p0,
             n: p1,
             temperature,
+            mfactor,
         })
     }
 }
@@ -146,6 +168,9 @@ impl SmokeDiode {
     pub const PARAMETERS: [&'static str; 2] = ["is", "n"];
     /// The parameters that are `localparam`, which an instance cannot override.
     pub const NOT_OVERRIDABLE: [&'static str; 0] = [];
+    /// The names that override the multiplier of the instance (LRM 6.3.6, 9.18): the
+    /// system parameter and each alias of it declared in the module.
+    pub const MULTIPLIER_NAMES: [&'static str; 1] = ["$mfactor"];
 
     /// The instances the block holds a column for.
     pub fn lanes(&self) -> usize {
@@ -157,6 +182,14 @@ impl SmokeDiode {
     pub fn new(columns: SmokeDiodeColumns) -> Result<Self, support::BindError> {
         let module = "smoke_diode";
         let lanes = columns.temperature.len();
+        if columns.mfactor.len() != lanes {
+            return Err(support::BindError::length(
+                module,
+                "$mfactor",
+                lanes,
+                columns.mfactor.len(),
+            ));
+        }
         if columns.is.len() != lanes {
             return Err(support::BindError::length(
                 module,
@@ -175,6 +208,7 @@ impl SmokeDiode {
         }
         for lane in 0..lanes {
             SmokeDiodeInstance::resolve(
+                columns.mfactor[lane],
                 columns.temperature[lane],
                 Some(columns.is[lane]),
                 Some(columns.n[lane]),
@@ -183,6 +217,7 @@ impl SmokeDiode {
         Ok(Self {
             columns,
             constants: support::Constants::default(),
+            simparams: Vec::new(),
         })
     }
 
@@ -193,6 +228,7 @@ impl SmokeDiode {
             columns.is.push(instance.is);
             columns.n.push(instance.n);
             columns.temperature.push(instance.temperature);
+            columns.mfactor.push(instance.mfactor);
         }
         Self::new(columns)
     }
@@ -235,16 +271,20 @@ impl Block for SmokeDiode {
             let n16: f64 = n2 * n15;
             let d0_n16 = d0_n15 * n2;
             let d1_n16 = d1_n15 * n2;
-            let n17: f64 = -n16;
-            let d0_n17 = -d0_n16;
-            let d1_n17 = -d1_n16;
-            out.set_current(0, lane, n16 + gmin * n0);
-            out.set_conductance(0, 0, lane, d0_n16 + gmin);
-            out.set_conductance(0, 1, lane, d1_n16 - gmin);
-            out.set_current(1, lane, n17 - gmin * n0);
-            out.set_conductance(1, 0, lane, d0_n17 - gmin);
-            out.set_conductance(1, 1, lane, d1_n17 + gmin);
-            if !n16.is_finite() {
+            let n17: f64 = self.columns.mfactor[lane];
+            let n18: f64 = n17 * n16;
+            let d0_n18 = d0_n16 * n17;
+            let d1_n18 = d1_n16 * n17;
+            let n19: f64 = -n18;
+            let d0_n19 = -d0_n18;
+            let d1_n19 = -d1_n18;
+            out.set_current(0, lane, n18 + gmin * n17 * n0);
+            out.set_conductance(0, 0, lane, d0_n18 + gmin * n17);
+            out.set_conductance(0, 1, lane, d1_n18 - gmin * n17);
+            out.set_current(1, lane, n19 - gmin * n17 * n0);
+            out.set_conductance(1, 0, lane, d0_n19 - gmin * n17);
+            out.set_conductance(1, 1, lane, d1_n19 + gmin * n17);
+            if !n18.is_finite() {
                 support::invalidate_lane(out, lane);
             }
         }

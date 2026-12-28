@@ -1,5 +1,6 @@
 //! What the generated devices call: the constants of `$vt`, the binding of
-//! a parameter value with its errors, the functions of LRM 4.3 whose
+//! a parameter value with its errors, the multiplier of an instance, the
+//! simulation parameters `$simparam` reads, the functions of LRM 4.3 whose
 //! conventions differ from Rust's, the terms of the chain rule, and the
 //! marking of a lane whose current or charge is not a number.
 //!
@@ -8,7 +9,7 @@
 //! parameters and their ranges, 4.2.1 for the conversions, 4.3 and its
 //! Tables 4-14 and 4-15 for the functions and their domains, 4.3.1 for the
 //! equivalences of `min`, `max` and `abs` at a discontinuity, 9.15 for `$vt`
-//! and Annex D.2 for its constants. The derivative terms are those of
+//! and `$simparam`, 9.18 for `$mfactor` and Annex D.2 for its constants. The derivative terms are those of
 //! `capsaicin-verilog-a`'s derivative stage, in plain `f64` arithmetic.
 //!
 //! [`docs/sources.md`]: https://github.com/2AMLogic/capsaicin/blob/main/docs/sources.md
@@ -20,7 +21,7 @@ pub use capsaicin_verilog_a::{
         atan2_slope, hypot_slope, log10_slope, power_slope, product_slope, quotient_slope,
         terminal_sum,
     },
-    graph::Domain,
+    graph::{Domain, Simparam},
 };
 
 /// Mark an invalid operating point for Newton, retaining any infinities
@@ -414,16 +415,17 @@ impl fmt::Display for BindError {
 }
 
 /// Checks the names in `overrides` against the overridable `parameters` of
-/// `module`: every name is one of them, none is in `not_overridable`, and
-/// none is given twice.
+/// `module` and the `multiplier` names: every name is one of either, none is
+/// in `not_overridable`, and none is given twice.
 pub fn check_names(
     module: &'static str,
     overrides: &[(&str, Argument)],
     parameters: &[&str],
     not_overridable: &[&str],
+    multiplier: &[&str],
 ) -> Result<(), BindError> {
     for (name, _) in overrides {
-        if !parameters.contains(name) {
+        if !parameters.contains(name) && !multiplier.contains(name) {
             return Err(BindError::unknown(module, name));
         }
         if not_overridable.contains(name) {
@@ -442,6 +444,65 @@ pub fn override_of<'a>(overrides: &'a [(&str, Argument)], parameter: &str) -> Op
         .iter()
         .find(|(name, _)| *name == parameter)
         .map(|(_, value)| value)
+}
+
+/// The multiplier of an instance (LRM 9.18): the real given in `overrides`
+/// under `$mfactor` or one of its `names`, a positive number; 1.0 when none
+/// is given. Given twice under different names, or not a positive finite
+/// real, it is an error naming `$mfactor`.
+pub fn multiplier(
+    module: &'static str,
+    overrides: &[(&str, Argument)],
+    names: &[&str],
+) -> Result<f64, BindError> {
+    let given: Vec<&Argument> = overrides
+        .iter()
+        .filter(|(name, _)| names.contains(name))
+        .map(|(_, value)| value)
+        .collect();
+    let Some(value) = given.first().copied() else {
+        return Ok(1.0);
+    };
+    if given.len() > 1 {
+        return Err(BindError::duplicate(module, "$mfactor"));
+    }
+    let multiplier = value.real(module, "$mfactor")?;
+    if !multiplier.is_finite() {
+        return Err(BindError::not_finite(module, "$mfactor"));
+    }
+    // Table 9-29: the allowed values of $mfactor are the positive reals.
+    if multiplier <= 0.0 {
+        return Err(BindError::out_of_range(module, "$mfactor", value.clone()));
+    }
+    Ok(multiplier)
+}
+
+/// The value of a `$simparam` call (LRM 9.15): the simulation parameter
+/// `name` names, when `simparams` carries it, else its `fallback`, and NaN
+/// when it carries neither: the block then marks the lane invalid through
+/// [`has_simparameter`].
+pub fn simparameter(simparams: &[Simparam], name: &str, fallback: Option<f64>) -> f64 {
+    match simparams.iter().find(|found| found.name == name) {
+        Some(found) => found.value,
+        None => fallback.unwrap_or(f64::NAN),
+    }
+}
+
+/// Whether `simparams` carries the simulation parameter `name`: what a
+/// `$simparam` call without a fallback needs.
+pub fn has_simparameter(simparams: &[Simparam], name: &str) -> bool {
+    simparams.iter().any(|found| found.name == name)
+}
+
+/// The derivative of a `$simparam` call along one direction: zero when the
+/// simulation parameter is supplied, as that value does not vary with the
+/// voltages, else the `fallback`'s.
+pub fn simparameter_slope(simparams: &[Simparam], name: &str, fallback: f64) -> f64 {
+    if has_simparameter(simparams, name) {
+        0.0
+    } else {
+        fallback
+    }
 }
 
 /// A real as an integer for `parameter` of `module` (LRM 4.2.1.1), or

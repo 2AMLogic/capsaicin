@@ -73,12 +73,13 @@ fn the_capacitor_is_emitted_with_its_charge_beside_its_resistive_part() {
         "{text}"
     );
     // The charge out of p is c * (v_p - v_n) and out of n its negation,
-    // each with its derivative; the leak stays in `evaluate`.
-    assert!(text.contains("out.set_charge(0, lane, n7);"), "{text}");
-    assert!(text.contains("out.set_charge(1, lane, n13);"), "{text}");
+    // each with its derivative and each under the multiplier of the
+    // instance; the leak stays in `evaluate`.
+    assert!(text.contains("out.set_charge(0, lane, n15);"), "{text}");
+    assert!(text.contains("out.set_charge(1, lane, n17);"), "{text}");
     assert!(text.contains("let n7: f64 = n1 * n6;"), "{text}");
     assert!(
-        text.contains("out.set_current(0, lane, n9 + gmin * n6);"),
+        text.contains("out.set_current(0, lane, n12 + gmin * n9 * n6);"),
         "{text}"
     );
     assert!(rustfmt(&text).contains("impl Block for SmokeCapacitor {"));
@@ -136,15 +137,15 @@ fn an_internal_net_is_a_terminal_after_the_ports() {
         "{text}"
     );
     assert!(
-        text.contains("let n3: f64 = v[2 * lanes + lane];"),
+        text.contains("let n5: f64 = v[2 * lanes + lane];"),
         "{text}"
     );
     assert!(
-        text.contains("out.set_current(2, lane, support::terminal_sum([n7, -gmin * n0, gmin * n3].into_iter()));"),
+        text.contains("out.set_current(2, lane, support::terminal_sum([n10, -gmin * n3 * n0, gmin * n3 * n5].into_iter()));"),
         "{text}"
     );
     assert!(
-        text.contains("out.set_conductance(2, 2, lane, support::terminal_sum([d2_n7, gmin, gmin].into_iter()));"),
+        text.contains("out.set_conductance(2, 2, lane, support::terminal_sum([d2_n10, gmin * n3, gmin * n3].into_iter()));"),
         "{text}"
     );
     // The smoke models, with no internal net, keep ports only.
@@ -158,7 +159,7 @@ fn a_ground_branch_first_named_by_ddx_still_stamps_gmin() {
     let mut model = lowered("real g;", "g = ddx(V(p, n), V(p)); I(p) <+ g;");
     let text = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap();
     assert!(
-        text.contains("out.set_conductance(0, 0, lane, 0.0 + gmin);"),
+        text.contains("out.set_conductance(0, 0, lane, 0.0 + gmin * n4);"),
         "{text}"
     );
 }
@@ -176,7 +177,7 @@ fn a_zero_potential_contribution_is_bound_per_instance() {
     )
     .unwrap();
     assert!(text.contains("shorts: Vec<Vec<(usize, usize)>>,"), "{text}");
-    assert!(text.contains("let collapsed_0 = n6 != 0;"), "{text}");
+    assert!(text.contains("let collapsed_0 = n8 != 0;"), "{text}");
     assert!(
         text.contains("let shorts: Vec<(usize, usize)> = [((2, 0), collapsed_0)]"),
         "{text}"

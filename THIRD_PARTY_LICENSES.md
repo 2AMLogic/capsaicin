@@ -13,6 +13,7 @@ than edit it.
 | `alloca` | 0.4.0 | MIT | https://github.com/playXE/alloca-rs |
 | `anes` | 0.1.6 | MIT | https://github.com/zrzka/anes-rs |
 | `anstyle` | 1.0.15 | MIT | https://github.com/rust-cli/anstyle.git |
+| `arraydeque` | 0.5.1 | MIT | https://github.com/andylokandy/arraydeque |
 | `autocfg` | 1.5.2 | MIT | https://github.com/cuviper/autocfg |
 | `bitflags` | 2.13.2 | MIT | https://github.com/bitflags/bitflags |
 | `block-buffer` | 0.10.4 | MIT | https://github.com/RustCrypto/utils |
@@ -45,6 +46,7 @@ than edit it.
 | `faier` | 0.25.2 | MIT | https://github.com/rjwalters/faier |
 | `faier-traits` | 0.24.2 | MIT | https://github.com/rjwalters/faier |
 | `find-msvc-tools` | 0.1.18 | MIT | https://github.com/rust-lang/cc-rs |
+| `foldhash` | 0.2.0 | Zlib | https://github.com/orlp/foldhash |
 | `gemm` | 0.19.0 | MIT | https://github.com/sarah-ek/gemm/ |
 | `gemm-c32` | 0.19.0 | MIT | https://github.com/sarah-ek/gemm/ |
 | `gemm-c64` | 0.19.0 | MIT | https://github.com/sarah-ek/gemm/ |
@@ -54,6 +56,8 @@ than edit it.
 | `generativity` | 1.2.1 | MIT | https://github.com/CAD97/generativity |
 | `generic-array` | 0.14.7 | MIT | https://github.com/fizyk20/generic-array.git |
 | `half` | 2.7.1 | MIT | https://github.com/VoidStarKat/half-rs |
+| `hashbrown` | 0.17.2 | MIT | https://github.com/rust-lang/hashbrown |
+| `hashlink` | 0.12.3 | MIT | https://github.com/djc/hashlink |
 | `heck` | 0.5.0 | MIT | https://github.com/withoutboats/heck |
 | `hermit-abi` | 0.5.3 | MIT | https://github.com/hermit-os/hermit-rs |
 | `interpol` | 0.2.1 | MIT | https://github.com/tanakh/interpol |
@@ -74,6 +78,7 @@ than edit it.
 | `num_cpus` | 1.17.0 | MIT | https://github.com/seanmonstar/num_cpus |
 | `once_cell` | 1.21.4 | MIT | https://github.com/matklad/once_cell |
 | `oorandom` | 11.1.5 | MIT | https://hg.sr.ht/~icefox/oorandom |
+| `ordered-float` | 5.5.1 | MIT | https://github.com/reem/rust-ordered-float |
 | `page_size` | 0.6.0 | MIT | https://github.com/Elzair/page_size_rs |
 | `paste` | 1.0.15 | MIT | https://github.com/dtolnay/paste |
 | `private-gemm-x86` | 0.1.22 | MIT | https://github.com/sarah-quinones/gemm-x64-v2/ |
@@ -88,6 +93,8 @@ than edit it.
 | `regex-automata` | 0.4.19 | MIT | https://github.com/rust-lang/regex |
 | `regex-syntax` | 0.8.12 | MIT | https://github.com/rust-lang/regex |
 | `same-file` | 1.0.6 | MIT | https://github.com/BurntSushi/same-file |
+| `saphyr` | 0.4.1 | MIT | https://github.com/saphyr-rs/saphyr |
+| `saphyr-parser` | 0.4.1 | MIT | https://github.com/saphyr-rs/saphyr |
 | `seq-macro` | 0.3.6 | MIT | https://github.com/dtolnay/seq-macro |
 | `serde` | 1.0.230 | MIT | https://github.com/serde-rs/serde |
 | `serde_core` | 1.0.230 | MIT | https://github.com/serde-rs/serde |
@@ -101,7 +108,9 @@ than edit it.
 | `syn` | 3.0.10 | MIT | https://github.com/dtolnay/syn |
 | `sysctl` | 0.6.0 | MIT | https://github.com/johalun/sysctl-rs |
 | `thiserror` | 1.0.69 | MIT | https://github.com/dtolnay/thiserror |
+| `thiserror` | 2.0.21 | MIT | https://github.com/dtolnay/thiserror |
 | `thiserror-impl` | 1.0.69 | MIT | https://github.com/dtolnay/thiserror |
+| `thiserror-impl` | 2.0.21 | MIT | https://github.com/dtolnay/thiserror |
 | `tinytemplate` | 1.2.1 | MIT | https://github.com/bheisler/TinyTemplate |
 | `toml` | 1.2.3+spec-1.1.0 | MIT | https://github.com/toml-rs/toml |
 | `toml_datetime` | 1.1.3+spec-1.1.0 | MIT | https://github.com/toml-rs/toml |
@@ -544,6 +553,36 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
+Used by `ordered-float` 5.5.1.
+
+Copyright (c) 2015 Jonathan Reem
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+### MIT License
+
 Used by `heck` 0.5.0.
 
 Copyright (c) 2015 The Rust Project Developers
@@ -644,6 +683,36 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+### MIT License
+
+Used by `hashbrown` 0.17.2.
+
+Copyright (c) 2016 Amanieu d'Antras
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
@@ -1133,7 +1202,7 @@ SOFTWARE.
 
 ### MIT License
 
-Used by `anes` 0.1.6, `equator` 0.2.2, `equator-macro` 0.2.1, `libm` 0.2.16, `nano-gemm` 0.2.2, `nano-gemm-c32` 0.2.1, `nano-gemm-c64` 0.2.1, `nano-gemm-codegen` 0.2.1, `nano-gemm-core` 0.2.1, `nano-gemm-f32` 0.2.1, `nano-gemm-f64` 0.2.1, `pulp-wasm-simd-flag` 0.1.1, `winapi-i686-pc-windows-gnu` 0.4.0, `winapi-x86_64-pc-windows-gnu` 0.4.0, `windows-link` 0.2.1, `windows-sys` 0.61.2.
+Used by `anes` 0.1.6, `equator` 0.2.2, `equator-macro` 0.2.1, `libm` 0.2.16, `nano-gemm` 0.2.2, `nano-gemm-c32` 0.2.1, `nano-gemm-c64` 0.2.1, `nano-gemm-codegen` 0.2.1, `nano-gemm-core` 0.2.1, `nano-gemm-f32` 0.2.1, `nano-gemm-f64` 0.2.1, `pulp-wasm-simd-flag` 0.1.1, `saphyr` 0.4.1, `saphyr-parser` 0.4.1, `winapi-i686-pc-windows-gnu` 0.4.0, `winapi-x86_64-pc-windows-gnu` 0.4.0, `windows-link` 0.2.1, `windows-sys` 0.61.2.
 
 MIT License
 
@@ -1206,7 +1275,7 @@ SOFTWARE.
 
 ### MIT License
 
-Used by `hermit-abi` 0.5.3, `itoa` 1.0.19, `once_cell` 1.21.4, `paste` 1.0.15, `proc-macro2` 1.0.107, `quote` 1.0.47, `seq-macro` 0.3.6, `serde` 1.0.230, `serde_core` 1.0.230, `serde_derive` 1.0.230, `serde_json` 1.0.157, `syn` 1.0.109, `syn` 2.0.119, `syn` 3.0.10, `thiserror` 1.0.69, `thiserror-impl` 1.0.69, `unicode-ident` 1.0.27, `zmij` 1.0.23.
+Used by `hermit-abi` 0.5.3, `itoa` 1.0.19, `once_cell` 1.21.4, `paste` 1.0.15, `proc-macro2` 1.0.107, `quote` 1.0.47, `seq-macro` 0.3.6, `serde` 1.0.230, `serde_core` 1.0.230, `serde_derive` 1.0.230, `serde_json` 1.0.157, `syn` 1.0.109, `syn` 2.0.119, `syn` 3.0.10, `thiserror` 1.0.69, `thiserror` 2.0.21, `thiserror-impl` 1.0.69, `thiserror-impl` 2.0.21, `unicode-ident` 1.0.27, `zmij` 1.0.23.
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -1413,6 +1482,32 @@ THE SOFTWARE.
 
 ### MIT License
 
+Used by `arraydeque` 0.5.1.
+
+The MIT License (MIT)
+
+Copyright (c) 2018 Andy Lok <andylokandy@hotmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+### MIT License
+
 Used by `oorandom` 11.1.5.
 
 The MIT License (MIT)
@@ -1513,6 +1608,37 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+### MIT License
+
+Used by `hashlink` 0.12.3.
+
+This work is derived in part from the `linked-hash-map` crate, Copyright (c)
+2015 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
 ### Unicode License v3
 
 Used by `unicode-ident` 1.0.27.
@@ -1556,3 +1682,27 @@ Except as contained in this notice, the name of a copyright holder shall
 not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
+
+### zlib License
+
+Used by `foldhash` 0.2.0.
+
+Copyright (c) 2024 Orson Peters
+
+This software is provided 'as-is', without any express or implied warranty. In
+no event will the authors be held liable for any damages arising from the use of
+this software.
+
+Permission is granted to anyone to use this software for any purpose, including
+commercial applications, and to alter it and redistribute it freely, subject to
+the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not claim
+    that you wrote the original software. If you use this software in a product,
+    an acknowledgment in the product documentation would be appreciated but is
+    not required.
+
+2. Altered source versions must be plainly marked as such, and must not be
+    misrepresented as being the original software.
+
+3. This notice may not be removed or altered from any source distribution.

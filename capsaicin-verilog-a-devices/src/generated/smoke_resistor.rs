@@ -19,6 +19,10 @@ pub struct SmokeResistor {
     /// The `k` and `q` of `$vt` (LRM 9.15). The default is the LRM's selection,
     /// NIST 1998 (Annex D.2); the pinned oracle agrees with `CODATA_2014`.
     pub constants: support::Constants,
+    /// The simulation parameters `$simparam` reads (LRM 9.15), by name; none until
+    /// the circuit supplies them. A call naming one that is absent takes its fallback,
+    /// or marks the lane invalid when it writes none.
+    pub simparams: Vec<support::Simparam>,
 }
 
 /// One instance of `smoke_resistor`: the value of each parameter it takes, and its
@@ -35,6 +39,8 @@ pub struct SmokeResistorInstance {
     pub model_name: String,
     /// `$temperature`, in kelvin.
     pub temperature: f64,
+    /// `$mfactor`, the multiplier of the instance (LRM 9.18): 1.0 for one.
+    pub mfactor: f64,
 }
 
 /// The per-instance columns of a block of `smoke_resistor`: one entry per lane.
@@ -48,6 +54,8 @@ pub struct SmokeResistorColumns {
     pub count: Vec<i32>,
     /// `$temperature` of each lane, in kelvin.
     pub temperature: Vec<f64>,
+    /// `$mfactor` of each lane, the multiplier of the instance.
+    pub mfactor: Vec<f64>,
 }
 
 impl SmokeResistorInstance {
@@ -66,7 +74,9 @@ impl SmokeResistorInstance {
             overrides,
             &SmokeResistor::PARAMETERS,
             &SmokeResistor::NOT_OVERRIDABLE,
+            &SmokeResistor::MULTIPLIER_NAMES,
         )?;
+        let mfactor = support::multiplier(module, overrides, &SmokeResistor::MULTIPLIER_NAMES)?;
         let p0 = support::override_of(overrides, "r")
             .map(|value| value.real(module, "r"))
             .transpose()?;
@@ -79,11 +89,12 @@ impl SmokeResistorInstance {
         let p3 = support::override_of(overrides, "model_name")
             .map(|value| value.text(module, "model_name"))
             .transpose()?;
-        Self::resolve(temperature, p0, p1, p2, p3)
+        Self::resolve(mfactor, temperature, p0, p1, p2, p3)
     }
 
     #[allow(unused_variables)]
     fn resolve(
+        mfactor: f64,
         temperature: f64,
         p0: Option<f64>,
         p1: Option<f64>,
@@ -91,6 +102,16 @@ impl SmokeResistorInstance {
         p3: Option<String>,
     ) -> Result<Self, support::BindError> {
         let module = "smoke_resistor";
+        if !mfactor.is_finite() {
+            return Err(support::BindError::not_finite(module, "$mfactor"));
+        }
+        if mfactor <= 0.0 {
+            return Err(support::BindError::out_of_range(
+                module,
+                "$mfactor",
+                mfactor.into(),
+            ));
+        }
         if !temperature.is_finite() {
             return Err(support::BindError::not_finite(module, "$temperature"));
         }
@@ -169,6 +190,7 @@ impl SmokeResistorInstance {
             count: p2,
             model_name: p3,
             temperature,
+            mfactor,
         })
     }
 }
@@ -189,6 +211,9 @@ impl SmokeResistor {
     pub const PARAMETERS: [&'static str; 4] = ["r", "tc1", "count", "model_name"];
     /// The parameters that are `localparam`, which an instance cannot override.
     pub const NOT_OVERRIDABLE: [&'static str; 0] = [];
+    /// The names that override the multiplier of the instance (LRM 6.3.6, 9.18): the
+    /// system parameter and each alias of it declared in the module.
+    pub const MULTIPLIER_NAMES: [&'static str; 1] = ["$mfactor"];
 
     /// The instances the block holds a column for.
     pub fn lanes(&self) -> usize {
@@ -200,6 +225,14 @@ impl SmokeResistor {
     pub fn new(columns: SmokeResistorColumns) -> Result<Self, support::BindError> {
         let module = "smoke_resistor";
         let lanes = columns.temperature.len();
+        if columns.mfactor.len() != lanes {
+            return Err(support::BindError::length(
+                module,
+                "$mfactor",
+                lanes,
+                columns.mfactor.len(),
+            ));
+        }
         if columns.r.len() != lanes {
             return Err(support::BindError::length(
                 module,
@@ -226,6 +259,7 @@ impl SmokeResistor {
         }
         for lane in 0..lanes {
             SmokeResistorInstance::resolve(
+                columns.mfactor[lane],
                 columns.temperature[lane],
                 Some(columns.r[lane]),
                 Some(columns.tc1[lane]),
@@ -236,6 +270,7 @@ impl SmokeResistor {
         Ok(Self {
             columns,
             constants: support::Constants::default(),
+            simparams: Vec::new(),
         })
     }
 
@@ -247,6 +282,7 @@ impl SmokeResistor {
             columns.tc1.push(instance.tc1);
             columns.count.push(instance.count);
             columns.temperature.push(instance.temperature);
+            columns.mfactor.push(instance.mfactor);
         }
         Self::new(columns)
     }
@@ -286,16 +322,20 @@ impl Block for SmokeResistor {
             let n23: f64 = n0 / n22;
             let d0_n23 = support::over(d0_n0, n22);
             let d1_n23 = support::over(d1_n0, n22);
-            let n24: f64 = -n23;
-            let d0_n24 = -d0_n23;
-            let d1_n24 = -d1_n23;
-            out.set_current(0, lane, n23 + gmin * n0);
-            out.set_conductance(0, 0, lane, d0_n23 + gmin);
-            out.set_conductance(0, 1, lane, d1_n23 - gmin);
-            out.set_current(1, lane, n24 - gmin * n0);
-            out.set_conductance(1, 0, lane, d0_n24 - gmin);
-            out.set_conductance(1, 1, lane, d1_n24 + gmin);
-            if !n23.is_finite() {
+            let n24: f64 = self.columns.mfactor[lane];
+            let n25: f64 = n24 * n23;
+            let d0_n25 = d0_n23 * n24;
+            let d1_n25 = d1_n23 * n24;
+            let n26: f64 = -n25;
+            let d0_n26 = -d0_n25;
+            let d1_n26 = -d1_n25;
+            out.set_current(0, lane, n25 + gmin * n24 * n0);
+            out.set_conductance(0, 0, lane, d0_n25 + gmin * n24);
+            out.set_conductance(0, 1, lane, d1_n25 - gmin * n24);
+            out.set_current(1, lane, n26 - gmin * n24 * n0);
+            out.set_conductance(1, 0, lane, d0_n26 - gmin * n24);
+            out.set_conductance(1, 1, lane, d1_n26 + gmin * n24);
+            if !n25.is_finite() {
                 support::invalidate_lane(out, lane);
             }
         }
