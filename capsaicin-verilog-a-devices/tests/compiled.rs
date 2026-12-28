@@ -99,6 +99,7 @@ fn execute_freshly_emitted_devices() {
         ("local_short", "local_short"),
         ("off_short", "off_short"),
         ("checked_short", "checked_short"),
+        ("guarded_check", "guarded_check"),
         ("discarded_read", "discarded_read"),
         ("flow_reads", "flow_reads"),
         ("loop_flow", "loop_flow"),

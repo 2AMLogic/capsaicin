@@ -303,7 +303,8 @@ struct Emitter<'a> {
     terminal: Vec<Option<usize>>,
     /// Observed private nets with no current or charge stamp of their own.
     /// An active short must connect each to a port or a stamped net.
-    probe_nets: Vec<(usize, crate::source::Span)>,
+    /// Each entry is the net, the probe's position and its voltage input.
+    probe_nets: Vec<(usize, crate::source::Span, NodeId)>,
     /// The nodes `evaluate` reads.
     needed: Vec<bool>,
     /// The nodes `evaluate_charge` reads.
@@ -494,6 +495,7 @@ impl Emitter<'_> {
         for &net in &self.model.ports {
             used[net] = true;
         }
+        let stamped = used.clone();
         let mut short_endpoint = vec![false; used.len()];
         for collapse in &self.model.collapses {
             let branch = &self.model.branches[collapse.branch];
@@ -507,7 +509,7 @@ impl Emitter<'_> {
                 continue;
             }
             for net in [Some(voltage.plus), voltage.minus].into_iter().flatten() {
-                if used[net] {
+                if stamped[net] {
                     continue;
                 }
                 // A probe without any possible short is already undetermined.
@@ -521,7 +523,8 @@ impl Emitter<'_> {
                         &voltage.site,
                     ));
                 }
-                self.probe_nets.push((net, voltage.site.start));
+                self.probe_nets
+                    .push((net, voltage.site.start, voltage.node));
                 used[net] = true;
             }
         }
@@ -557,11 +560,8 @@ impl Emitter<'_> {
         parameter.local || parameter.keyword == ParameterKeyword::Localparam
     }
 
-    /// Marks every node `evaluate` reads: the resistive part of the terminal
-    /// currents, both parts of the values and guards of executed
-    /// statements, and the branch voltages used by `gmin`; and every node
-    /// `evaluate_charge` reads: the charge of the terminal currents.
-    fn find_needed(&mut self) {
+    /// For each node, whether it must be read for its errors alone.
+    fn needs_check(&self) -> Vec<bool> {
         // A discarded ordinary expression needs only its errors. In particular
         // a bare voltage read (or arithmetic using it) has no effect. Keep
         // operators that can fail or require an emission diagnostic, together
@@ -592,17 +592,180 @@ impl Emitter<'_> {
                 .each_operand(|id| required |= needs_check[id.index()]);
             needs_check[at] = required;
         }
-        let mut stack: Vec<NodeId> = self.roots().collect();
+        needs_check
+    }
+
+    /// The nodes `evaluate` starts from, each with the guard of the statement
+    /// that reads it, or `None` where it is always read.
+    fn evaluate_roots(&self, needs_check: &[bool]) -> Vec<(NodeId, Option<NodeId>)> {
+        let mut roots: Vec<_> = self.roots().map(|id| (id, None)).collect();
         for statement in &self.model.statement_checks {
             if statement.branch_assignment.is_some() || needs_check[statement.value.index()] {
-                stack.push(statement.value);
-                stack.extend(statement.guard);
+                roots.push((statement.value, statement.guard));
+                roots.extend(statement.guard.map(|id| (id, None)));
             } else {
-                stack.extend(statement.guard.filter(|id| needs_check[id.index()]));
+                let guard = statement.guard.filter(|id| needs_check[id.index()]);
+                roots.extend(guard.map(|id| (id, None)));
             }
         }
-        stack.extend(self.unsplit_currents());
-        stack.extend(self.gmin_branches().into_iter().map(|(_, _, node, _)| node));
+        roots.extend(self.unsplit_currents().map(|id| (id, None)));
+        let gmin = self.gmin_branches().into_iter();
+        roots.extend(gmin.map(|(_, _, node, _)| (node, None)));
+        roots
+    }
+
+    /// Whether `bind` can decide a condition: nothing it reads can change
+    /// during a simulation.
+    fn is_bound(&self, condition: NodeId) -> bool {
+        let needed = self.model.graph.reachable([condition]);
+        self.model
+            .graph
+            .nodes()
+            .iter()
+            .zip(needed)
+            .all(|(node, needed)| {
+                !needed
+                    || !matches!(
+                        node.kind,
+                        NodeKind::Input(Input::Voltage(_))
+                            | NodeKind::Simparam { .. }
+                            | NodeKind::SimparamAbsent { .. }
+                            | NodeKind::Ddt(_)
+                            | NodeKind::Carried { .. }
+                            | NodeKind::Loop(_)
+                            | NodeKind::LoopResult { .. }
+                    )
+            })
+    }
+
+    /// Writes into `bind` whether each probe of a private net is read by the
+    /// lane, as `live_n` for its voltage node `n`. A statement or an operand
+    /// that a bound condition skips reads nothing. A condition `bind` cannot
+    /// decide, or fails to evaluate, is taken to allow the read.
+    fn bind_probe_reads(&self, lines: &mut Vec<String>) -> Result<(), EmitError> {
+        let graph = &self.model.graph;
+        let mut probing = vec![false; graph.len()];
+        for &(_, _, node) in &self.probe_nets {
+            probing[node.index()] = true;
+        }
+        for (at, node) in graph.nodes().iter().enumerate() {
+            let mut reads = probing[at];
+            node.kind.each_operand(|id| reads |= probing[id.index()]);
+            probing[at] = reads;
+        }
+
+        // The ways each such node is reached: a user's flag (`None` for a
+        // root) and the condition, with the truth it needs.
+        type Way = (Option<NodeId>, Option<(NodeId, bool)>);
+        let mut ways: Vec<Vec<Way>> = vec![Vec::new(); graph.len()];
+        for (id, guard) in self.evaluate_roots(&self.needs_check()) {
+            if probing[id.index()] {
+                ways[id.index()].push((None, guard.map(|guard| (guard, true))));
+            }
+        }
+        for id in self.charge_roots() {
+            if probing[id.index()] {
+                ways[id.index()].push((None, None));
+            }
+        }
+        for at in (0..graph.len()).rev() {
+            if ways[at].is_empty() {
+                continue;
+            }
+            let id = NodeId::from_index(at);
+            let node = graph.node(id);
+            let mut read = |operand: NodeId, condition| {
+                if probing[operand.index()] {
+                    ways[operand.index()].push((Some(id), condition));
+                }
+            };
+            match node.kind {
+                NodeKind::Select {
+                    condition,
+                    then,
+                    otherwise,
+                } if node.short_circuit => {
+                    read(condition, None);
+                    read(then, Some((condition, true)));
+                    read(otherwise, Some((condition, false)));
+                }
+                NodeKind::Binary(op @ (BinaryOp::LogicalAnd | BinaryOp::LogicalOr), a, b)
+                    if node.short_circuit =>
+                {
+                    read(a, None);
+                    read(b, Some((a, op == BinaryOp::LogicalAnd)));
+                }
+                _ => node.kind.each_operand(|operand| read(operand, None)),
+            }
+        }
+
+        let mut conditions: Vec<NodeId> = ways
+            .iter()
+            .flatten()
+            .filter_map(|&(_, condition)| condition.map(|(id, _)| id))
+            .filter(|&id| self.is_bound(id))
+            .collect();
+        conditions.sort_by_key(|id| id.index());
+        conditions.dedup();
+        let mut fallible = vec![false; graph.len()];
+        for (at, needed) in graph
+            .reachable(conditions.iter().copied())
+            .into_iter()
+            .enumerate()
+        {
+            if needed {
+                self.write_value(
+                    NodeId::from_index(at),
+                    Context::Bind(BindTarget::Collapse),
+                    "        ",
+                    &mut fallible,
+                    lines,
+                )?;
+            }
+        }
+        for at in (0..graph.len()).rev() {
+            if ways[at].is_empty() {
+                continue;
+            }
+            let terms: Vec<_> = ways[at]
+                .iter()
+                .map(|&(user, condition)| {
+                    let user = user.map(|id| format!("live_{id}"));
+                    let condition =
+                        condition
+                            .filter(|(id, _)| conditions.contains(id))
+                            .map(|(id, truth)| {
+                                let zero = zero_of(graph.node(id).ty);
+                                let test = if truth { "!=" } else { "==" };
+                                if fallible[id.index()] {
+                                    format!("(bad_{id} || {id} {test} {zero})")
+                                } else {
+                                    format!("{id} {test} {zero}")
+                                }
+                            });
+                    match (user, condition) {
+                        (Some(user), Some(condition)) => format!("({user} && {condition})"),
+                        (Some(term), None) | (None, Some(term)) => term,
+                        (None, None) => "true".to_owned(),
+                    }
+                })
+                .collect();
+            let id = NodeId::from_index(at);
+            lines.push(format!("        let live_{id} = {};", terms.join(" || ")));
+        }
+        Ok(())
+    }
+
+    /// Marks every node `evaluate` reads: the resistive part of the terminal
+    /// currents, both parts of the values and guards of executed
+    /// statements, and the branch voltages used by `gmin`; and every node
+    /// `evaluate_charge` reads: the charge of the terminal currents.
+    fn find_needed(&mut self) {
+        let needs_check = self.needs_check();
+        let stack = self
+            .evaluate_roots(&needs_check)
+            .into_iter()
+            .map(|(id, _)| id);
         let graph = &self.model.graph;
         self.needed = graph.reachable(stack);
         self.needed_charge = graph.reachable(self.charge_roots());
@@ -2027,14 +2190,15 @@ impl<'a> Emitter<'a> {
                 "[{}].into_iter().filter_map(|(short, holds)| holds.then_some(short))",
                 short_terms.join(", ")
             );
+            self.bind_probe_reads(&mut lines)?;
             let held = if private_endpoint || !self.probe_nets.is_empty() {
                 let probes: Vec<_> = self
                     .probe_nets
                     .iter()
-                    .map(|&(net, site)| {
+                    .map(|&(net, site, node)| {
                         let terminal = self.terminal[net].expect("a retained probe");
                         format!(
-                            "({terminal}, {:?}, {}, {})",
+                            "({terminal}, {:?}, {}, {}, live_{node})",
                             self.model.nets[net].name, site.file, site.start
                         )
                     })

@@ -1500,6 +1500,10 @@ net has no stamp of its own and no short can supply its potential,
 the emitter diagnoses the voltage probe. Otherwise instance binding
 checks that the active shorts connect the probe-only net to a port
 or stamped net and reports the probe position if they do not.
+A read that a parameter-bound condition skips for that instance needs no
+connection, and binding ties the unused terminal to terminal 0 so that it
+adds no unknown. A condition that can change during a simulation is taken
+to allow the read.
 `OperatingPoint::block` returns a setup error if either terminal is
 missing or the terminals connect to distinct nodes.
 

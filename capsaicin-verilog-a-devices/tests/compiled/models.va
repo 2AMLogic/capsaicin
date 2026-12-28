@@ -241,6 +241,21 @@ module checked_short(n, p);
   end
 endmodule
 
+// A check that reads x only where the short that connects it holds.
+module guarded_check(p, n);
+  inout p, n;
+  electrical p, n, x;
+  parameter integer en = 0;
+  real checkvalue;
+  analog begin
+    if (en) begin
+      V(x, p) <+ 0.0;
+      checkvalue = sqrt(V(x, n));
+    end
+    I(p, n) <+ V(p, n) / 1.0k;
+  end
+endmodule
+
 // A resistance a parameter shorts, with an internal node: the collapsible
 // resistances of a compact model. The short holds where r is zero.
 module series(p, n);

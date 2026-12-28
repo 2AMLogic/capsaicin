@@ -559,14 +559,16 @@ pub fn atan2(x: f64, y: f64) -> f64 {
 /// Shorts between the retained terminals of a lane. Indices at or above
 /// `terminals` are private endpoints used only by shorts. A path through
 /// those endpoints connects its visible terminals, even when no individual
-/// short directly joins two of them. Each probe-only terminal needs a path
-/// to a terminal with a physical connection. Its probe supplies the error
-/// position if the chosen topology leaves it undetermined.
+/// short directly joins two of them. A probe-only terminal that the lane
+/// reads needs a path to a terminal with a physical connection, and its probe
+/// supplies the error position if the chosen topology leaves it undetermined.
+/// One that the lane does not read is tied to terminal 0, so it costs no
+/// unknown of its own.
 pub fn project_shorts(
     module: &'static str,
     terminals: usize,
     shorts: impl Iterator<Item = (usize, usize)>,
-    probes: &[(usize, &'static str, u32, u32)],
+    probes: &[(usize, &'static str, u32, u32, bool)],
 ) -> Result<Vec<(usize, usize)>, BindError> {
     let mut parents: Vec<_> = (0..terminals).collect();
     fn root(parents: &mut [usize], mut at: usize) -> usize {
@@ -584,7 +586,7 @@ pub fn project_shorts(
     }
     // A component containing any retained terminal has a retained
     // representative, because we joined each larger root to the smaller.
-    let roots: Vec<_> = (0..terminals).map(|at| root(&mut parents, at)).collect();
+    let mut roots: Vec<_> = (0..terminals).map(|at| root(&mut parents, at)).collect();
     if !probes.is_empty() {
         let mut held = vec![true; terminals];
         for &(at, ..) in probes {
@@ -595,14 +597,21 @@ pub fn project_shorts(
                 held[component] = true;
             }
         }
-        for &(at, net, file, byte) in probes {
-            if !held[roots[at]] {
+        for &(at, net, file, byte, read) in probes {
+            if read && !held[roots[at]] {
                 return Err(BindError::UndeterminedPotential {
                     module,
                     net,
                     file,
                     byte,
                 });
+            }
+        }
+        // Ports precede the internal nets and are never probe-only, so
+        // terminal 0 is held.
+        for component in &mut roots {
+            if !held[*component] {
+                *component = 0;
             }
         }
     }

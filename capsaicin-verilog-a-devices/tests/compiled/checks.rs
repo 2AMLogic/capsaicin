@@ -22,6 +22,7 @@ pub mod logarithm;
 pub mod local_short;
 pub mod off_short;
 pub mod checked_short;
+pub mod guarded_check;
 pub mod discarded_read;
 pub mod loop_inputs;
 pub mod loop_flow;
@@ -900,6 +901,40 @@ fn an_observed_short_endpoint_uses_its_actual_connection_in_each_lane() {
     assert!((out.current(1, 0) - 0.5e-3).abs() <= 1e-15);
     block.evaluate(&[0.0, 2.0, 2.0], 0.0, &mut out);
     assert!(out.current(1, 0).is_nan());
+}
+
+/// A read under a disabled condition needs no connection for its private net,
+/// and the lane that skips it solves beside the lane that takes it, at zero
+/// gmin with no unknown for x. Tolerance: 1e-15 A on each source current.
+#[test]
+fn a_disabled_check_needs_no_connection() {
+    use guarded_check::{GuardedCheck, GuardedCheckInstance};
+    let bind = |en: i32| GuardedCheckInstance::bind(300.0, &[("en", en.into())]).unwrap();
+    let block = GuardedCheck::from_instances(&[bind(0), bind(1)]).unwrap();
+    assert_eq!(GuardedCheck::TERMINAL_NAMES, ["p", "n", "x"]);
+    assert_eq!(block.shorts(0), &[(2, 0)]);
+    assert_eq!(block.shorts(1), &[(2, 0)]);
+    // The domain check runs in the enabled lane alone.
+    let mut out = Linearized::new(3, 2);
+    block.evaluate(&[-1.0, -1.0, 0.0, 0.0, -1.0, -1.0], 0.0, &mut out);
+    assert!((out.current(0, 0) + 1e-3).abs() <= 1e-15);
+    assert!(out.current(0, 1).is_nan());
+
+    let mut circuit = Circuit::new();
+    for (source, instance) in [("v1", "off"), ("v2", "on")] {
+        circuit
+            .voltage_source(source, source, "0", 2.0)
+            .nonlinear(instance, [source, "0", source]);
+    }
+    let assembly = circuit.assemble().unwrap();
+    let options = Options { gmin: 0.0, ..Options::default() };
+    let mut op = OperatingPoint::new(&assembly, &options);
+    let instance = |name| assembly.nonlinear.find(name).unwrap();
+    op.block(&block, &[instance("off"), instance("on")]).unwrap();
+    op.solve().unwrap();
+    for source in ["v1", "v2"] {
+        assert!((op.branch_current(source).unwrap() + 2e-3).abs() <= 1e-15);
+    }
 }
 
 /// The two instances of one model, one shorted and one resistive, solve as
