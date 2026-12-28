@@ -474,6 +474,28 @@ fn the_first_step_of_a_charged_capacitor_meets_the_tolerance() {
 }
 
 #[test]
+fn an_explicit_capacitor_ic_holds_with_a_conflicting_uic_node_voltage() {
+    let deck = deck(
+        "Explicit capacitor voltage at startup\n\
+         R1 out 0 1k\nC1 out 0 10p ic=1\n.ic v(out)=1e16\n\
+         .tran 10p 10n uic\n.end\n",
+    );
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut tran = deck.tran.clone();
+        tran.method = method;
+        let mut analysis =
+            TransientAnalysis::new(&deck.assembly, tran, &deck.sources, &deck.initial).unwrap();
+        assert_eq!(analysis.step().unwrap().unwrap().values[0], 1e16);
+        let point = analysis.step().unwrap().unwrap();
+        let v = point.values[0];
+        assert!(
+            (v - (-point.time / 10e-9).exp()).abs() < 1e-3,
+            "{method:?}: {v:e}"
+        );
+    }
+}
+
+#[test]
 fn an_initial_condition_on_a_node_a_branch_already_ties_is_redundant() {
     let mut circuit = Circuit::new();
     circuit
@@ -817,29 +839,346 @@ fn a_jump_on_a_long_time_constant_reaches_the_end() {
 
 #[test]
 fn a_jump_across_a_capacitor_loop_divides_the_charge() {
-    let deck = deck(
-        "Capacitive divider across a source\n\
+    // The second deck states the rise and fall times as the literals a
+    // decimal parser can hand over in place of `.25n`: a rounding apart
+    // from the first, the run used to take fifteen rejections at a corner.
+    for (text, fraction) in [
+        (
+            "Capacitive divider across a source\n\
          V1 in 0 PULSE(0 1 0 .25n .25n 3n 1n)\n\
          C1 in out 1u\nC2 out 0 3u\nR1 out 0 1G\n\
          .tran .1n 3n\n.end\n",
+            0.25,
+        ),
+        (
+            "Capacitive divider across a source\n\
+         V1 in 0 PULSE(0 1 0 2.4999999999999996e-10 2.4999999999999996e-10 3n 1n)\n\
+         C1 in out 1u\nC2 out 0 3u\nR1 out 0 1G\n\
+         .tran 1e-10 3n\n.end\n",
+            0.25,
+        ),
+        (
+            "Capacitive divider with a larger load capacitor\n\
+         V1 in 0 PULSE(0 1 0 .25n .25n 3n 1n)\n\
+         C1 in out 1u\nC2 out 0 10u\nR1 out 0 1G\n\
+         .tran .1n 3n\n.end\n",
+            1.0 / 11.0,
+        ),
+        (
+            "Capacitive divider across a controlled source\n\
+         Iin 0 ctrl PULSE(0 1 0 .25n .25n 3n 1n)\nRctrl ctrl 0 1\nE1 in 0 ctrl 0 1\n\
+         C1 in out 1u\nC2 out 0 3u\nR1 out 0 1G\n\
+         .tran .1n 3n\n.end\n",
+            0.25,
+        ),
+    ] {
+        let deck = deck(text);
+        let input = deck.assembly.node_unknown("in").unwrap() as usize;
+        let output = deck.assembly.node_unknown("out").unwrap() as usize;
+        for method in [Method::Trapezoidal, Method::Gear2] {
+            let mut tran = deck.tran.clone();
+            tran.method = method;
+            let mut analysis =
+                TransientAnalysis::new(&deck.assembly, tran, &deck.sources, &deck.initial).unwrap();
+            let mut points = 0;
+            while let Some(point) = analysis.step().unwrap() {
+                points += 1;
+                assert!(points < 400, "{method:?} at {:e}: {text}", point.time);
+                let (input, output) = (point.values[input], point.values[output]);
+                assert!(
+                    (output - fraction * input).abs() < 1e-6,
+                    "{method:?}: {input} {output}"
+                );
+            }
+            assert_eq!(analysis.integration().time(), deck.tran.tstop);
+        }
+    }
+}
+
+#[test]
+fn a_resistive_current_is_not_taken_for_a_jump_at_a_corner() {
+    // At the end of the fall the 1 pF steps the source current by 10 uA.
+    // The current of the 1 mohm resistor is continuous; in the second deck
+    // the capacitor is apart and the source current has no step at all.
+    for load in ["C1 in 0 1p\n", "C1 x 0 1p\nRx x 0 1k\n"] {
+        let deck = deck(&format!(
+            "Resistive load on a source with a finite falling edge\n\
+             V1 in 0 PULSE(1m 0 1 100p 100p 2 3)\nR1 in 0 1m\n{load}\
+             .tran 10m 1.01\n.end\n"
+        ));
+        let branch = deck.assembly.branch_unknown("v1").unwrap() as usize;
+        for method in [Method::Trapezoidal, Method::Gear2] {
+            let mut tran = deck.tran.clone();
+            tran.method = method;
+            let mut analysis =
+                TransientAnalysis::new(&deck.assembly, tran, &deck.sources, &deck.initial).unwrap();
+            let (mut points, mut last) = (0, f64::NAN);
+            while let Some(point) = analysis.step().unwrap() {
+                points += 1;
+                assert!(points < 400, "{method:?} at {:e}: {load}", point.time);
+                last = point.values[branch];
+            }
+            assert_eq!(analysis.integration().time(), deck.tran.tstop);
+            assert!(last.abs() < 1e-9, "{method:?}: {last:e}");
+        }
+    }
+}
+
+#[test]
+fn a_charged_capacitor_elsewhere_does_not_relax_a_current() {
+    // Caux does not set the current of Vsense: not on a branch that shares
+    // only ground with it, on the far side of the ammeter at a fixed rail,
+    // or between two rails on the same side of the ammeter.
+    let apart = ("0", "Vaux aux 0 1\nCaux aux 0", "1m");
+    let rail = ("rail", "Vrail rail 0 1\nCaux rail 0", "1m");
+    let split = (
+        "0",
+        "Vplus p sense 0.5\nVminus m sense -0.5\nCaux p m",
+        "1u",
     );
-    // Gear-2 is left out: it stops at the first corner of this deck, where
-    // the current of the source steps.
-    {
-        let method = Method::Trapezoidal;
-        let mut tran = deck.tran.clone();
-        tran.method = method;
-        let result = TransientAnalysis::new(&deck.assembly, tran, &deck.sources, &deck.initial)
-            .unwrap()
-            .run()
-            .unwrap();
-        assert_eq!(result.times().last(), Some(&deck.tran.tstop));
-        let [input, out] = ["v(in)", "v(out)"].map(|name| result.signal(name).unwrap());
-        for (input, out) in input.iter().zip(&out) {
+    // Both ends of Caux at 1 V: a shorted capacitor, and a passive branch
+    // hanging at the ammeter. Its voltage is common to both terminals.
+    let shorted = (
+        "rail",
+        "Vrail rail 0 1\nRbias rail 0 1k\nCaux sense rail",
+        "200n",
+    );
+    let hanging = (
+        "rail",
+        "Vrail rail 0 1\nRaux aux sense 1\nCaux aux sense",
+        "100n",
+    );
+    // A biased branch hanging at the ammeter: its net current is zero.
+    let biased = (
+        "0",
+        "Iaux sense aux 1m\nRaux aux sense 1k\nCaux aux sense",
+        "100n",
+    );
+    // I1 = 10 nA sin(w t) into 1 ohm across 1 nF, from rest.
+    let (tau, w) = (1e-9, 2.0 * PI * 1e9);
+    let wt = w * tau;
+    let exact = |t: f64| {
+        10e-9 / (1.0 + wt * wt) * ((w * t).sin() - wt * (w * t).cos() + wt * (-t / tau).exp())
+    };
+    // A bypass capacitor directly across the supply behind the ammeter.
+    let bypass = ("rail", "Vrail rail 0 1\nCdec sense 0", "100n");
+    for (far, held, large) in [apart, rail, split, shorted, hanging, biased, bypass] {
+        for farads in ["1f", large] {
+            let deck = deck(&format!(
+                "RC current with a DC branch\n\
+                 I1 0 out SIN(0 10n 1G)\nC1 out 0 1n\nR1 out sense 1\n\
+                 Vsense sense {far} 0\n{held} {farads}\n.tran 10p 100n 0 2n\n.end\n"
+            ));
+            let result =
+                TransientAnalysis::new(&deck.assembly, deck.tran, &deck.sources, &deck.initial)
+                    .unwrap()
+                    .run()
+                    .unwrap();
+            let worst = error(&result, "i(vsense)", exact);
+            assert!(worst < 5e-11, "{far} {farads}: {worst:e}");
+        }
+    }
+}
+
+#[test]
+fn a_sine_sampled_symmetrically_about_its_minimum_is_still_checked() {
+    // From 1 to 3 ns the source passes 3, 2 and 1 V, so subdividing that
+    // step sees no error in the current of the capacitor.
+    let deck = deck(
+        "Capacitor and resistor on a sinusoidal source\n\
+         Vdrive in 0 SIN(2 1 250meg 0 0 0)\nC1 in 0 1p\nR1 in 0 1k\n\
+         .tran 100n 100n 0 10n\n.end\n",
+    );
+    let w = 2.0 * PI * 250e6;
+    let exact = |t: f64| -(2.0 + (w * t).sin()) / 1e3 - 1e-12 * w * (w * t).cos();
+    let source = deck.assembly.branch_unknown("vdrive").unwrap() as usize;
+    let mut analysis =
+        TransientAnalysis::new(&deck.assembly, deck.tran, &deck.sources, &deck.initial).unwrap();
+    while let Some(point) = analysis.step().unwrap() {
+        if point.time > 4.5e-9 {
+            break;
+        }
+        // The first step, 1 ns long, has no predictor and no state to
+        // check.
+        if point.time > 1e-9 {
+            let i = point.values[source];
             assert!(
-                (out - 0.25 * input).abs() < 1e-6,
-                "{method:?}: {input} {out}"
+                (i - exact(point.time)).abs() < 1e-4,
+                "{:e}: {i:e}",
+                point.time
             );
         }
     }
+    assert!(analysis.integration().time() > 4.5e-9);
+    // The whole run stays bounded. Trapezoidal ringing on a capacitor
+    // across a source cuts the step, and a rejection damps it.
+    let mut steps = analysis.integration().accepted();
+    while analysis.step().unwrap().is_some() {
+        steps += 1;
+        assert!(steps < 50_000, "{:e}", analysis.integration().time());
+    }
+}
+
+#[test]
+fn a_smooth_startup_current_keeps_its_value_in_the_history() {
+    // tau di/dt = I(t) - i, from the operating point.
+    let (amplitude, phase) = (100e-9, -34.5 * PI / 180.0);
+    let (w, tau) = (2.0 * PI * 480e6, 4e-9);
+    let lag = (w * tau).atan();
+    let gain = amplitude / (1.0 + (w * tau).powi(2)).sqrt();
+    let steady = |t: f64| gain * (w * t + phase - lag).sin();
+    let start = amplitude * phase.sin() - steady(0.0);
+    let exact = |t: f64| steady(t) + start * (-t / tau).exp();
+    let deck = deck(
+        "Ammeter on a smooth RC load\n\
+         I1 0 out SIN(0 100n 480meg 0 0 -34.5)\n\
+         R1 out sense 1\nVsense sense 0 0\nC1 out 0 4n\n\
+         .tran 100n 100n 0 10n\n.end\n",
+    );
+    let result = TransientAnalysis::new(&deck.assembly, deck.tran, &deck.sources, &deck.initial)
+        .unwrap()
+        .run()
+        .unwrap();
+    let current = result.signal("i(vsense)").unwrap();
+    // Every accepted point after the first step, through 4 ns: the second
+    // step is the first with a predictor.
+    let mut checked = 0;
+    for (&t, &i) in result.times().iter().zip(&current).skip(2) {
+        if t > 4e-9 {
+            break;
+        }
+        assert!((i - exact(t)).abs() < 2e-9, "{t:e}: {i:e} {:e}", exact(t));
+        checked += 1;
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn a_smooth_current_that_outruns_the_first_step_keeps_its_value() {
+    // The first step, 1 ns of a 3.2 ns period, moves the current by the
+    // same amount in its first half and in none of its second.
+    let (amplitude, phase) = (100e-9, -157.31 * PI / 180.0);
+    let (w, tau) = (2.0 * PI * 316.92e6, 0.5e-9);
+    let lag = (w * tau).atan();
+    let gain = amplitude / (1.0 + (w * tau).powi(2)).sqrt();
+    let steady = |t: f64| gain * (w * t + phase - lag).sin();
+    let start = amplitude * phase.sin() - steady(0.0);
+    let exact = |t: f64| steady(t) + start * (-t / tau).exp();
+    let deck = deck(
+        "Smooth RC current\n\
+         I1 0 out SIN(0 100n 316.92meg 0 0 -157.31)\n\
+         R1 out sense 1\nVsense sense 0 0\nC1 out 0 0.5n\n\
+         .tran 100n 100n 0 10n\n.end\n",
+    );
+    let result = TransientAnalysis::new(&deck.assembly, deck.tran, &deck.sources, &deck.initial)
+        .unwrap()
+        .run()
+        .unwrap();
+    let current = result.signal("i(vsense)").unwrap();
+    let mut checked = 0;
+    for (&t, &i) in result.times().iter().zip(&current).skip(2) {
+        if t > 4e-9 {
+            break;
+        }
+        // Early on, the voltage tolerance allows about 20 nA of error through
+        // the ohm; by 2.7 ns the run has settled onto the current.
+        let bound = if t < 2.7e-9 { 2.5e-8 } else { 2e-9 };
+        assert!((i - exact(t)).abs() < bound, "{t:e}: {i:e} {:e}", exact(t));
+        checked += 1;
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn a_smooth_current_stays_in_the_error_check() {
+    // tau di/dt = I(t) - i, from the operating point.
+    let (offset, amplitude, phase) = (0.5918011e-3, 1e-3, -168.18234 * PI / 180.0);
+    let (w, tau) = (2.0 * PI * 250e6, 0.1e-3 * 10e-6);
+    let lag = (w * tau).atan();
+    let gain = amplitude / (1.0 + (w * tau).powi(2)).sqrt();
+    let steady = |t: f64| offset + gain * (w * t + phase - lag).sin();
+    let start = offset + amplitude * phase.sin() - steady(0.0);
+    let exact = |t: f64| steady(t) + start * (-t / tau).exp();
+
+    // A large correction from a smooth current near zero must still be
+    // checked. The 4 ms ceiling made the former probe span a full period.
+    // Vaux adds a real corner at startup while the sense current is smooth.
+    for (card, through, other_source) in [
+        (".tran 100n 100n", 100e-9, ""),
+        (".tran 100n 100u 0 50u", 100e-9, ""),
+        (".tran 100n 4m 0 4m", 4e-9, ""),
+        (".tran 100n 4m 0 4m", 4e-9, "Vaux aux 0 PWL(0 0 100n 1)\n"),
+    ] {
+        let deck = deck(&format!(
+            "Smooth sinusoid and passive RC\n\
+             I1 0 out SIN(0.5918011m 1m 250meg 0 0 -168.18234)\n\
+             R1 out sense 0.1m\nVsense sense 0 0\nC1 out 0 10u\n{other_source}{card}\n.end\n"
+        ));
+        let sense = deck.assembly.branch_unknown("vsense").unwrap() as usize;
+        let mut analysis =
+            TransientAnalysis::new(&deck.assembly, deck.tran, &deck.sources, &deck.initial)
+                .unwrap();
+        while let Some(point) = analysis.step().unwrap() {
+            if point.time > through {
+                break;
+            }
+            let error = (point.values[sense] - exact(point.time)).abs();
+            assert!(error < 5e-6, "{card} at {:e}: {error:e}", point.time);
+        }
+        assert!(analysis.integration().time() >= through);
+    }
+}
+
+#[test]
+fn sine_startup_uses_the_instantaneous_capacitor_current() {
+    let deck = deck(include_str!("transient_decks/sine-capacitor-startup.sp"));
+    let reference = capsaicin_diff::raw::read_file(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/transient_decks/sine-capacitor-startup.raw"),
+    )
+    .unwrap();
+    let mut analysis =
+        TransientAnalysis::new(&deck.assembly, deck.tran, &deck.sources, &deck.initial).unwrap();
+    let branch = deck.assembly.branch_unknown("v1").unwrap() as usize;
+    let last = reference.n_points - 1;
+    let t = reference.scale().get(last).re;
+    assert!((t - 3e-9).abs() < 1e-23);
+    let pinned = reference.signal("i(v1)").unwrap().get(last).re;
+    let omega = 2.0 * PI * 250e6;
+    let exact = -10e-15 * omega * (omega * t + 63.43494882292201_f64.to_radians()).cos();
+    let mut previous = (0.0, 0.0);
+    while let Some(point) = analysis.step().unwrap() {
+        let i = point.values[branch];
+        if point.time >= t {
+            let fraction = (t - previous.0) / (point.time - previous.0);
+            let current = previous.1 + fraction * (i - previous.1);
+            assert!((current - exact).abs() < 1e-7, "{current:e} vs {exact:e}");
+            assert!((current - pinned).abs() < 1e-7, "{current:e} vs {pinned:e}");
+            return;
+        }
+        previous = (point.time, i);
+    }
+    panic!("run ended before {t:e}");
+}
+
+#[test]
+fn cancelling_capacitor_currents_do_not_relax_the_load_current() {
+    let deck = deck(include_str!(
+        "transient_decks/balanced-capacitor-currents.sp"
+    ));
+    // The two ramps supply equal and opposite currents through Cp and Cm.
+    // Vsense measures only the sinusoid filtered by the 1 ohm, 1 nF load.
+    let (tau, w) = (1e-9, 2.0 * PI * 1e9);
+    let wt = w * tau;
+    let exact = |t: f64| {
+        10e-9 / (1.0 + wt * wt) * ((w * t).sin() - wt * (w * t).cos() + wt * (-t / tau).exp())
+    };
+    let stop = deck.tran.tstop;
+    let result = TransientAnalysis::new(&deck.assembly, deck.tran, &deck.sources, &deck.initial)
+        .unwrap()
+        .run()
+        .unwrap();
+    assert_eq!(result.times().last(), Some(&stop));
+    let worst = error(&result, "i(vsense)", exact);
+    assert!(worst < 1e-10, "{worst:e}");
 }

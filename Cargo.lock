@@ -156,6 +156,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "capsaicin-verilog-a"
+version = "0.0.0"
+
+[[package]]
+name = "capsaicin-verilog-a-devices"
+version = "0.0.0"
+dependencies = [
+ "capsaicin",
+ "capsaicin-verilog-a",
+]
+
+[[package]]
 name = "capsaicin-wasm"
 version = "0.0.0"
 dependencies = [

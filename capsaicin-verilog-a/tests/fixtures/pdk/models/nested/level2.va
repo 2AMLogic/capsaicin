@@ -1,0 +1,8 @@
+`include "level3.va"
+`include "macros/limits.va"
+module smoke_level2 (a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real r2 = 1.0;
+  analog I(a, b) <+ `SOFT_MIN(V(a, b), 1.0) / r2;
+endmodule

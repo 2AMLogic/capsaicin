@@ -96,6 +96,29 @@ field() { printf '%s\n' "$out" | awk -v k="$1" '$1 == k { $1 = ""; sub(/^ +/, ""
 # run_deck DIR DECK-NAME: run a deck through the oracle from DIR.
 run_deck() { (cd "$1" && "$ORACLE" -b "$2"); }
 
+# How long fetch keeps trying: RETRIES more attempts, DELAY seconds apart,
+# a minute of summed backoff, and at most MAX_TIME seconds for each attempt, so
+# an upstream that stalls mid-transfer is cut off too. Long enough to ride out a
+# hiccup of raw.githubusercontent.com, which answers 503 for some seconds;
+# short enough that a URL failing for good stops the job within a few minutes
+# (13 transfers of 10 s and 12 delays of 5 s: 190 s at worst).
+RETRIES=12
+DELAY=5
+MAX_TIME=10
+
+# fetch URL DEST: a file of upstream. The retries are the script's own, not
+# curl's --retry: curl follows a Retry-After header in place of its delay,
+# which would let the server shorten or lengthen the window. A fetch that
+# fails for good stops the script, naming the URL.
+fetch() {
+  local url=$1 dest=$2 try=0
+  until curl -fsSL --max-time "$MAX_TIME" -o "$dest" "$url"; do
+    [ "$try" -lt "$RETRIES" ] || { echo "cannot fetch $url" >&2; exit 1; }
+    try=$((try + 1))
+    sleep "$DELAY"
+  done
+}
+
 # --- --version: the compiler, the pins and the model versions ----------------------
 
 pass 'osdi --version exits 0' "$OSDI" --version
@@ -119,10 +142,8 @@ case $(uname -s)/$(uname -m) in
   Darwin/x86_64) plat=macos_x86_64 ;;
   *) plat=linux_x86_64 ;;
 esac
-curl -fsSL --retry 3 -o "$WORK/upstream.lock" \
-  "https://raw.githubusercontent.com/$pin_repo/$pin_ref/$pin_lock"
-curl -fsSL --retry 3 -o "$WORK/psp103.va" \
-  "https://raw.githubusercontent.com/$psp_repo/$psp_ref/$psp_dir/psp103.va"
+fetch "https://raw.githubusercontent.com/$pin_repo/$pin_ref/$pin_lock" "$WORK/upstream.lock"
+fetch "https://raw.githubusercontent.com/$psp_repo/$psp_ref/$psp_dir/psp103.va" "$WORK/psp103.va"
 upstream_compiler=$(sed -n 's/^OPENVAF_VERSION=//p' "$WORK/upstream.lock")
 upstream_sha=$(sed -n "s/^OPENVAF_SHA256_$plat=//p" "$WORK/upstream.lock")
 upstream_bsimcmg=$(sed -n 's/^BSIMCMG_VERSION=//p' "$WORK/upstream.lock")

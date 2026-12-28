@@ -25,7 +25,12 @@ Device models in decks and the simulator CLI are still ahead.
 The tools in this repository include
 `capsaicin-diff`, the raw-file reader and waveform comparator the tests
 against ngspice are made with, `capsaicin-netlist`, the netlist parser for
-the linear subset, `capsaicin-device-oracle`, which produces the reference
+the linear subset, `capsaicin-verilog-a`, which tokenizes, preprocesses,
+parses, lowers, differentiates and emits as batched Rust the
+compact-model subset used by its resistor, capacitor and diode smoke
+tests, with source locations preserved through includes and macro
+expansions, `capsaicin-verilog-a-devices`, the resistor, capacitor and
+diode blocks it generates from those smoke tests, `capsaicin-device-oracle`, which produces the reference
 tables a device model must meet, and `capsaicin-bench`, the reference side
 of the sweep benchmark, whose protocol
 [`docs/benchmarks.md`](docs/benchmarks.md#the-sweep-benchmark) sets. Every
@@ -127,7 +132,9 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
 - [`docs/newton.md`](docs/newton.md) covers linear DC decks, sweep grids,
   the Newton iteration and its convergence aids, and the oracle checks.
 - [`docs/transient.md`](docs/transient.md) covers linear transient analysis,
-  step control, source waveforms, initial conditions and the oracle checks.
+  step control, source waveforms, initial conditions and the oracle checks,
+  and the device path that gives a charged block its current over a
+  prescribed waveform.
 - [`docs/netlist-subset.md`](docs/netlist-subset.md): the SPICE subset the
   netlist parser reads, what was measured against the oracle, and where it
   differs.

@@ -7,7 +7,8 @@
 //! element values into it. [`solver`] provides sparse LU for real and
 //! complex values. For linear circuits, [`ac`] sweeps a frequency grid
 //! and [`transient`] uses trapezoidal or Gear-2 integration with
-//! error-controlled steps and breakpoints (`docs/transient.md`).
+//! error-controlled steps and breakpoints, and gives a block that carries
+//! a charge its current over a prescribed waveform (`docs/transient.md`).
 //! The crate also holds the Newton iteration that finds the DC
 //! operating point of a circuit whose nonlinear devices are blocks, with
 //! device limiting, gmin stepping and source stepping ([`newton`],

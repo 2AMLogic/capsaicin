@@ -68,7 +68,7 @@ pub enum Waveform {
     /// `PWL(t1 v1 t2 v2 ...)`.
     #[non_exhaustive]
     Pwl {
-        /// The corners, `(time, value)`, with strictly increasing times.
+        /// The corners, `(time, value)`, with nondecreasing times.
         points: Vec<(f64, f64)>,
     },
     /// `EXP(v1 v2 td1 tau1 td2 tau2)`.
@@ -252,10 +252,7 @@ impl Waveform {
                 // The period that holds the time, with the boundaries that
                 // `next_breakpoint` reports.
                 let start = |period: f64| td + period * per;
-                let mut period = ((time - td) / per).floor();
-                if start(period + 1.0) <= time + time.abs() * ROUNDING {
-                    period += 1.0;
-                }
+                let period = pulse_period(time, td, per);
                 // As the oracle does, the end of the first period still
                 // belongs to it; every later boundary starts a period.
                 let within = if period == 1.0 && time <= start(1.0) {
@@ -311,6 +308,86 @@ impl Waveform {
         }
     }
 
+    /// The one-sided derivative, including at a corner where the waveform
+    /// is discontinuous. At a jump this is the slope on the selected
+    /// segment, with the jump itself excluded.
+    pub(super) fn slope(&self, time: f64, right: bool) -> f64 {
+        let started = |delay| time > delay || (right && time == delay);
+        match *self {
+            Self::Pulse {
+                v1,
+                v2,
+                td,
+                tr,
+                tf,
+                pw,
+                per,
+            } => {
+                if !started(td) {
+                    return 0.0;
+                }
+                let mut period = pulse_period(time, td, per);
+                let start = td + period * per;
+                if period > 0.0 && !started(start) {
+                    period -= 1.0;
+                }
+                // Form the bounds in the same order as next_breakpoint,
+                // so even the rounded time of an edge selects its two segments.
+                let [_, rise_end, fall_start, fall_end] =
+                    pulse_corners(td, tr, pw, tf).map(|t| t + period * per);
+                if !started(rise_end) {
+                    (v2 - v1) / tr
+                } else if started(fall_start) && !started(fall_end) {
+                    (v1 - v2) / tf
+                } else {
+                    0.0
+                }
+            }
+            Self::Sin {
+                va,
+                freq,
+                td,
+                theta,
+                phase_deg,
+                ..
+            } => {
+                if !started(td) {
+                    return 0.0;
+                }
+                let elapsed = time - td;
+                let omega = TAU * freq;
+                let (sin, cos) = (omega * elapsed + phase_deg * (PI / 180.0)).sin_cos();
+                va * (-elapsed * theta).exp() * (omega * cos - theta * sin)
+            }
+            Self::Pwl { ref points } => {
+                let next = points.partition_point(|&(t, _)| started(t));
+                if next == 0 || next == points.len() {
+                    return 0.0;
+                }
+                let (t0, v0) = points[next - 1];
+                let (t1, v1) = points[next];
+                (v1 - v0) / (t1 - t0)
+            }
+            Self::Exp {
+                v1,
+                v2,
+                td1,
+                tau1,
+                td2,
+                tau2,
+            } => {
+                let slope = |delay, tau: f64| {
+                    if started(delay) {
+                        (-(time - delay) / tau).exp() / tau
+                    } else {
+                        0.0
+                    }
+                };
+                (v2 - v1) * (slope(td1, tau1) - slope(td2, tau2))
+            }
+        }
+    }
+
     /// The first corner of the waveform strictly after `after`: a time at
     /// which the value or its first derivative jumps. `None` when the
     /// waveform has no more corners.
@@ -324,7 +401,7 @@ impl Waveform {
                 per,
                 ..
             } => {
-                let corners = [td, td + tr, td + tr + pw, td + tr + pw + tf];
+                let corners = pulse_corners(td, tr, pw, tf);
                 let mut period = if after < td {
                     0.0
                 } else {
@@ -351,6 +428,22 @@ impl Waveform {
             }
             Waveform::Exp { td1, td2, .. } => [td1, td2].into_iter().find(|&t| t > after),
         }
+    }
+}
+
+fn pulse_corners(delay: f64, rise: f64, width: f64, fall: f64) -> [f64; 4] {
+    let rise_end = delay + rise;
+    let fall_start = rise_end + width;
+    [delay, rise_end, fall_start, fall_start + fall]
+}
+
+/// Index of the pulse period, allowing for rounding at a period boundary.
+fn pulse_period(time: f64, delay: f64, duration: f64) -> f64 {
+    let period = ((time - delay) / duration).floor();
+    if delay + (period + 1.0) * duration <= time + time.abs() * ROUNDING {
+        period + 1.0
+    } else {
+        period
     }
 }
 

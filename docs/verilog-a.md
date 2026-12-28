@@ -314,7 +314,1282 @@ has no measured bound from another platform.
 3. A vector math library for `exp`, `ln` and `pow`, chosen under the
    dependency rule, with the toy measurement repeated through it.
 4. The compiler on the smoke-test models, differential-tested against the
-   built-in oracle, then PSP.
+   built-in oracle, then PSP. In place since 2026-12-27 (#280) for the
+   resistor and the diode, and (#281) for the capacitor, whose charge the
+   block writes beside its resistive part and whose current in time a
+   `ChargeHistory` gives: generated into `capsaicin-verilog-a-devices`,
+   held to the graph and to five decks of the pinned oracle ("The generated
+   devices" below).
+
+## The token stream
+
+**Status, 2026-12-19 (#276): the first stage of the compiler exists, as the
+crate `capsaicin-verilog-a`.** It turns Verilog-A text into a stream of
+tokens; since 2026-12-26 (#277) it also reads that stream into a syntax
+tree for the smoke-model subset ("The syntax tree" below), and since
+2026-12-27 (#278) it resolves the names of each module and lowers its
+analog block to a typed expression graph ("Name resolution and the
+expression graph" below), and since 2026-12-27 (#279) it differentiates
+that graph: each flow into a resistive part and a charge, and their
+Jacobian with respect to the voltages ("Derivatives" below), and since
+2026-12-27 (#280) it emits the Rust device of a model with no charge, a
+block the Newton iteration drives ("The generated devices" below). Since
+2026-12-28 (#282) the parser and the name resolution read the pinned
+quasi-static PSP 103.8.2: `psp103.va` parses with no diagnostic, every
+name of its module resolves, and each construct the lowering does not
+evaluate is a diagnostic that names it ("The constructs of the
+quasi-static PSP" below).
+The crate is written from
+the Verilog-AMS language reference manual, version 2.4.0, the edition whose
+`disciplines.vams` the PDKs copy ([`sources.md`](sources.md)). The LRM
+refers the semantics of `` `define `` and `` `undef `` to IEEE Std 1364-2005,
+which was not opened, so every rule below that it does not state is this
+crate's own, and is marked as such.
+
+### Tokens
+
+Every token carries a span, a half-open byte range in one file, which
+resolves to a 1-based line and column. A token that macro expansion copies
+out of a definition keeps the span of the text it was written at, so it
+points into the definition, and also carries the chain of invocations that
+brought it to the stream: innermost first, each with the name of the macro
+and the span of the `` `name `` that called it. An argument's tokens are
+different: they are the caller's own text, so they keep the position they
+were called at and record no invocation.
+
+The token kinds, with the clause of the LRM each follows:
+
+| Kind | Holds | From |
+|---|---|---|
+| `Ident` | a simple identifier, case preserved | 2.8 |
+| `EscapedIdent` | an escaped identifier, without its backslash | 2.8.1 |
+| `SystemIdent` | a system task or function name, with its `$` | 2.8.3 |
+| `Keyword` | a reserved word of Annex B, 212 in this edition | 2.8.2, Annex B |
+| `Integer` | a decimal integer such as `659` or `27_195_000` | 2.6.1 |
+| `Real` | a real number such as `1.2`, `39e8`, `24.7K` or `1.3u` | 2.6.2 |
+| `Based` | the base and digits of a based constant such as `'h 837FF`; a size before it is its own `Integer` | 2.6.1 |
+| `String` | a string literal without its quotes, its escapes resolved | 2.7 |
+| `Punct` | an operator or a punctuation character, longest match first, including `(*` and `*)` | 2.9, 4.2, A.8.6 |
+| `Macro` | `` `name ``, before the preprocessor reads it | 2.8.4 |
+
+The rules a reader of models meets:
+
+- A real number takes a scale factor from Table 2-1 of the LRM, so `1n` is
+  one token, and it needs a digit on each side of its decimal point:
+  `.12` and `9.` are diagnostics, as the LRM makes them invalid.
+- White space before the value of a based constant is allowed (`'h 837FF`),
+  as clause 2.6.1 allows its parts to be separate tokens. The preprocessor
+  resolves the digits after macro expansion, so a formal parameter or a
+  macro invocation can supply them. When the base and digits come from
+  separate source text, the token points to the digits. It carries their
+  invocation chain if they came from a macro, or the base's invocation
+  chain if a macro supplies the base and the caller supplies the digits.
+- A comment does not nest; a string sits on one line; an escape sequence
+  the LRM does not list stands for the escaped character itself.
+- The contribution operator `<+` is one token, and `a*(b)` is a
+  multiplication: `(*` opens an attribute only when the two are adjacent.
+
+### Directives
+
+The compiler directives are those of clause 10.1 of the LRM, with one
+addition the models need. A directive takes effect where it is read and
+stays in effect across files.
+
+| Directive | What the preprocessor does |
+|---|---|
+| `` `include "file" `` | Reads the file where the tokens of the directive are, then continues after the directive. A relative name is looked up in the directory of the file where the `` `include `` token was written (the macro definition for an include in macro text), then in each configured include path, in order; the first that holds the file wins. No default extension is added (crate's rule) |
+| `` `define `` | Defines or redefines a macro. Its text runs to the end of the logical line; a backslash before a newline continues the line, and the text of each continued line keeps its own position. A parameter list must touch the name: after a space the macro is object-like and the parentheses are part of its text (crate's rule, the convention of Verilog tools) |
+| `` `undef `` | Forgets a macro. A predefined macro, the LRM's or the configuration's, is not forgotten (LRM clause 10.4), even after a source redefinition |
+| `` `ifdef ``, `` `ifndef `` | Opens a conditional on whether a macro is defined. The branches are read token by token, so a conditional may open and close on one line, and one opened in macro text is closed in the file (crate's rule) |
+| `` `elsif `` | The LRM lists it among the supported directives (clause 10.1), so it is implemented: it takes its branch when no earlier branch was taken and its macro is defined |
+| `` `else ``, `` `endif `` | Close a conditional. Each conditional must close in the file that opened it (crate's rule); the note of that diagnostic names the include that read the file |
+
+Macro text is checked where it is expanded: a lexical error in the text of a
+`` `define `` is reported by each expansion that reaches it in an active
+branch, and not at all if the macro is never expanded (crate's rule). A word
+that touches a number in macro text is part of that spelling and is not
+replaced, even if a formal argument has its name. A word that touches a base
+is a digit of that literal, as the `d` of `8'hd` written with a formal `d`,
+and is not replaced either; one separated from the base by white space
+(`` 8'h d ``) supplies the digits. Passing a macro name as an
+argument and calling the formal (`` `f(x) `` in the text of a macro with a
+formal `f`) is not supported and is a diagnostic.
+
+Text that a conditional skips is not read: it may use undefined macros and
+name missing include files. Lexical errors in skipped text are ignored. An
+unclosed block comment still reports an error because it can hide the
+closing directive. A `` `define `` in skipped text is skipped whole,
+so an `` `endif `` written in its text does not close the branch. A macro may
+be defined in one file and used in any file read after it.
+
+The directives of the LRM that the preprocessor does not implement, and what
+it does with each:
+
+| Directive | Policy | Reason |
+|---|---|---|
+| `` `timescale `` | ignored | it scales digital delays, which Verilog-A has no part of |
+| `` `default_nettype ``, `` `celldefine ``, `` `endcelldefine ``, `` `unconnected_drive ``, `` `nounconnected_drive `` | ignored | they describe digital nets and library cells |
+| `` `default_discipline `` | ignored | it applies to discrete signals only (LRM clause 10.2) |
+| `` `resetall `` | ignored | every directive it would reset is itself ignored, and it does not forget macros |
+| `` `pragma `` | ignored | implementation-specific by definition |
+| `` `line `` | rejected | it would move the file and line a token reports; this preprocessor reports the physical position of every token |
+| `` `begin_keywords ``, `` `end_keywords `` | rejected | the reserved words are those of Annex B, and do not change |
+| `` `default_transition `` | rejected | it sets a default of the transition filter, which is outside the subset; a model that needs it says so here, rather than getting another default silently |
+
+Names other tools define as directives and clause 10.1 does not list
+(`` `undefineall ``, `` `__FILE__ ``, `` `__LINE__ ``, the `` `delay_mode_* ``
+family and the two `` `default_* `` delay directives) are rejected by name
+rather than read as the use of an undefined macro. Any other `` `name `` is a
+macro usage. An ignored directive leaves no token: one that takes operands (`` `timescale ``,
+`` `default_nettype ``, `` `default_discipline ``, `` `unconnected_drive ``,
+`` `pragma ``) is dropped with the rest of its line, and one that takes none
+(`` `celldefine ``, `` `endcelldefine ``, `` `resetall ``,
+`` `nounconnected_drive ``) removes only itself. A rejected one is the
+`unsupported_directive` diagnostic and the rest of its line is dropped.
+
+### Macros
+
+- An object-like macro expands to its text. A macro named in that text is
+  expanded in turn, so one macro can stand for another, as far as the
+  nesting limit.
+- A function-like macro must be called with an argument list. Its actual
+  arguments are collected before expansion, then each is expanded and
+  substituted for its parameter. A comma separates arguments only outside
+  nested parentheses, brackets, braces and attribute delimiters (`(* ... *)`).
+  Each closing delimiter must match its opener (crate's rule). An argument
+  may be empty and may span lines. A count that differs from the definition
+  is the `wrong_argument_count` diagnostic.
+- A formal argument is any word, a reserved word included: the LRM's grammar
+  asks for a simple identifier, but the PSP sources name theirs `min` and
+  `max`, which Annex B reserves, so the preprocessor substitutes a parameter
+  wherever its word stands in the macro text, whatever token the lexer made
+  of it (crate's rule).
+- A macro used while its own text is being read, directly or through other
+  macros, is the `recursive_macro` diagnostic, at the recursive use, with a
+  note for each invocation on the way there.
+- `` `" `` (a string in macro text) and ``` `` ``` (token pasting) are
+  rejected: none of the seven models uses them.
+- A `` `define `` met in macro text is a diagnostic: a macro cannot be
+  expanded into a definition. `` `undef `` and `` `include `` may appear
+  there.
+- The LRM reserves macro names that begin with `__VAMS_` (clause 10.4): a
+  `` `define `` of one is a diagnostic.
+
+### Configuration
+
+`Config` is public and `Config::default()` sets no include path and two
+predefined macros:
+
+- `` `__VAMS_ENABLE__ ``, which clause 10.5 of the LRM asks every Verilog-AMS
+  implementation to define. It is always defined, whatever the
+  configuration says.
+- `` `__CAPSAICIN__ ``, this simulator's selector, the macro clause 10.5
+  asks each simulator to document. It is documented here: a model selects
+  text for capsaicin with `` `ifdef __CAPSAICIN__ ``.
+
+`` `__VAMS_COMPACT_MODELING__ ``, which clause 10.5 defines only when a
+simulator supports every compact-modelling extension, is not defined:
+capsaicin does not support them all.
+
+`include_paths` are searched after the directory of the including file.
+`defines` adds macros, as a `-D` option does, each with a name and a text
+that may be empty; every configured macro is predefined, so `` `undef ``
+has no effect on it. `limits` holds the sizes and depths a run may reach:
+
+| Limit | Default | Diagnostic when exceeded |
+|---|---|---|
+| `max_include_depth` | 64 | files on one `include chain, the top-level file not counted |
+| `max_file_bytes` | 16 MiB | bytes in one file |
+| `max_total_bytes` | 64 MiB | bytes in every file of one run |
+| `max_expansions` | 1,000,000 | macro expansions of one run |
+| `max_expansion_depth` | 200 | macro calls nested in one another's argument lists |
+| `max_expanded_tokens` | 4,000,000 | tokens that macro expansion puts into the stream |
+
+Files are read through the `FileProvider` trait. `FsProvider` reads the file
+system; `MemProvider` serves an in-memory tree, so a test needs no disk.
+A run returns the token stream, or every diagnostic it collected, up to 100,
+after which it stops.
+
+### Diagnostics
+
+Each diagnostic prints `file:line:column: error[kind]: message`, then one
+indented note per macro invocation that led to its position, innermost
+first. An unterminated conditional in an included file also reports the
+include site. A run reports every diagnostic it can recover from, in the
+order it met them.
+
+| Kind | When | Message |
+|---|---|---|
+| `recursive_macro` | a macro is used while it is being expanded | `` recursive expansion of macro `LOOP: it is already being expanded `` |
+| `missing_include` | no searched directory holds the file | `cannot find include file "nowhere.h" (searched: ., b)` |
+| `include_cycle` | an include chain returns to a file it is reading | `` `include "a.va" is cyclic: a.va includes b.va includes a.va `` |
+| `include_too_deep`, `expansion_too_deep`, `expansion_too_large`, `file_too_large` | a limit of the table above | names the limit |
+| `unterminated_ifdef` | a file ends with a conditional open | `` `ifdef has no matching `endif before the end of the file `` |
+| `stray_else`, `stray_elsif`, `stray_endif` | no conditional is open, a second `` `else ``, an `` `elsif `` after an `` `else `` | `` `else without a matching `ifdef or `ifndef `` |
+| `wrong_argument_count` | a function-like macro is called with another number of arguments, or with no list | `` macro `PAIR takes 2 arguments, 1 given `` |
+| `unclosed_argument_list` | an argument list never closes | `` macro `PAIR has no closing parenthesis for its argument list `` |
+| `mismatched_argument_delimiter` | a closing delimiter does not match its opener | `` macro `PAIR expected ')' in its argument list, found ']' `` |
+| `unsupported_directive` | a directive of the policy table that is rejected | `` `line is not supported: this preprocessor reports the physical file and line of every token `` |
+| `undefined_macro` | a macro is used that is not defined | `` macro `NOPE is not defined `` |
+| `malformed_directive` | a directive's operand is missing or of another kind | `` `ifdef needs a macro name, found ')' `` |
+| `malformed_macro_definition` | a parameter list is not well formed, or a configured macro has a name that is not an identifier | `` the parameters of macro `M must be separated by commas, found the identifier 'b' `` |
+| `directive_in_macro_text` | a `` `define `` in macro text | `` a `define cannot appear in macro text: expanded from `M` `` |
+| `reserved_macro_name` | a `` `define `` of a name beginning with `__VAMS_` | `macro names beginning with __VAMS_ are reserved by the LRM (clause 10.4)` |
+| `unsupported_macro_construct` | `` `" `` or ``` `` ``` in macro text | `` `" (a string in macro text) is not supported `` |
+| `unexpected_char`, `invalid_identifier`, `malformed_number`, `invalid_escape`, `unterminated_string`, `unterminated_comment` | a lexical error | says what was needed |
+| `io`, `invalid_utf8` | a file cannot be read, or is not UTF-8 | names the file and the error |
+
+### The syntax tree
+
+**Status, 2026-12-26 (#277): the second stage of the compiler exists, in the
+same crate.** `Parser::default().parse(stream)` takes the token stream a
+`Preprocessor` produced and returns a `SyntaxTree`, or every diagnostic of
+the run. The tree is written from Annex A of the LRM for the shape of each
+construct, clause 4.2 for the operators, clause 3.4 for parameters and
+their ranges, clauses 3.6 and 3.12 for natures, disciplines and branches,
+and clause 5 for the analog block. It records what was written and where;
+it decides nothing about what it means.
+
+The accepted subset, which is what the resistor, the capacitor and the
+diode under `tests/fixtures/smoke/` need:
+
+| Construct | Accepted | From |
+|---|---|---|
+| Top level | `nature`, `discipline` and `module` declarations in any order | A.1.2, A.1.6, A.1.7 |
+| Nature | `nature Name [: Parent] [;]` with `name = value;` attributes; a parent is a nature or `discipline.potential` or `discipline.flow` | 3.6.1 |
+| Discipline | `discipline Name [;]` with `potential N;`, `flow N;`, `domain discrete\|continuous;` and `aspect.attribute = value;` | 3.6.2 |
+| Module header | `module` or `macromodule`, the name, then `(a, b)`, `(inout electrical a, input b)` or `()`, then `;`. A header that gives directions leaves no port declaration for the body. An omitted positional port is diagnosed. | A.1.3 |
+| Ports | `inout`, `input`, `output` with an optional discipline and a list of names, in the header or in the body; a discipline followed by its nets (`electrical a, b;`) | A.2.1.2, 3.6.3 |
+| Branches | `branch (p, n) a, b;`, `branch (p) a;` and `branch (<p>) a;` | 3.12 |
+| Parameters | `parameter` and `localparam`, with an optional type (`integer`, `real`, `realtime`, `time`, `string`), defaults, and `from` and `exclude` ranges: `(lo:hi)`, `[lo:hi]` and the mixed forms, `exclude value`, and `-inf` and `inf` as interval bounds only | 3.4 |
+| Variables | `real` and `integer` declarations with initialisers, at module level and at the head of a named block | 3.2, 5.3 |
+| Attributes | `(* name = value, flag *)` before a module, a module item, a declaration or a statement; a reserved word can be an attribute name, as `units` is one of the standard attributes (crate's rule) | 2.9 |
+| Analog block | `analog` and one statement: a block, an assignment, a contribution, an `if` or a system task | 5.2 |
+| Statements | `x = v;`, `V(a, b) <+ v;` (the left side an identifier, `potential` or `flow` of one branch or net, or of two nets), `begin ... end`, `begin : name ... end` with optional local declarations, `if (...) s else if (...) s else s`, `$strobe("...", x);`, and a `;` that stands for no statement | A.6.4 |
+| Loops | `while (c) s`, the statement `s` any statement, loops included; an `else` after a loop binds to the nearest `if` | 5.9.1, A.6.8 |
+| Aliases | `aliasparam name = parameter;` at module level, one alias per declaration, with attributes; `aliasparam name = $mfactor;` names a hierarchical parameter system function | 3.4.7, 9.18, A.2.1.1 |
+| Expressions | numbers as written (a size before a based constant is part of it), strings, identifiers, every operator of Table 4-1 with the precedence of Table 4-3, parentheses, and `?:` | 4.2 |
+| Calls | a call to an identifier (`V(a, b)`, a user-defined function), to a reserved word (`ddt`, `exp`, `white_noise`, `potential`, `flow`, every name of A.8.2 and Tables 4-14 and 4-15) or to a `$` function (`$temperature`, `$vt(300)`, `$simparam("gmin", 1e-12)`); a port probe `I(<p>)` (an identifier or `flow`) | A.8.2, 5.4.3 |
+
+Rules a reader of the tree meets:
+
+- A call keeps its callee and its arguments in the order they are written.
+  Whether the callee of `V(a, b)` is an access function or a user-defined
+  function follows from the declarations in scope (3.13.2), which the
+  parser does not resolve; the tree keeps the name as written. A port
+  probe `I(<p>)` is its own node, and cannot receive a contribution.
+- Operators associate to the left, the conditional to the right, and a
+  unary operator binds tighter than `**` (Table 4-3), so `-a ** b` is
+  `(-a) ** b`. Parentheses are nodes of the tree, so what the model wrote
+  is kept. Whether an operator is legal on real operands (Table 4-2) is
+  for a later stage.
+- In an `inout`, `input` or `output` declaration the discipline and the
+  ports are all identifiers, so the first identifier is the discipline when
+  a second one follows it before a comma: `inout electrical a, b` declares
+  the ports `a` and `b` of `electrical`, and `inout a, b` declares the
+  ports `a` and `b` with no discipline (crate's reading of A.2.1.2).
+- A statement of the tree is one `if` for an `if`, `else if`, `else` chain:
+  the arms are listed in order and the `else` is kept apart.
+
+Everything else in the language is a diagnostic (`unsupported_statement`
+or `unsupported_construct`) and is skipped whole, so that one run reports
+every problem it can find: `case`, the `for`, `repeat` and `forever`
+loops, event and delay control, the
+indirect contribution `V(a) : I(a) == v;`, `analog initial`, analog
+functions, arrays and vector nets, hierarchical names, concatenations,
+attributes inside an expression, string variables, module instantiations,
+`generate`, `specify`, and the top-level constructs the subset has no use
+for (`connectrules`, `paramset`, `primitive`, `config`, `function`, `task`).
+A string parameter is parsed; the list of strings a `from` or an `exclude`
+of one can name (`'{ "NMOS", "PMOS" }`) does not pass the lexer, which
+reports `malformed_number` for the apostrophe, so the parser never sees an
+assignment pattern or a parameter array.
+
+The site of a module, an item, a declaration or a statement starts at its own
+first token, not at an attribute before it; each attribute has its own site.
+A dangling attribute instance is diagnosed at its opening `(*`.
+
+Every node of the tree carries a `Site`: the span of its first token, the
+span of its last token, and the invocation its first token was expanded
+from. The ends can be in different files when an `` `include `` falls
+inside the construct, and in a macro definition and its caller when a macro
+expansion does, so a site is two tokens and not one `Span`; `Site::span`
+gives the one range that covers it when there is one. `SyntaxTree` owns the
+files the preprocessor read, so `tree.position(&site)` is the
+`path:line:column` of the first token and `tree.notes(&site)` the
+invocations that led to it. A construct that came from a macro body points
+into that body; an argument of the call keeps the position it was written
+at and records no invocation.
+
+The parser uses recursive descent. After `exclude (` it looks for the
+interval separator, accounting for parentheses and conditionals, so
+`exclude (1 + 1) * 2` keeps the whole expression as one value. Operators
+are read by precedence climbing, so the recursion grows with the nesting of
+parentheses, calls, unary operators and conditionals, not with the length
+of an expression; blocks and statements nest in the same counter, which has
+a limit, `Limits::max_nesting_depth` (default 200).
+
+The tree of an expression can be higher than that recursion is deep: a chain
+such as `a + b + c` is read by a loop and built one level higher at each
+operator, and walking, printing, cloning, comparing or dropping a tree
+recurses once per level. `Limits::max_expression_depth` (default 500) limits
+the levels of one expression, so a chain of 499 operators is accepted and
+one of 500 is `nesting_too_deep`. With the default limits no input can
+exhaust the stack. A run collects at most 100 diagnostics, as the
+preprocessor does.
+
+The diagnostics of the parser:
+
+| Kind | When | Message |
+|---|---|---|
+| `unexpected_token` | a token that cannot stand where it is, or a closing delimiter that does not match its opener | `` expected ')' to close the argument list opened at t.va:3:14, found ']' `` |
+| `unexpected_eof` | the input ends inside a construct the parser has not finished | `` expected an expression, found the end of the input ``; `` expected 'end' to close the block opened at t.va:2:18 `` |
+| `unsupported_statement` | a statement of the language the subset does not accept; the statement is skipped whole | `` the 'case' statement is not supported `` |
+| `unsupported_construct` | a construct of the language the subset does not accept | `` arrays are not supported `` |
+| `nesting_too_deep` | deeper than `max_nesting_depth`, or an expression higher than `max_expression_depth` | `` nested deeper than the limit of 200 ``; `` expression deeper than the limit of 500 `` |
+
+A diagnostic in text a macro brought to the stream carries the notes of
+the token stream, naming each invocation on the way there. A malformed
+contribution target is reported at the offending callee or terminal.
+
+### Tests
+
+`cargo test -p capsaicin-verilog-a` runs the unit tests of the lexer and
+the parser and the integration suites over this repository's own files.
+Those suites read no file outside `tests/fixtures/`, and every file there was
+written for this repository: none is copied from a model or a PDK. One more
+suite, ignored
+unless `CAPSAICIN_VA_ROOT` names a checkout, runs the preprocessor over a
+compact model the oracle compiles.
+
+- `tests/fixtures.rs` reads the fixtures on disk. `nested_macros.va` has an
+  object-like macro that expands to another macro; `function_macros.va` a
+  function-like macro with three arguments,
+  nested calls and an argument with commas inside parentheses;
+  `continuation.va` a definition continued over four lines;
+  `undef_redefine.va` an `` `undef `` followed by a redefinition;
+  `conditionals.va` nested `` `ifdef `` in taken and untaken branches, read
+  with three predefined selections. Each asserts the positions of the tokens
+  a fixture produces, against positions found in the fixture's own text.
+- `tests/fixtures/pdk/` is the smoke test of an include tree shaped like a
+  PDK model directory: a top model that includes a `discipline.h` guarded by
+  an `` `ifdef `` with its text in the `` `else `` branch, as the standard
+  definition file is; a `constants.vams`; a `macros/` directory with a
+  definition continued over lines, reached both through `..` from a sibling
+  and through the include path from a cousin; and `nested/level1.va` to
+  `level3.va`, three levels deep. The suite checks that the guard keeps the
+  three readings of `discipline.h` to one declaration, that a token of a
+  macro body points into that body under the right chain of invocations, and
+  that a predefined selector picks a branch.
+- `tests/preprocess.rs` and `tests/diagnostics.rs` use an in-memory tree:
+  the first what the preprocessor accepts, the second the text of every
+  diagnostic.
+- `tests/smoke_models.rs` reads the three smoke-test models on disk,
+  `tests/fixtures/smoke/resistor.va`, `capacitor.va` and `diode.va`, each
+  with the disciplines of the self-authored `disciplines.va` it includes,
+  through the preprocessor and the parser, and asserts the tree: ports in
+  order with their direction and discipline, a named branch with its
+  endpoints in order, parameters with their types, defaults and ranges,
+  attributes, the statements of the analog block in order, and the
+  position and the invocation note of a contribution that a macro wrote.
+  The models are written for this repository and are no one's device.
+- `tests/lower.rs` lowers the three smoke-test models on disk and checks
+  the graph against hand-derived values: the resistor at several biases,
+  resistance values, `count`, `tc1` and temperatures (it is `V / r` at the
+  defaults), the diode exponential with `n` and `$vt` at several
+  temperatures, with `k` and `q` stated in the test, and the capacitor,
+  whose charge `c * V(p, n)` is the operand of `ddt` while the leak
+  contribution stays outside it. Short modules written in the test cover a
+  default that reads an earlier parameter and an override that reaches it,
+  access functions declared with other names, statement order, branch
+  direction and the sign of a reversed contribution, a named branch and
+  its terminal pair, integer division, the merge of an `if`, the
+  conditional operator, the conversions, the functions and based
+  constants.
+- `tests/derivatives.rs` splits and differentiates the three smoke-test
+  models on disk through `Model::split_flows` and `Model::jacobian`, and
+  short modules written in the test: the resistor's Jacobian is the series
+  conductance `1 / (count * r * (1 + tc1 * (T - 273.15)))` at six biases,
+  resistances, `count`, `tc1` and temperatures, exact against the graph and
+  within one part in a million of a central difference; the diode's is
+  `is / (n * vt) * exp(vd / (n * vt))` at six, within 1e-12 relative
+  error of the analytic slope and within one part in a million of a
+  central difference at five. At −1.5 V both samples round to `-is`,
+  so only the analytic slope is checked there. The capacitor's
+  charge is `c * V` with derivative `c` and its resistive part `leak * V`
+  with derivative `leak`, exact, at four capacitances and leaks, and the
+  same charge is found through a variable, a subtraction from zero, a
+  constant scale, a division and a contribution against the branch. Each
+  column and row of the terminal Jacobian sums to zero on the three
+  models and on crossing branches over three nets, whose net currents are
+  also within one part in a million of a difference taken on each net's
+  potential. Short modules cover a `ddt` used as a factor, under another
+  `ddt`, under a function or under a comparison (`FlowSplitError`, with the
+  operating point still available); a derivative that follows the selected
+  arm at the switching point and skips a singular or out-of-domain arm the
+  value does not take; `abs`, `min` and `max` at zero and on a tie; a
+  singular derivative refused and a constant one kept at zero; and integer,
+  truth-valued and step results with derivative zero.
+- `tests/lower_diagnostics.rs` is the text of every diagnostic of the
+  lowering, each at a position found in the input's own text, including a
+  diagnostic in text a macro brought, with its invocation notes, a run
+  with several problems in source order and the limit of 100.
+- `tests/parser.rs` is the tree of short inputs written in the test:
+  ordered ports, the ANSI header, branches and their endpoints, parameter
+  and variable declarations, every form of range with `inf`, statement
+  order, `if` chains and named blocks, access functions and their argument
+  order, the precedence and associativity of every operator, parentheses,
+  calls to reserved words, identifiers and `$` functions, numbers as
+  written, attributes, string parameters, natures and disciplines, and the
+  sites of declarations, statements and expressions, including a construct
+  that a macro wrote and one that an include split across two files.
+- `tests/parser_diagnostics.rs` is the text of every diagnostic of the
+  parser: a mismatched delimiter, a malformed declaration, the end of the
+  input inside each construct, unsupported statements and constructs, a
+  run with several problems in source order, the notes of a diagnostic in
+  macro text, and the nesting limit. Two of its tests feed the parser
+  every prefix of one token stream and 20,000 pseudo-random streams of
+  tokens, and hold that it returns every time.
+- `tests/pinned_models.rs`, with `--ignored`, reads the
+  `libs.tech/verilog-a` directory of `IHP-Open-PDK` at the revision
+  [`tools/oracle/osdi.lock`](../tools/oracle/osdi.lock) pins from
+  `CAPSAICIN_VA_ROOT`. One test preprocesses the four top files of PSP
+  103.8.2 and JUNCAP 200.6.2 and fails on the first diagnostic. The other
+  parses `psp103.va` and holds the diagnostics of its lowering to a
+  committed list, line for line: the constructs the lowering does not
+  evaluate ("The constructs of the quasi-static PSP" below). Nothing of
+  the model is committed.
+- `examples/resolve.rs` reads one file through the whole front end from
+  the command line, with the same options: it prints the diagnostics of
+  the first stage that has any, or how many tokens and files the
+  preprocessor read and what the module resolved to.
+
+- `examples/preprocess.rs` does the same from the command line for any
+  file: `cargo run -p capsaicin-verilog-a --example preprocess --
+  -I<dir> [-Dname[=value]] <file>...` prints every diagnostic, or how many
+  tokens and files a run produced.
+- `examples/emit.rs` emits the Rust device of a module from the command
+  line, as "The generated devices" below records; an error names the
+  module, the construct and where it stands.
+- The tests of the emitter are in the crate that holds its output,
+  `capsaicin-verilog-a-devices`: `tests/generated.rs` regenerates the
+  committed devices and compares them byte for byte, `tests/agreement.rs`
+  holds each block to `Model::operating_point` and `Model::jacobian`,
+  `tests/binding.rs` the binding and its errors, `tests/emitter.rs` every
+  refusal, and `tests/oracle.rs` four decks against the pinned oracle.
+
+**One check on a real model, 2026-12-19.** The fourteen Verilog-A and
+`.include` files of `psp103/` at `e73adb4045731ddec21634146d536380057f6a26`,
+with the Accellera `disciplines.vams` of version 2.4.0 as the `discipline.h`
+they include, preprocess with no diagnostic: `psp103.va` gives 106,124
+tokens from 11 files, `psp103_nqs.va` 145,107 from 12, `psp103t.va` 106,737
+from 11 and `juncap200.va` 29,090 from 7, by the command above with
+`-I` naming that directory. The files were fetched for the check and are
+not in the repository. The run is what found the rule about reserved words
+as formal arguments; it says nothing about how any other tool reads those
+files, and no other model was run.
+
+### Name resolution and the expression graph
+
+**Status, 2026-12-27 (#278): the third stage of the compiler exists, in
+the same crate.** `Lowerer::new().lower(&tree)` takes the `SyntaxTree` a
+`Parser` produced and returns one `lower::Model` per module, or every
+diagnostic of the run. A model holds the module's nets, ports, branches and
+parameters with their identities, and a `graph::Graph`: the typed
+expression graph of the parameter defaults and the analog block, in the
+order its nodes were built, the input to automatic differentiation
+("Derivatives" below). The stage is written from the Verilog-AMS LRM 2.4.0, clauses 3.2,
+3.4, 3.6, 3.11, 3.12, 3.13, 4.2, 4.3, 4.4, 4.5, 5.4, 5.5, 5.6, 5.8, 7.3.2.1, 9.15 and
+Annex D.2 ([`sources.md`](sources.md)); every rule below that it does not
+state is the crate's own and is marked so.
+
+#### What resolves
+
+The tree can contain several modules. Each module name must be unique.
+Natures and disciplines have global scope (3.13.1), so a discipline can
+refer to a nature declared later. A base nature must declare its `access`
+identifier, `units` string and `abstol` attribute. A derived nature inherits
+its access name and units, and may override `abstol` (3.6.1.2). This stage
+checks that `abstol` is declared where required and valid, and leaves the
+solver tolerances to the solver stage. A discipline can bind its potential and its flow once each
+and declare its domain once. A discrete discipline cannot bind a nature
+(3.6.2.2). The lowerer diagnoses a repeated binding at the second aspect
+keyword and an unknown nature at its name. `abstol` takes a numeric
+constant expression, and a user-defined nature attribute takes a numeric
+constant expression or a string literal. The lowerer checks function arity,
+operand types and evaluation of those numeric expressions. `ddt_nature`
+and `idt_nature` name declared natures and default to the base nature
+itself when omitted there. A derived nature can override either with a
+nature that shares the base of the inherited target (3.6.1.2). A discipline
+may override `abstol`, `ddt_nature` and `idt_nature` for an aspect it binds,
+subject to the same restrictions (3.6.2.5).
+
+| Name | Resolves to | Rule |
+|---|---|---|
+| Port of the header, `inout`, `input`, `output`, `electrical a, b;` | a net, with the discipline and direction the declarations give it | the same discipline twice is one declaration, another discipline is `duplicate_symbol`; a net used in a branch needs a discipline |
+| `branch (p, n) b;` | a named branch over two nets, or a net and ground; `branch (<p>) b;` a port branch | the terminals are nets declared before the branch (crate's rule on order: nets are declared first) |
+| `parameter`, `localparam` | a parameter with its keyword, type, default and ranges | the type follows the default when none is written (3.4.1); a default of the other numeric type is converted; `realtime` and `time` are not supported |
+| `real`, `integer` at module level or at the head of a named block | a variable bound to a node of the graph | each assignment binds a new node, so a read sees the value current at its statement |
+| `V(...)`, `I(...)` or the names the natures declare | the aspect of the discipline of the nets the access names | the access function names come from the `access` of the natures the discipline binds (4.4), never from the spelling: a parameter or variable of the same name keeps the module's namespace and makes that name unavailable (3.13.2) |
+| `potential(...)`, `flow(...)` | the potential or the flow of the branch, whatever the names | the generic access functions of 5.5.1 |
+
+A block is a scope: a name declared in a named block is not the module's,
+and a name declared twice in one scope is `duplicate_symbol`. A block
+name is a name of the enclosing scope (5.3.2, 6.7). A default, a
+range bound and variable declaration initialiser are constant expressions
+(3.2, 3.4, 5.3). `Model::operating_point` evaluates every initialiser,
+including one whose value is overwritten before it is read. This applies inside named blocks too. Use a procedural
+assignment to initialise a variable from a signal. A variable the analog
+block never assigns keeps its declaration value, or zero of its type if
+it has no initialiser (3.2). An analog variable can retain its value
+between evaluations, including on re-entry to a named block (5.3.2). The
+graph has no instance state. For a variable the block assigns, the lowerer
+requires a preceding assignment on every path to a read and reports
+`unsupported_operation` at a read that may require the retained value.
+An assignment whose value is refused still assigns: its refusal is
+reported where the value stands, and a read after it does not also report
+a retained value.
+Environment functions
+such as `$temperature` and `$vt` are diagnosed in constant expressions,
+including `$vt(t)` with an explicit temperature. `Model::parameter_values`
+evaluates defaults in declaration order using the final values of earlier
+parameters. An override reaches every default that reads it, including
+string defaults. Binding reads only the requested defaults and range bounds. A value must belong to at least one `from`
+interval when any are given and must avoid every `exclude` (3.4.2).
+The lower bound of an interval must be smaller than the upper one. A
+string parameter with numeric range syntax is a declaration error. The
+parser does not yet support the string-list syntax of 3.4.2.
+
+Limits of the crate's own, each an error and never a silently different
+value:
+
+- The graph is typed at lowering, so an override that would change the type
+  of a parameter declared without one (3.4.1) is
+  `ParameterError::TypeChange`.
+- A parameter declared in a named block is private to it and cannot be
+  overridden (5.3.2).
+- A plain decimal integer assigned directly to a real or contributed to a
+  flow converts to the nearest representable real. For example, both
+  `4294967296` and `64'sh0000000100000000` convert to 4294967296.
+  A direct integer assignment takes the low 32 bits. A decimal outside
+  the finite real range in a real assignment, or outside the signed
+  32-bit range in a compound expression or inferred default, receives
+  `invalid_type` at the literal.
+- A based literal assigned directly to an explicitly typed parameter or
+  variable is converted at its own width and signedness (2.6.1).
+  This conversion supports up to 128 bits and applies to a
+  literal contributed directly to a flow as well. In compound expressions
+  and inferred defaults the graph accepts signed 32-bit based literals.
+  Other widths and unsigned operands receive `invalid_type` at the literal.
+- Real modulus subtracts the product of the divisor and the quotient
+  rounded toward zero (4.2.4). A zero real modulus divisor and an argument
+  outside the domain of a function or of `**` (4.3) are `EvalError::Domain`.
+  The function
+  `pow(0.0, y)` requires a positive exponent (Table 4-14).
+
+#### The constructs of the quasi-static PSP
+
+**Status, 2026-12-28 (#282).** The parser and the name resolution read
+the module the oracle compiles. The input is `psp103.va` of
+`IHP-GmbH/IHP-Open-PDK` at `e73adb4045731ddec21634146d536380057f6a26`
+(`PSP_REF` in [`tools/oracle/osdi.lock`](../tools/oracle/osdi.lock)), the
+top file of `ihp-sg13g2/libs.tech/verilog-a/psp103/`, with `psp103/` and
+`mosvar/` of the same directory as its include paths and no define but the
+preprocessor's own: the file defines `OPderiv` itself, and `__XYCE__`,
+`NQSmodel`, `SelfHeating` and `insideADMS` stay undefined, which selects
+the quasi-static module `PSP103VA` without self-heating. The command,
+from a checkout of that revision, is
+
+```sh
+cargo run -p capsaicin-verilog-a --example resolve -- \
+  -I<IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/psp103 \
+  -I<IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/mosvar \
+  <IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/psp103/psp103.va
+```
+
+and `tests/pinned_models.rs` holds its output to the committed list.
+
+- **It parses with no diagnostic.** 106,124 tokens from 11 files, as
+  before; `aliasparam` is a module item and `while` a statement of the
+  tree, where each was a diagnostic that skipped the construct.
+- **Every name resolves.** The two aliases name their parameters
+  (`DTEMP` for `TRISE`, `TREF` for `TR`), the names of the loop's
+  condition and body bind, and no diagnostic of the run is an unresolved
+  name, a type error or a range problem.
+- **73 diagnostics cover 112 construct occurrences for #283.** Repeated
+  calls from the same macro definition share one diagnostic, with an
+  invocation note for each call site. There are 50 `ddx` calls, 14
+  `white_noise` calls, two `flicker_noise` calls, two `$mfactor` reads,
+  one `$simparam` call and 34 `$param_given` calls. The remaining sites
+  are the `while` loop, the seven zero potential contributions from the
+  collapsible-resistance macro and the flow read `I(NOII)`. The other
+  three top files (NQS, the self-heating module and JUNCAP) also parse
+  cleanly. The same command reports only `unsupported_operation` and
+  `implicit_equation` across those inputs. The pinned lowerer test covers
+  the quasi-static module.
+
+What each construct does:
+
+| Construct | Parser | Name resolution |
+|---|---|---|
+| `aliasparam name = parameter;` | an item of the module, one alias per declaration, attributes allowed (3.4.7, A.2.1.1); in a block it is a diagnostic | the alias is a name of the module's scope, so any other declaration of that name is `duplicate_symbol`; the parameter it names is resolved once every module-level declaration is read, so either order of declaration works, several aliases may name one parameter, and a `localparam` or a string parameter can be named. An alias of an unknown name is `unknown_symbol`, of a net, a variable, a branch or another alias `invalid_declaration`. `Model::aliases` lists them and `Model::alias` gives the parameter |
+| an alias in the equations | as written | `invalid_type`: the LRM asks the equations to name a parameter by its original name, not by its alias, so an alias has no value, cannot be assigned, and hides an access function of the same name as a parameter does. The message names the parameter |
+| `aliasparam name = $mfactor;` | a hierarchical parameter system function is a legal target (3.4.7, 9.18); another system function is `invalid_declaration` | `unsupported_operation`: the function is not lowered, so neither is its alias |
+| `while (c) s` | a statement (5.9.1, A.6.8) | `unsupported_operation` at `while`: the graph has no loop and evaluates each statement once. The resolver checks the condition and body and tracks how writes can affect later iterations and statements after the loop. A variable is definitely assigned after the loop only if it was assigned on entry or the first iteration is known to execute and assigns it on every path. A contribution in the body or `ddt` in the condition or body is `unsupported_operation` (5.9, 4.5.15) |
+| `ddx(expr, probe)` | a call to a reserved word | exactly two arguments; the first a numeric expression and the second a scalar node potential (a branch to ground) or a branch flow, including the flow of a named port branch. The resolver identifies the probe without reading a flow (4.5.6). Then `unsupported_operation`: the derivative is not in the graph. Whether `ddx` may stand in a conditional or a loop is not judged yet: the LRM names it the exception among analog operators, as it keeps no state (4.5.15) |
+| `white_noise(pwr [, name])`, `flicker_noise(pwr, exp [, name])` | calls to a reserved word | one or two, two or three arguments, whose names resolve; the optional name is a string literal (4.6.4). Then `unsupported_operation`: a noise source is not in the graph |
+| `$mfactor` | a system function | takes no argument. Then `unsupported_operation`: the multiplier of the instance is not an input of the graph |
+| `$simparam(name [, fallback])` | a system function | one or two arguments; the first a string literal or a string parameter, the fallback a number (9.15). Then `unsupported_operation`: a simulation parameter is not an input of the graph |
+| `$param_given(p)` | a system function | one argument, the name of a parameter of the module; a net, a variable, a parameter of a named block or an alias is `invalid_type` and an unknown name `unknown_symbol` (9.19). Then `unsupported_operation`: whether the instance overrides a parameter is not an input of the graph |
+| `V(a, b) <+ 0.0` | a contribution | `implicit_equation`: a zero potential shorts the branch and collapses its nodes into one, which is not lowered. A nonzero contribution to a potential keeps its own message |
+
+The eight "may read a value retained from a previous analog evaluation"
+diagnostics that the module produced before (`css`, `csd`, `cgs`, `cgd`,
+`cds`, `cdd`, `cbs`, `cbd`) were not retention. Each capacitance is
+assigned from a `ddx` that the lowering refused, so its assignment bound
+nothing, and the read of it that followed in the same evaluation looked
+unassigned. The resolver now records the assignment even when the
+expression has no graph node. A conditional on that value considers both
+paths.
+A numeric parameter default without a graph node likewise retains its resolved
+type so that later expressions can check uses of the parameter. The pinned
+diagnostic list contains no retained-value errors.
+
+#### Branches, voltages and contributions
+
+A branch is directed from its first terminal to its second, ground when
+there is one terminal (5.6.1.1). Each pair of nets with a branch potential
+has one voltage input, in the direction of the named branch over those
+nets when one is declared, else of the first reference:
+`V(c, a)` is the negation of the node `V(a, c)` reads. There is one unnamed
+branch between any two nets (5.4.1), besides any named ones; a named
+branch and the terminal pair over its nets read the same voltage. A
+contribution `I(a, b) <+ x` flows through the branch from `a` to `b`; a
+contribution written against the direction of the unnamed branch is the
+negation of its flow. Each executed contribution adds to the branch's
+retained total in statement order (5.6.1.2). A model gives the flow of
+each branch as a node (`Model::flows`) and the flow out
+of each net as a node (`Model::currents`): the sum over the branches the
+net is the first terminal of, less those it is the second terminal of.
+The terminals of a named branch or a two-net access must be distinct
+declared nets of compatible continuous disciplines (3.11.1). For each
+aspect bound at both terminals, the natures must share a base or have
+identical declared units. A derived nature inherits its base's units.
+A branch has only the aspects both terminals bind (3.12). A flow-only
+branch adds no voltage input. A nature-specific access must match the
+access name at both terminals. Generic `potential` or `flow` on a named
+branch can access a shared aspect with different access names. On an
+unnamed two-net branch these generic functions require both nets to have
+the same discipline (5.5.1). A named branch is checked where it is
+declared, and a port branch names a port. A port branch has no voltage
+(3.12.1). A direction declaration names a
+port of the header, once, and the header lists each port once. Every header
+port needs a direction, and ports of a
+signal-flow discipline take `input` or `output` (1.3.4, 6.5.2.2).
+Two base natures cannot declare one access name, and a net or branch of
+that name hides the access function (3.13.2). A pair
+of nets of incompatible disciplines, a net with no discipline, a parameter as a terminal,
+`V(a, a)` and a branch name given with two terminals are `invalid_branch`.
+A contribution cannot touch an `input` port (5.6.1).
+
+#### The graph
+
+A node is one of: an input, `Input::Voltage(i)` for the `i`th voltage,
+`Input::Parameter(i)` for the `i`th parameter or `Input::Temperature` for
+`$temperature`; an integer or a real constant; a unary or binary operator
+over the `UnaryOp` and `BinaryOp` of the tree, with parentheses gone;
+`ToReal` or `ToInteger`, the conversions of 4.2.1; a call to a
+mathematical `Function` of 4.3 (Tables 4-14 and 4-15, with `log` the
+decimal logarithm) or to `$vt`; a `Select`, the conditional operator of
+4.2.12; or `Ddt`, the time derivative of 4.5.3. For a net with three or
+more signed branch terms, lowering emits a `NetSum` that rounds their sum
+once. The same operation combines the resistive and charge terms after
+the split. Source additions follow their written expression order.
+Every node has a type, integer or real, a flag saying whether its value
+can change during a simulation, and the `Site` of the construct it lowers.
+
+- Integer and real arithmetic stay apart (4.2.1.3): if either operand of
+  an arithmetic, relational or logical operator is real both become real,
+  with the conversion an explicit node; `7 / 2` is the integer `3` and
+  `7 / 2.0` is the real `3.5`; integers are 32-bit two's complement and
+  wrap (3.2). `&`, `|`, `^`, `^~`, `<<` and `>>` need integer operands
+  (Table 4-2); `~` too. A real assigned to an integer variable or
+  parameter is rounded to the nearest integer, away from zero at one half
+  (4.2.1.1).
+- A comparison or logical result is an integer in the graph, while the
+  reference compiler types it as a boolean. Where the two readings differ
+  the source is refused as `unsupported_operation`: `~` of such a result,
+  and `?:`, `==` or `!=` pairing one with an integer other than the literals
+  `0` and `1`. Parentheses and unary `+` do not change the kind; an integer
+  variable or parameter, or arithmetic, makes an integer of it.
+- `abs`, `min` and `max` keep an integer result when every argument is an
+  integer; every other function converts its arguments to real (4.3.1).
+  Their derivatives at the discontinuity follow the equivalences of 4.3.1
+  ("Derivatives" below).
+- `$vt` is `k * t / q` at the temperature `t` written, or `$temperature`
+  when none is (9.15). `graph::Constants` holds `k` and `q`; its default
+  is the selection Annex D.2 of the LRM makes when no
+  `PHYSICAL_CONSTANTS_*` macro is defined, the NIST 1998 values
+  `P_K = 1.3806503e-23` and `P_Q = 1.602176462e-19`. An `Inputs` can carry
+  others, as an oracle build does.
+- A variable assigned in a statement reads, from then on, the node of that
+  statement: each contribution has the value current at its statement.
+- An `if` lowers each arm from the preceding variable bindings and branch
+  flows, then merges the results with a `Select` on the condition. Within
+  each arm the incoming flow takes each contribution in statement order.
+  `Model::contributions` lets callers inspect contribution expressions,
+  with each `if` grouped into one entry per branch.
+  An `else if` is reached only when the earlier conditions are zero
+  (5.8.1).
+- `ddt` takes one operand, a real. It cannot stand in an `if` or a `?:`
+  whose condition can change during the simulation (4.5.15, 5.8.1); with a
+  condition made of literals and parameters it lowers to a `Select` over
+  the `Ddt`. A flow that reads `ddt` is split into a resistive part and a
+  charge before it is differentiated ("Derivatives" below).
+- `Graph::evaluate` gives every node its value at an operating point, an
+  `Inputs`: the voltage of each pair of nets, the value of each parameter,
+  the temperature and the constants. It is the operating-point value,
+  where `ddt` is zero (4.5.3: "In DC analysis, ddt() returns zero (0)")
+  and a reached `ddt` still evaluates its operand, so an error there is
+  reported,
+  and the inspection of all nodes includes both arms of a `Select`.
+  `Model::operating_point` evaluates reached conditions, assignments and
+  contributions in statement order before reading flows and currents.
+  It executes only the selected path through each `if`. For `&&`, `||` and `?:`,
+  `Node::short_circuit` records whether the source expression may skip
+  operands (4.2.3). When it contains `ddt`, all operands of the operation
+  are evaluated, so a division by zero alongside `ddt` is observable even
+  in the unselected arm of a ternary. An integer division or remainder
+  by zero, a real outside the integer range on conversion, a missing or
+  mistyped input and an operator with no value each return an `EvalError`.
+  A reached contribution that makes its branch flow NaN or infinite returns
+  `EvalError::NonFiniteFlow` at the contribution site (7.3.2.1). An overflow
+  while summing the terminal current also returns `NonFiniteFlow`.
+  Real `min` and `max` select the second operand on a tie or an unordered
+  comparison, following the conditional expressions in 4.3.1.
+
+#### Derivatives
+
+**Status, 2026-12-27 (#279): the derivative stage exists, in the same
+crate.** `Model::jacobian(&mut self, &inputs)` returns the operating
+point of `Model::operating_point` with the derivative, with respect to
+every voltage input, of the resistive part and of the charge of each
+branch flow (`Jacobian::flows`) and of each net current
+(`Jacobian::currents`). It also returns the terminal Jacobian over the
+nets. `Jacobian::conductance[i][j]` is the derivative of
+the resistive current out of net `i` with respect to the potential of net
+`j`, and `Jacobian::capacitance[i][j]` that of the charge out of net `i`.
+A voltage input is the potential of its first net less that of its second,
+or of its first net alone over ground. To compute column `j`, the
+forward-mode evaluator seeds each probe with the signed change caused by
+raising net `j` and differentiates the net currents along that direction.
+`Graph::tangents` exposes the value and derivative of every node along a
+caller-supplied direction. `Model::jacobian` takes `&mut self` because the
+split can append nodes. For code generation, `Model::split_flows`
+populates `Model::flow_parts` and `Model::current_parts` with
+`FlowParts { resistive, charge }`, the two optional node IDs of each
+contributing flow. Both methods refresh the parts from the current roots
+and reuse decompositions already computed in the same graph. Every rule
+below is the crate's own except where it cites the LRM.
+
+- **The split of a flow.** A simulator stamps the resistive current and
+  the charge of a branch apart, so a flow is written `g + ddt(q)` with `g`
+  and `q` free of `ddt`, and its derivative with respect to the voltages is
+  `dg/dV + d/dt (dq/dV)`. The split follows a `ddt` through addition,
+  subtraction, negation, multiplication and division by a value that
+  cannot change during a simulation (a literal, a parameter, `$vt` at the
+  simulation temperature: a node whose `constant` flag is set), and a
+  `Select` on such a value. A varying condition cannot enclose a `ddt`
+  (4.5.15), but its arms can read a variable assigned one earlier.
+  The split keeps a common charge unconditional when both arms carry
+  the same expression, even if they build it separately. For example,
+  with `z = ddt(c * V)`, a choice between `2.0*z + V` and `2.0*z - V`
+  selects the resistive part and keeps `2.0*(c * V)` as the charge.
+  The comparison uses the operations, ordered operands, literals and
+  inputs, so distinct parameter inputs remain distinct even when their
+  defaults coincide. A varying condition that switches the charge gives
+  `FlowSplitError`. On `capacitor.va` the flow `ddt(c * V) + leak * V`
+  gives the charge `c * V` and the resistive part `leak * V`, both existing
+  nodes; a `ddt` reached through a variable, a subtraction from zero, a
+  constant scale or a contribution written against the branch gives the
+  same charge up to that sign or scale. Any other use of `ddt` is
+  `FlowSplitError`, naming the flow and the node that combines the `ddt`:
+  a product with a voltage (`V(p, n) * ddt(x)`), `ddt(x) * ddt(y)`, the
+  `ddt` of an expression that reads `ddt`, a function of a `ddt` such as
+  `abs(ddt(x))` or `exp(ddt(x))`, a `ddt` under a comparison, and a scale
+  by a variable that reads a voltage. Nothing is dropped: `Model::jacobian`
+  returns `JacobianError::Split` for such a model, while its operating
+  point, where `ddt` is zero, is still `Model::operating_point`'s. Only the
+  flows and the nodes they read are split, so an assignment that reads
+  `ddt` in such a form and that no flow reads keeps its value and does not
+  stand in the way of the flows.
+- **Integer and truth values.** An integer node has derivative zero,
+  whatever its operands: a comparison, a logical or bitwise operation,
+  `abs`, `min` and `max` over integers, a conversion by `ToInteger`, and
+  the integer arms of a `Select`. An integer depends on the voltages only
+  through step functions. `ToReal` passes the zero on. `floor` and `ceil`
+  are real-valued steps and have derivative zero too. So an integer
+  parameter scales a voltage as a constant does (`count * V` has
+  derivative `count`), and `integer k; k = V(p, n)` contributes no
+  derivative through `k`.
+- **Piecewise behaviour.** A `Select` has the derivative of the arm its
+  condition selects at the operating point, the arm the value takes, and
+  the other arm is not differentiated: as `Model::operating_point` does not
+  evaluate it, a singular point or an argument outside its domain there
+  changes nothing. `abs`, `min` and `max` are their equivalences of LRM
+  4.3.1 at the discontinuity, `(x > 0) ? x : -x`, `(x < y) ? x : y` and
+  `(x > y) ? x : y`: at zero `abs` takes the negation, so `abs(V)` has
+  derivative `-1` at `V = 0`, and on a tie `min` and `max` take the second
+  operand's derivative, as the value does.
+- **Singular points.** The derivative is the chain rule over the operands,
+  and a term whose operand has derivative zero is left out. A
+  subexpression that reads no voltage input therefore keeps derivative zero
+  at a singular point: `sqrt(c)` for a parameter `c` that is zero, `acosh(1.0)`,
+  `hypot(0.0, 0.0)` and `atan2(0.0, 0.0)` all have derivative zero, and so
+  does `sqrt(V - V)`. Where an operand does vary and the function has no
+  finite derivative there, the derivative is NaN or infinity: `sqrt(0)`,
+  `ln(0)`, `pow(0, y)` for `0 < y < 1`, `pow(-1, V)`, `atan2` at `(0, 0)`
+  and `hypot` at the origin. At `atan2(y, x)` with `y = 0` and `x < 0`,
+  a nonzero derivative of `y` crosses the jump between −π and π.
+  A constant zero ordinate has zero slope there. `Model::jacobian` returns
+  `EvalError::NonFiniteDerivative` at the part of the flow, so no entry that
+  is not a number is returned; `Graph::tangents` returns it as it is, for
+  inspection. `pow(x, y)` is differentiated as `y * x ** (y - 1)` in `x`
+  and `x ** y * ln(x)` in `y`, the latter zero at `x = 0`, where the power
+  is zero for every `y > 0` (Table 4-14); `pow(0, 2.0)` has derivative zero
+  and `pow(0, 1.0)` derivative one at zero. `x ** 0` is one for every `x`,
+  so `V ** 0.0` has derivative zero at zero too, while `0 ** V` jumps from
+  one to zero at `V = 0` and its derivative there is
+  `EvalError::NonFiniteDerivative`. The product and quotient rules,
+  `atan`, `atan2` and `hypot` use a common binary scale for sums of products
+  and recover the rounding error of one product with a fused multiply-add.
+  `atan(x)` uses the same derivative as `atan2(x, 1.0)`, so the two slopes
+  cancel exactly, including when the squared radius would overflow.
+  The quotient uses `(x' * y - y' * x) / y²` so cancellation preserves
+  the residual without feeding the rounded quotient back into the slope.
+  The scale stays separate through the final division.
+- **Cancellation.** A derivative is carried as a sum of binary64
+  components and rounded only where it is reported. Sums, subtraction, sign
+  changes, a selection (`Select`, `abs`, `min`, `max`) and a net sum keep
+  every component, and a chain rule applies its local factor to each of
+  them. A small term survives the cancellation of a larger one, within a
+  branch or between branches. This covers derivatives only: values, and so
+  the local factors, are binary64 at every node, and a quotient keeps only
+  the leading part of its remainder. A product, quotient, power, `log`,
+  `atan`, `atan2` or `hypot` rule whose leading intermediate overflows or underflows
+  uses a separately scaled formula on the rounded operand derivatives.
+- **Real remainder.** For `x % y`, let `q = trunc(x / y)`, using the same
+  division as the value. Where `q` is zero the slope is `x'`, whatever
+  `y'` is, including a singular one. Between other wraps the slope is
+  `x' - q * y'`, and a nonfinite one is reported as
+  `EvalError::NonFiniteDerivative`. At a nonzero integral value of `x / y`,
+  the graph recognizes a fixed ratio when the operands are the same
+  expression up to sign, or one is the other multiplied or divided by
+  the corresponding constant. Thus `x % x` has slope zero even when `x'`
+  is singular, and `x % (x / 3.0)` has slope zero at a quotient of three
+  despite rounding in the division. Otherwise, any nonzero residual
+  `x' - q * y'` crosses the wrap, however small it is relative to the
+  two slopes. The tangent is NaN and the Jacobian reports
+  `EvalError::NonFiniteDerivative`. For `V % 1.0` the slope is one at zero
+  (the quotient truncates to zero on both sides) and is undefined at 1 V.
+  A nonfinite flow still gives `EvalError::NonFiniteFlow` at the operating
+  point before differentiation.
+- **Charges.** `ddt` is zero at the operating point, so no flow shows that
+  its charge is undefined. `Model::jacobian` therefore reads every selected
+  charge of a flow or a net current and returns it in
+  `FlowJacobian::charge_value` (coulombs for an electrical current). A
+  purely resistive flow has zero charge. A charge that is NaN or infinity
+  gives `EvalError::NonFiniteCharge`, with or without a voltage input.
+- **`ddt` itself** has no derivative with respect to the voltages at an
+  operating point: its value there is zero (4.5.3), and its derivative
+  would be the time derivative of the derivative of its argument.
+  Differentiating a node that reads `ddt` is `EvalError::Ddt`, which
+  `Graph::tangents` returns wherever a `ddt` stands in the graph.
+- **Conservation.** The currents out of a model sum to zero, so each column
+  of the terminal Jacobian sums to zero over the nets; and when no branch
+  goes to ground, a common shift of every potential changes no branch
+  voltage, so each row sums to zero too. A branch to ground carries the
+  difference to ground instead, and its column sums to that current.
+  In a terminal column, probes that share the moving net vary together
+  inside each branch expression. For example, moving `p` gives zero slope
+  to `V(p,n) - V(p,c)`, so a much smaller term added to that difference
+  survives. The net sum then combines the signed branch slopes. On
+  `resistor.va` and `diode.va` the Jacobian is `1 / R` and
+  `is / (n * vt) * exp(vd / (n * vt))`, the conductance from `p` to `n` and
+  its negation back, with no charge; on `capacitor.va` the capacitance is
+  `c` and the conductance `leak`, each with its negation.
+
+#### What is a diagnostic
+
+Nothing the parser accepts is dropped without one. `$strobe` is the one
+construct with no effect on the graph: its format must be a string
+literal, and its other arguments are lowered for the names they use. The
+attributes of a module, an item, a declaration or a statement (`desc`,
+`units`, `abstol`) are kept by the tree; an attribute of a port or a net
+reads the parameters declared before it. The lowering diagnostics are listed
+below.
+
+| Kind | When | Message |
+|---|---|---|
+| `unknown_symbol` | a name no declaration binds; a name that is neither an access function of the discipline nor a supported function; an undeclared discipline or nature | `'x' is not declared`; `'Q' is neither an access function of the discipline 'electrical' (V for the potential and I for the flow) nor a supported function` |
+| `duplicate_symbol` | a name declared twice in one scope; a nature or a discipline declared twice; a net with two disciplines | `'x' is declared twice in one scope` |
+| `invalid_declaration` | a nonconstant parameter default, range bound or variable initialiser; numeric range syntax on a string parameter; a derived nature that declares `access` or `units`; a discipline that binds one nature to both aspects or overrides an unbound one; an `abstol` that is not a numeric constant or cannot be evaluated, or a `ddt_nature` or `idt_nature` that is not a name; a nature that derives from itself | `a parameter default must be a constant expression: 'v' is a variable (LRM 3.4)` |
+| `invalid_branch` | a terminal or a branch reference that names no branch; terminals of incompatible disciplines; a net with no discipline; a generic access to an absent aspect; a contribution touching an `input` port | `'x' is not a net or a branch` |
+| `invalid_type` | a string in arithmetic or as the default of a numeric parameter; a bitwise operator over a real; a parameter that is assigned; a wrong number of arguments; a based constant with an unknown digit or an unsupported width or signedness | `the operator '&' needs integer operands (LRM Table 4-2)` |
+| `unsupported_operation` | an analog operator other than `ddt` (`limexp`, `transition`, the noise functions, `idt`); a system task other than `$strobe`; a system function other than `$temperature` and `$vt`; a reduction operator, an arithmetic shift or a case equality in an analog expression; a `time` or `realtime` parameter; `ddt` in a conditional whose condition can change; a net of a discrete discipline | `'limexp' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt` |
+| `implicit_equation` | a flow read in an expression (`I(a, b)`, `flow(a, b)`, a port probe `I(<p>)`, a port branch): a probe where nothing contributes, and a value the contributions do not give; a contribution to a potential, which would fix a branch voltage | `a flow such as I(a, b) cannot be read in an expression: ...`; `a contribution to the potential V(p, n) fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'` |
+
+A flow cannot be read because its value is not the module's alone: where
+nothing contributes to the branch it is a probe, which the circuit around
+the module settles (5.4.2.1), and where something does, the flow is the sum
+of every contribution to the branch, which is known only after the whole
+block is read. The resistor of the LRM, `V(path) <+ r * I(path)`, is
+therefore two diagnostics here, as a potential contribution and a flow
+probe; the resistor of this repository's fixture, `I(res) <+ V(res) / r`,
+is the form the stage lowers. A run reports the same problem at the same
+place once, keeps the invocation chain for every distinct macro expansion
+at that place and stops at 100 distinct diagnostics.
+
+### The generated devices
+
+**Status, 2026-12-27 (#280, #281): the fifth stage of the compiler exists,
+the emitter.** `capsaicin_verilog_a::emit(&mut model, source)` writes a
+model that the derivative stage can split as the text of one Rust module: a
+device block that implements `capsaicin::newton::Block`, the batched
+interface the Newton iteration drives ([`newton.md`](newton.md)), and, when
+its flows carry charges, the charge interface beside it (below). The smoke
+resistor, the smoke capacitor and the smoke diode are generated from their
+fixtures into the crate `capsaicin-verilog-a-devices`, under
+`src/generated/`, and committed there. They are tests of the compiler, not
+supported device models. The command, from the repository root:
+
+```
+cargo run -p capsaicin-verilog-a --example emit -- --module smoke_diode \
+    capsaicin-verilog-a/tests/fixtures/smoke/diode.va \
+  | rustfmt --edition 2021 > capsaicin-verilog-a-devices/src/generated/smoke_diode.rs
+```
+
+`--module` names the module when the file holds several; without it the file
+must hold exactly one. `-I<dir>` and `-Dname[=value]` are the
+preprocessor options. Both joined and separate operands work. The header
+records the options and source path as Bash arguments.
+The same model, source path and preprocessor arguments give byte-identical
+output. The toolchain's `rustfmt` lays it out, and
+`tests/generated.rs` of the generated crate runs the same two steps for every
+committed file and fails on a difference, and the header of each file has
+its command.
+
+#### The interface
+
+One module gives three types, named after it in upper camel case
+(`smoke_diode` gives `SmokeDiode`):
+
+- **The block**, `SmokeDiode`. `Block::terminals()` is the number of the
+  module's ports and `TERMINAL_NAMES` their names; `PARAMETERS` names the
+  parameters an instance binds, in the order of the module, and
+  `NOT_OVERRIDABLE` those that are `localparam`; `lanes()` is the number of
+  instances the block holds a column for. Its `constants` field is public:
+  the `k` and `q` of `$vt`, the LRM's selection by default.
+- **The columns**, `SmokeDiodeColumns`: the per-instance data as a struct
+  of arrays, one public `Vec` per overridable numeric parameter and one for
+  temperature, with one entry per lane. `SmokeDiode::new(columns)` checks that every column
+  has the length of the temperature column and every value of every lane
+  against the ranges of its parameter, and gives the block. A string
+  parameter has no column, as no expression reads it.
+- **The instance**, `SmokeDiodeInstance`: the value of each overridable
+  parameter and the temperature, in kelvin. `SmokeDiodeInstance::bind(temperature,
+  &[(name, value)])` evaluates the defaults in declaration order with the
+  overrides applied by name, checks every value and gives the instance;
+  `SmokeDiode::from_instances(&[instance])` gives a block of a list of them.
+
+Terminal `i` of the block is port `i` of the module: it reads that port's
+potential and writes the current into it, which is the current out of the
+net as [`Model::currents`] gives it, positive into the device as `Block`
+asks. The conductance `dI_i/dV_j` is `Jacobian::conductance[port i][port
+j]`.
+
+**The charge.** When any port current of the module has a charge, as the
+capacitor's has `c * V(p, n)`, the block implements the charge interface of
+`Block` too, and otherwise not: `has_charge()` is `true`, and
+`evaluate_charge(v, &mut Charges)` writes, in the `[field][lane]` layout
+of `Linearized`, the charge into each terminal `Q_i`, in coulombs, which is
+the `charge_value` of `Jacobian::currents[port i]`, and the capacitances
+`dQ_i/dV_j`, in farads, which are `Jacobian::capacitance[port i][port j]`.
+A port whose current has no charge has zero charge and capacitances. No
+`gmin` enters the charge. The resistor and the diode keep `has_charge()`
+at its default of `false`, and their `evaluate_charge` is the default,
+which clears its output.
+
+The charge and the resistive part are what a simulator stamps apart. In a
+direct current the time derivative of a charge is zero (4.5.3), so
+`evaluate` is the operating point and writes the resistive part alone; in
+time, [`capsaicin::transient::ChargeHistory`](transient.md#the-device-path)
+takes the two at each trial point and gives the terminal current from the
+charge and the history of the accepted points. Its semantics, which
+[`transient.md`](transient.md#the-device-path) states in full: the rule is
+backward Euler, the trapezoidal rule or Gear-2, the companion equations the
+linear analysis integrates by; the initial history is the charge at the
+initial voltage with a zero derivative, as `ddt` is zero at an operating
+point, and two backward Euler steps are taken before order two, from the
+initial point and again after a `restart`, which a caller makes at a
+breakpoint; and only an accepted trial advances the history, so the trials
+of one time point, however many and however long, read the same history.
+`tests/charge.rs` holds the charge to the graph; `tests/transient.rs` runs
+the device path.
+
+[`Model::currents`]: https://docs.rs/capsaicin-verilog-a/latest/capsaicin_verilog_a/lower/struct.Model.html
+
+#### Binding
+
+`bind` follows `Model::parameter_values` (3.4): each default is evaluated
+with the final values of the parameters declared before it, so an override
+reaches the defaults that read it; an override is converted to the
+parameter's type, an integer as a real and a real rounded to the nearest
+integer and away from zero at one half for an integer parameter, and a real
+that fits no 32-bit integer is of the wrong type (4.2.1); a value must lie
+in a `from` interval when any is given and in no `exclude` (3.4.2); and a
+`localparam` is not overridden. A parameter of a named block is private to
+it and has no name here. Every error, a `BindError` of
+`capsaicin_verilog_a_devices`, names the parameter: an unknown name, a name
+given twice, a wrong type, a value out of range, an interval whose lower
+bound is not smaller than its upper bound, a default with no value of its
+type, a column of the wrong length, and a value that is not finite. The
+last rule is the emitter's own, stricter than the graph's, where an infinite
+value passes a range that does not stop it: the block refuses it, so that
+no value but a finite one reaches `evaluate`. The same check runs in `new`
+and in `bind`. Both require a finite instance temperature and derive
+numeric `localparam` and named-block parameters from the preceding values.
+Those derived parameters have private storage and their ranges are checked
+even when the analog block does not read them. An override skips evaluation
+of its default. The override names are the names in the model. When two
+names would produce the same Rust field (including the instance's
+`temperature`), the emitter appends underscores to distinguish them.
+
+#### What `evaluate` does
+
+For each lane, the block writes the value of every node the port currents
+read, one `let` per node, then the derivative of every real node with
+respect to the potential of each terminal, by the rules of "Derivatives"
+above in plain `f64` arithmetic, one `let` per node and terminal; then the
+currents and the conductances in the `[field][lane]` layout of
+[`Linearized`]. Nothing walks the graph at evaluation time, and no lane
+reads another, so every lane of a block equals the same instance evaluated
+alone, to the bit; the loop groups lanes in no fixed width, so there is no
+partially occupied last block to check. `evaluate_charge` is written the
+same way from the nodes the port charges read: the values and derivatives
+of the charge's expression, then the charges and the capacitances in a
+`Charges`. In `evaluate`, the current of a flow at an operating point is its
+resistive part, the part `ddt` does not read, while the errors are those of
+the flow as the source wrote it, with `ddt` zero: an expression outside its
+domain invalidates the lane there as it does in `Model::operating_point`,
+also in an arm a conditional does not select, and so does a flow that is not
+finite there, such as `ddt(q) / 0.0`. A charge that is merely not finite
+does not, as the operating point does not see it. In `evaluate_charge` the charge must be finite too, as
+`Model::jacobian` requires, and a capacitance that is not finite shows in
+the output. `tests/compiled.rs` compiles a module whose charge
+`cap * sqrt(V)` is infinite in its derivative at zero volts and outside its
+domain below, and compares the lanes with the graph.
+
+[`Linearized`]: https://docs.rs/capsaicin/latest/capsaicin/newton/struct.Linearized.html
+
+The derivative rules the generated code keeps: an integer node has
+derivative zero; a term of the chain rule whose operand has derivative zero
+is left out at run time (the `term` and `over` functions of the generated
+crate's `support` module), so a partial that is infinite at a singular point
+reaches no sum whose other operand does not vary; a select takes the
+derivative of the arm its condition selects, as the value takes the arm;
+`min`, `max` and `abs` follow their equivalences of 4.3.1 at the
+discontinuity; `pow` and `atan2` keep their special cases (`x ** 0`, `0 ** y`
+at `y = 0`, and the jump across the negative real axis). Each emitted node
+stores its slope as one binary64 value. Within a product, quotient, power,
+base-ten logarithm, `hypot` or `atan2`, the block uses the graph's scaled
+scalar arithmetic. For example, the quotient rule keeps the scale of
+`x' y - y' x` through both divisions by `y`. At a terminal sum, the block
+uses the graph's accumulator for signed currents, slopes and gmin stamps,
+rounding after cancellation. Across the
+biases, parameters, temperatures and constant selections in `tests/agreement.rs`
+(2026-12-27), the largest difference from the graph was one unit in the last
+place. The test uses a relative tolerance of 1e-12.
+
+The block tracks domain errors separately from floating-point values.
+A reached assignment or condition carries its operand errors even when the
+result is unused or a later operation returns a finite number. The graph's
+statement guards, selects and short-circuit logical operators determine
+which errors reach the output. A reached branch assignment must also be
+finite. On error the block marks the affected lane non-finite, retaining
+any infinity or NaN it already computed. Other lanes are evaluated normally.
+`tests/compiled.rs` compiles additional modules and compares the resulting
+currents, conductances, charges, capacitances and per-lane error status
+with the graph.
+
+**gmin.** `Block::evaluate` receives the circuit's gmin, "the conductance
+the device places across its nonlinear branches" ([`block.rs`]). The
+Verilog-A source has no gmin term and the LRM names none. The block places
+`gmin` across every branch the module contributes a flow to and that has a
+voltage: `gmin v` into the current of the branch's first terminal and out
+of its second, and `gmin` in the conductance between the two terminals of
+either sign. A branch whose flow carries a charge is one of these: the
+capacitor's branch takes `gmin v` into its resistive current and `gmin`
+into its conductances, so that at `leak = 0` and `gmin = 0` its direct
+current and conductance are zero whatever `c` and the voltage are, and
+gmin adds nothing to its charge. This is what the oracle's diode does,
+whose equation carries `v GMIN` (ngspice-47 manual, eq. 7.1), and what
+gmin stepping needs of a block: the forward decks below converge through
+gmin stepping, as the block's gmin gives the step a circuit to converge.
+At `gmin = 0` the block is the graph. `tests/agreement.rs` and
+`tests/charge.rs` state the rule.
+
+[`block.rs`]: https://github.com/2AMLogic/capsaicin/blob/main/capsaicin/src/newton/block.rs
+
+**The constants of `$vt`.** The block computes `$vt` from its `constants`,
+which default to the LRM's selection (Annex D.2, NIST 1998). The pinned
+oracle agrees with the CODATA 2014 `k` and `q` to rounding, 3.2e-5 from the
+LRM's values. Measured on 2026-12-27 at 0.6 V, 27 °C, `is = 1e-14`, `n = 1`:
+the oracle's diode draws 1.18719629558707e-4 A; the fixture's equation with
+gmin draws 1.18719629558707e-4 A with CODATA 2014, 1.1871580608070e-4 A with
+the LRM's constants and 1.1871869479193e-4 A with CODATA 2018. A
+differential deck against the oracle therefore sets `block.constants =
+Constants::CODATA_2014`, and `tests/agreement.rs` checks the block against
+the graph at all three selections. The oracle's manual does not state its
+constants; the measurement does.
+
+#### What is refused
+
+A construct the emitter does not support is an error that names the module,
+the construct and where it stands; nothing is dropped. `EmitError` is
+`Split` when the derivative stage cannot split a flow, a `ddt` combined
+with a voltage, with another `ddt`, with a function or with a comparison,
+and `Unsupported` for the rest:
+
+- a `ddt` that no flow reads, as in an assignment no contribution uses:
+  the emitter writes a `ddt` only as the charge of a flow, which the
+  split separates first, and such a value has no form at an operating
+  point;
+- an error that a `ddt` decides: a domain test or a `**` whose argument
+  reads a `ddt`, or a condition that reads a `ddt` and decides whether an
+  evaluation that can fail is reached. `evaluate` holds `ddt` at zero and
+  has no history, so it cannot report that error in a transient step;
+- a net that carries a current and is not a port, as a block has no
+  terminal to write it into; a voltage probe on an internal net, as the
+  block has no terminal to supply that potential; a branch to ground,
+  as ground is not one of the module's ports; a port that is not `inout`;
+  a module with no port;
+- the integer `/`, `%` and `**`, whose zero divisor or negative exponent has
+  a value only as an error, and the block returns none;
+- the real `%`, whose derivative at a wrap is decided by a comparison of
+  expressions in the graph, which the emitted code does not carry;
+- a real converted to an integer that is not a literal, as a varying real
+  may fit no 32-bit integer and the block returns no error.
+
+#### Against the oracle
+
+Four operating-point decks built on the generated devices are compared
+with the pinned oracle in `tests/oracle_decks/` of
+`capsaicin-verilog-a-devices`, on the pattern of
+`capsaicin/tests/newton_decks`: the deck, its `.expected` file as
+`update_expected.sh` prints it with 15 digits, the oracle's own
+convergence criterion as the committed tolerance (`reltol` 1e-3, `vntol`
+1e-6, `abstol` 1e-12), and a tenth of it as the margin a real disagreement
+shows through. `tests/oracle.rs` builds each circuit here with the blocks,
+solves it at the default tolerances and again at 1e-12, and compares.
+
+| Deck | Circuit | The oracle's element | The block's lanes |
+|---|---|---|---|
+| `smoke_resistor_temperature` | 5 V over two resistors of 1 kOhm and 2.5 kOhm at 77 °C, `tc1 = 0.01` | `.model r(tc1=0.01 tnom=0)` | two, both at 350.15 K |
+| `smoke_diode_forward` | a diode through 1 kOhm from 5 V at 27 °C | the built-in diode, `is = 1e-14`, `n = 1` | one, at 300.15 K |
+| `smoke_diode_reverse` | a diode of `is = 1n` through 1 kOhm from −1 V | a behavioural source with the fixture's equation | one, at 300.15 K |
+| `smoke_diode_hot` | a diode through 1 kOhm from 5 V at 77 °C | a behavioural source with the fixture's equation at 350.15 K | one, at 350.15 K |
+
+The capacitor has one transient deck, in `tests/transient_decks/` beside
+them, which `tests/transient_oracle.rs` compares:
+
+| Deck | Circuit | The oracle's element | The block's lanes |
+|---|---|---|---|
+| `smoke_capacitor_tran` | a PWL source, flat, ramping to 1 V over 1 ns, flat, ramping down and flat, over 5 ns | the built-in capacitor of 1 pF in parallel with 1 GOhm | one, `c = 1p` and `leak = 1n`, at 300.15 K |
+
+Its `.expected` file, written by the `update_expected.sh` of its
+directory, holds the oracle's own time points with the voltage of `p` and
+the current of the source, and the committed tolerance, `reltol` 1e-9 and
+`abstol` 1e-15 A, far below the oracle's own circuit tolerances: on a ramp
+every rule is exact for a charge linear in time, so the comparison is of
+rounding. Three more conventions make the oracle and the fixture describe
+the same device in time, and the deck's header and the test's state them:
+
+- **Current sign.** `i(v1)` is the current into the source's `p`
+  terminal, so a capacitor charging from the source gives a negative
+  `i(v1)`: the test compares `-i(v1)` with the block's current into `p`.
+  The oracle exposes no charge of its built-in capacitor through
+  `@c1[...]` (the vectors `@c1[charge]` and `@c1[q]` have zero length),
+  so the charge is held to the analytic `c v` in `tests/charge.rs`.
+- **Time alignment.** The oracle prints its internal time points, and the
+  block is driven with the oracle's own `(time, voltage)` pairs: nothing is
+  interpolated. The oracle restarts at order one at every corner of the
+  waveform, its breakpoints, and the device path calls `restart` after the
+  point at each corner of the deck's `PWL`.
+- **The leak.** The fixture's `leak` is a conductance in parallel with
+  the charge; the oracle's deck puts a 1 GOhm resistor beside its
+  capacitor, and `leak = 1n` is its inverse. On the plateaus the current
+  is the leak's, 1 nA at 1 V, and the oracle's solved node voltage there
+  differs from the printed one in the twelfth digit, which is the largest
+  difference the comparison sees.
+
+Three conventions make the oracle and the fixture describe the same device,
+and each deck's header states it:
+
+- **Resistor nominal temperature.** The fixture applies `tc1` relative to
+  273.15 K; the oracle's resistor model applies it relative to `tnom`, and
+  takes `tnom` in degrees Celsius, so the same device is `tnom=0`. Measured
+  on 2026-12-27: `tc1=0.01` at 77 °C reads a 1 kOhm resistor as 1.5 kOhm
+  with the default `tnom`, as −961.5 Ohm with `tnom=273.15`, which it takes
+  as 273.15 °C, and as 1.77 kOhm with `tnom=0`, which is the fixture's
+  value.
+- **gmin.** The built-in diode carries `v GMIN` and so does the block. A
+  behavioural source carries none: in the reverse deck the current is 1 nA
+  and the gmin current a thousandth of it, so that deck sets `.options
+  gmin=0` and the solve here sets the block's gmin to zero; in the hot deck
+  the diode is in forward bias, where the gmin current is below the oracle's
+  tolerance.
+- **Diode reverse region.** Below about −3 n vt the built-in diode has
+  another expression than the fixture's ideal exponential (manual, section
+  7.2.2; [`newton.md`](newton.md) and `capsaicin/tests/common/mod.rs` record
+  it), so the forward deck, in the region the two share, uses the built-in
+  diode, and the reverse and hot decks a behavioural source that evaluates
+  the fixture's own equation, with `$vt` written from the CODATA 2014
+  constants. The hot deck is the one that shows `$temperature` reaching
+  `$vt`: the oracle's diode would change `is` with its own temperature
+  model, which the fixture has not.
+
+**One record, 2026-12-27.**
+
+| Item | Value |
+|---|---|
+| Circuit | the four decks above, unmodified |
+| Workload | one operating point per deck, two observables each |
+| Hardware | a shared cloud host with 8 vCPUs; nothing is timed |
+| Threads | one |
+| Toolchain | rustc 1.100.0; `rustfmt` of the same toolchain |
+| Reference version | the ngspice of `tools/oracle/ngspice.lock` (ngspice 47), built by the wrapper |
+| Command | `NGSPICE=tools/oracle/ngspice tests/oracle_decks/update_expected.sh` in `capsaicin-verilog-a-devices`, then `cargo test -p capsaicin-verilog-a-devices --test oracle` |
+| Result | every observable within the oracle's criterion at both solve tolerances; the largest margin a tenth of it: `v(a)` of the forward deck is 4.9e-3 of the tolerance away, `i(v1)` of the resistor deck 3.7e-6, and the hot deck agrees to 1.4e-9 relative, being the same equation on both sides. The forward and hot decks converge by gmin stepping, the direct path running out of iterations as the block has no limiter; the reverse and resistor decks directly |
+| Date | 2026-12-27 |
+
+**One record of the transient deck, 2026-12-27 (#281).**
+
+| Item | Value |
+|---|---|
+| Circuit | the transient deck above, unmodified: `.tran 0.1n 5n`, 77 points |
+| Workload | the capacitor's current at every oracle point, under each of the three rules |
+| Hardware | a shared cloud host with 8 vCPUs; nothing is timed |
+| Threads | one |
+| Toolchain | rustc 1.100.0; `rustfmt` of the same toolchain |
+| Reference version | the ngspice of `tools/oracle/ngspice.lock` (ngspice 47), built by the wrapper |
+| Command | `NGSPICE="$(git rev-parse --show-toplevel)/tools/oracle/ngspice" tests/transient_decks/update_expected.sh` in `capsaicin-verilog-a-devices`, then `cargo test -p capsaicin-verilog-a-devices --test transient_oracle` |
+| Result | every current within the committed tolerance under every rule, and within a tenth of it: the largest margin is 6.4e-3 of the tolerance under Gear-2 and 5.3e-4 under backward Euler and the trapezoidal rule, on the plateaus |
+| Date | 2026-12-27 |
+
+The blocks list no limiter: a Verilog-A model cannot declare one, and the
+limiting of a junction is the simulator's ([`newton.md`](newton.md)). A deck
+whose direct path would need it converges through the stepping aids.
 
 ## What would change this
 
@@ -346,12 +1621,21 @@ its own record.
 - ngspice-47.1 as installed on the worker, probed with the decks
   described above on 2026-12-15; run as a program only.
 - The Accellera Verilog-AMS language reference manual, for Route B's
-  front end. Not read for this study; it is the source of the subset once
-  phase 2 starts.
+  front end. Not read for this study. Read on 2026-12-19, in its version
+  2.4.0, for the token stream of #276 ("The token stream" above), and on
+  2026-12-26 for the syntax tree of #277 ("The syntax tree" above), on
+  2026-12-27 for name resolution and the expression graph of #278 ("Name
+  resolution and the expression graph" above) and for the derivative stage
+  of #279 ("Derivatives" above). The emitter of #280 and the charge path of
+  #281 are written from the rules of #279 and the derivative stage, and
+  read no new part of the manual: [`sources.md`](sources.md) has the
+  rows.
 - For the 2026-12-18 update: the OpenVAF-Reloaded binary release, run as a
   program; the PSP and BSIM-CMG Verilog-A at the revisions the oracle
   compiles, their headers read; and the pdks lock at the pinned commit. All
   registered in [`sources.md`](sources.md).
 
 No copyleft simulator or compiler source was opened for this study, nor
-for the update.
+for the update. Nor for the token stream. Nor for the syntax tree. Nor for
+name resolution and the expression graph. Nor for the derivatives, the
+emitter or the charge.

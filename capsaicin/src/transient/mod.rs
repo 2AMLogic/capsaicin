@@ -43,7 +43,13 @@
 //! The rules, their constants and the published source of each formula are
 //! in `docs/transient.md`. The charge equations, history and weighted norm
 //! follow `docs/specs/xyce-transient.md`, sections 2–4.
+//!
+//! A device block that carries a charge has a path of its own over a
+//! prescribed voltage waveform, [`charge`]: [`ChargeHistory`] keeps the
+//! accepted points of the block and turns its charge into a current by the
+//! same companion equations, without a circuit around it.
 
+pub mod charge;
 pub mod waveform;
 
 use std::fmt;
@@ -53,6 +59,7 @@ use crate::mna::{stamp, Assembly, Matrix, NO_SLOT};
 use crate::solver::left_looking::LeftLooking;
 use crate::solver::{AnalyzeError, FactorizeError, Pattern, SparseLu};
 
+pub use charge::{ChargeHistory, Rule, Trial};
 pub use waveform::Waveform;
 
 /// The length of the step whose limit is the point after a jump, as a
@@ -349,8 +356,9 @@ pub struct Integration {
     /// The voltage of each capacitor at the last accepted point: the
     /// initial condition at the start.
     capacitor_voltage: Vec<f64>,
-    /// The voltage of each capacitor at the accepted point before that.
-    capacitor_voltage_prev: Vec<f64>,
+    /// The last change in each capacitor voltage, before rounding the
+    /// absolute node voltages. Gear-2 uses it for its older history term.
+    capacitor_delta: Vec<f64>,
     /// The current of each capacitor at the last accepted point, as the
     /// method that got there defines it.
     capacitor_current: Vec<f64>,
@@ -463,10 +471,10 @@ impl TranResult {
 /// The coefficients of one step: the charge form of the method, and the
 /// weight of the past solution's static part.
 ///
-/// A capacitor of `C` farads is an admittance `a0 C` in parallel with a
-/// current `a1 C v_n + a2 C v_(n-1) - kappa i_n` from its positive to its
-/// negative node; an inductor of `L` henries is the impedance `a0 L` with
-/// the history term `a1 L i_n + a2 L i_(n-1) - kappa v_n`, and a coupling
+/// A capacitor of `C` farads carries
+/// `a0 C (v_new - v_n) - a2 C (v_n - v_(n-1)) - kappa i_n` from its
+/// positive to its negative node. An inductor of `L` henries is the
+/// impedance `a0 L` with the history term `a1 L i_n + a2 L i_(n-1) - kappa v_n`, and a coupling
 /// uses the mutual inductance in place of `L`, without the `kappa` term.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Coefficients {
@@ -478,41 +486,69 @@ struct Coefficients {
     error_factor: f64,
 }
 
+/// The charge form of one step of `method` at `order` over a step `h` that
+/// follows a step `h1`: `[a0, a1, a2, kappa]`, the coefficients of
+/// `d_(n+1) = a0 q_(n+1) + a1 q_n + a2 q_(n-1) - kappa d_n` in
+/// [`docs/transient.md`](https://github.com/2AMLogic/capsaicin/blob/main/docs/transient.md),
+/// "Companion equations". Order one is backward Euler for either method.
+/// The device path of a charged block ([`charge`]) shares these with the
+/// linear analysis.
+///
+/// [`charge`]: self::charge
+pub(crate) fn companion(method: Method, order: usize, h: f64, h1: f64) -> [f64; 4] {
+    if order == 1 {
+        return [1.0 / h, -1.0 / h, 0.0, 0.0];
+    }
+    match method {
+        Method::Trapezoidal => [2.0 / h, -2.0 / h, 0.0, 1.0],
+        Method::Gear2 => {
+            // Form h / (h + h1) using the larger step as the scale.
+            // In particular, a2 = fraction / h1 avoids squaring h / h1.
+            let fraction = if h > h1 {
+                1.0 / (1.0 + h1 / h)
+            } else {
+                let ratio = h / h1;
+                ratio / (1.0 + ratio)
+            };
+            [
+                (1.0 + fraction) / h,
+                -1.0 / h - 1.0 / h1,
+                fraction / h1,
+                0.0,
+            ]
+        }
+    }
+}
+
 impl Coefficients {
     /// The coefficients of a step `h` after steps `h1` and `h2`, and the
     /// factor the error estimate takes.
     fn new(method: Method, order: usize, h: f64, h1: f64, h2: f64) -> Self {
+        let [a0, a1, a2, kappa] = companion(method, order, h, h1);
         if order == 1 {
             let predictor = 0.5 * (h + h1) / h;
             return Self {
-                a0: 1.0 / h,
-                a1: -1.0 / h,
-                a2: 0.0,
-                kappa: 0.0,
+                a0,
+                a1,
+                a2,
+                kappa,
                 error_factor: 0.5 / (0.5 + predictor),
             };
         }
         let predictor = (h + h1) * (h + h1 + h2) / (6.0 * h * h);
-        match method {
-            Method::Trapezoidal => Self {
-                a0: 2.0 / h,
-                a1: -2.0 / h,
-                a2: 0.0,
-                kappa: 1.0,
-                error_factor: (1.0 / 12.0) / (1.0 / 12.0 + predictor),
-            },
+        let error = match method {
+            Method::Trapezoidal => 1.0 / 12.0,
             Method::Gear2 => {
                 let ratio = h / h1;
-                let scale = 1.0 / (1.0 + ratio);
-                let error = (1.0 + ratio) * (1.0 + ratio) / (6.0 * ratio * (1.0 + 2.0 * ratio));
-                Self {
-                    a0: (1.0 + 2.0 * ratio) * scale / h,
-                    a1: -(1.0 + ratio) / h,
-                    a2: ratio * ratio * scale / h,
-                    kappa: 0.0,
-                    error_factor: error / (error + predictor),
-                }
+                (1.0 + ratio) * (1.0 + ratio) / (6.0 * ratio * (1.0 + 2.0 * ratio))
             }
+        };
+        Self {
+            a0,
+            a1,
+            a2,
+            kappa,
+            error_factor: error / (error + predictor),
         }
     }
 }
@@ -534,6 +570,14 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     state: Integration,
     admittance: Vec<f64>,
     capacitor_source: Vec<f64>,
+    /// The voltage unknowns from the candidate solve, before restoring
+    /// absolute voltages when the solved unknowns are increments.
+    step_voltages: Vec<f64>,
+    /// Holds the accepted capacitor voltages during the half-step check.
+    saved_capacitor_voltage: Vec<f64>,
+    /// No source slope leads into the current point: it is the start, or
+    /// was solved after a jump.
+    flat_before: bool,
     inductor_impedance: Vec<f64>,
     inductor_history: Vec<f64>,
     coupling_impedance: Vec<f64>,
@@ -547,6 +591,9 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     /// clamped to its voltage and each inductor to its current. Built when
     /// a waveform can jump, so that a jump allocates nothing.
     jump: Option<Clamped<S>>,
+    /// The same system for a step half as long, which the restart history
+    /// needs to tell a jump from a current in proportion to the length.
+    half_jump: Option<Clamped<S>>,
 }
 
 impl<'a> TransientAnalysis<'a> {
@@ -670,7 +717,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 x_prev: vec![0.0; n],
                 x_prev2: vec![0.0; n],
                 capacitor_voltage: vec![0.0; capacitors],
-                capacitor_voltage_prev: vec![0.0; capacitors],
+                capacitor_delta: vec![0.0; capacitors],
                 capacitor_current: vec![0.0; capacitors],
                 accepted: 0,
                 rejected: 0,
@@ -680,6 +727,9 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             },
             admittance: vec![0.0; capacitors],
             capacitor_source: vec![0.0; capacitors],
+            step_voltages: vec![0.0; assembly.node_count()],
+            saved_capacitor_voltage: vec![0.0; capacitors],
+            flat_before: true,
             inductor_impedance: vec![0.0; inductors],
             inductor_history: vec![0.0; inductors],
             coupling_impedance: vec![0.0; assembly.couplings.len()],
@@ -689,9 +739,14 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             before_jump: None,
             solved: vec![0.0; n],
             jump: None,
+            half_jump: None,
         };
         analysis.initialize(&nodes, &capacitor_initial, &inductor_initial)?;
-        analysis.jump = analysis.jump_system();
+        let h = analysis.max_step * JUMP_STEP;
+        analysis.jump = analysis.jump_system(h);
+        if !assembly.capacitors.is_empty() {
+            analysis.half_jump = analysis.jump_system(0.5 * h);
+        }
         Ok(analysis)
     }
 
@@ -876,7 +931,10 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         let t = self.state.time;
         let proposal = self.state.step;
         let distance = stop - t;
-        let landed = proposal >= distance || t + proposal >= stop;
+        // An endpoint within round-off of the stop lands on it: just short
+        // of a breakpoint, that breakpoint lies a rounding after the time,
+        // is passed over, and the step would cross it.
+        let landed = proposal >= distance || t + proposal >= stop - stop.abs() * waveform::ROUNDING;
         let t_new = if landed { stop } else { t + proposal };
         let h = t_new - t;
         if h <= 0.0 {
@@ -907,7 +965,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             self.predict(order, t_new);
         }
         self.load(t_new, &coefficients);
-        self.solve(t_new)?;
+        self.solve_step(t_new, true)?;
         let mut ratio = self.tran.max_growth;
         let checked = if predicted {
             Some(self.error(coefficients.error_factor))
@@ -941,12 +999,16 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 return Ok(false);
             }
         }
+        if !predicted {
+            self.predict_restart_currents()?;
+        }
         self.before_jump = None;
         // Nothing of the step is published until the jump is solved too.
         if jumped {
             self.cross_jump(t_new)?;
         }
         self.commit(t_new, h, (landed && breakpoint) || jumped, ratio);
+        self.flat_before = jumped;
         if jumped {
             self.apply_jump();
         }
@@ -956,7 +1018,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// Builds the system of the point after a jump: the limit of a step of
     /// no length. A capacitor is a voltage source of its own voltage and an
     /// inductor a current source of its own current, each softened by the
-    /// term of a backward Euler step of [`JUMP_STEP`] of the ceiling. The
+    /// term of a backward Euler step of length `h`, [`JUMP_STEP`] of the
+    /// ceiling or a part of it. The
     /// softening moves no state measurably, and it divides the charge of a
     /// loop of capacitors and sources, or the flux of a cutset of
     /// inductors, as the element values do. The states are branch unknowns,
@@ -964,13 +1027,12 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     ///
     /// `None` when no source has a waveform that could jump, or when the
     /// system cannot be factored: a jump then reports the singularity.
-    fn jump_system(&mut self) -> Option<Clamped<S>> {
+    fn jump_system(&mut self, h: f64) -> Option<Clamped<S>> {
         let mut waveforms = self.voltage.iter().chain(&self.current).flatten();
         if !self.tran.breakpoints || waveforms.next().is_none() {
             return None;
         }
         let a = self.assembly;
-        let h = self.max_step * JUMP_STEP;
         for (z, &henries) in self.inductor_impedance.iter_mut().zip(&a.inductors.henries) {
             *z = henries / h;
         }
@@ -1086,28 +1148,93 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         let (first, second) = (half(middle - t), half(t_new - middle));
 
         self.load(middle, &first);
-        self.solve(middle)?;
+        self.solve_step(middle, false)?;
         // Stand the middle point in for the last accepted one. A first
         // step reads nothing older, so `x_prev` can hold the accepted
         // point meanwhile; a commit overwrites it.
         let s = &mut self.state;
         swap(&mut s.x, &mut s.x_prev);
         s.x.copy_from_slice(&self.solved);
-        swap(&mut s.capacitor_voltage_prev, &mut s.capacitor_voltage);
+        swap(&mut self.saved_capacitor_voltage, &mut s.capacitor_voltage);
         for (k, slot) in self.assembly.capacitors.current.iter().enumerate() {
             s.capacitor_voltage[k] = difference(&s.x, (slot.p, slot.m));
         }
         self.load(t_new, &second);
-        let halves = self.solve(t_new);
+        let halves = self.solve_step(t_new, false);
         let s = &mut self.state;
         swap(&mut s.x, &mut s.x_prev);
-        swap(&mut s.capacitor_voltage_prev, &mut s.capacitor_voltage);
+        swap(&mut self.saved_capacitor_voltage, &mut s.capacitor_voltage);
         halves?;
         let estimate = self.state_difference();
         self.solved.copy_from_slice(&self.predicted);
         // The companion values of the step that may be committed.
         self.load(t_new, whole);
         Ok(Some(estimate))
+    }
+
+    /// Stores the source currents on the right side of a restart in the
+    /// prediction buffer, for the next step to use as history.
+    ///
+    /// The short-step system has zero stored state and is driven by the
+    /// change of source slopes times its step length. Its response as that
+    /// length goes to zero is the step in the capacitor currents and the
+    /// branch currents that balance them. At a finite length it also holds
+    /// currents in proportion to the length, such as that of a resistor
+    /// across a source, which are no step. The system of half the length,
+    /// with the same drive, gives twice the response at half the length,
+    /// so its difference from the whole one drops those currents.
+    fn predict_restart_currents(&mut self) -> Result<(), TranError> {
+        let a = self.assembly;
+        let mut branches = voltage_source_unknowns(a).peekable();
+        if branches.peek().is_none() {
+            return Ok(());
+        }
+        for branch in branches {
+            self.predicted[branch] = self.state.x[branch];
+        }
+        let (Some(jump), Some(half)) = (self.jump.as_mut(), self.half_jump.as_mut()) else {
+            return Ok(());
+        };
+        let t = self.state.time;
+        let h = self.max_step * JUMP_STEP;
+        let change = |waveform: &Option<Waveform>| {
+            waveform.as_ref().map_or(0.0, |waveform| {
+                let left = if self.flat_before {
+                    0.0
+                } else {
+                    waveform.slope(t, false)
+                };
+                h * (waveform.slope(t, true) - left)
+            })
+        };
+        for (value, waveform) in self.voltage_values.iter_mut().zip(&self.voltage) {
+            *value = change(waveform);
+        }
+        for (value, waveform) in self.current_values.iter_mut().zip(&self.current) {
+            *value = change(waveform);
+        }
+        if self
+            .voltage_values
+            .iter()
+            .chain(&self.current_values)
+            .all(|&v| v == 0.0)
+        {
+            return Ok(());
+        }
+
+        let m = &mut self.matrix;
+        m.clear();
+        stamp::voltage_sources(&a.voltage_sources.slots, &self.voltage_values, m);
+        stamp::currents(&a.current_sources.slots, &self.current_values, m);
+        jump.rhs.fill(0.0);
+        jump.rhs[..a.dimension()].copy_from_slice(m.rhs_values());
+        half.rhs.copy_from_slice(&jump.rhs);
+        jump.solve(t)?;
+        half.solve(t)?;
+        for branch in voltage_source_unknowns(a) {
+            self.predicted[branch] += half.out[branch] - jump.out[branch];
+        }
+        Ok(())
     }
 
     /// The weighted RMS norm of twice the difference between the whole
@@ -1160,10 +1287,20 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     }
 
     fn commit(&mut self, t_new: f64, h: f64, restart: bool, ratio: f64) {
+        let increments = self.uses_voltage_increments();
         let s = &mut self.state;
         swap(&mut s.x_prev2, &mut s.x_prev);
         swap(&mut s.x_prev, &mut s.x);
         swap(&mut s.x, &mut self.solved);
+        // A corner steps the current of a voltage source, and the point
+        // solved there holds the value before the step. The predictor runs
+        // through the value after it. Nothing else reads these currents of
+        // an earlier point, and the published point keeps its own.
+        if s.depth == 0 {
+            for branch in voltage_source_unknowns(self.assembly) {
+                s.x_prev[branch] = self.predicted[branch];
+            }
+        }
         s.time_prev2 = s.time_prev;
         s.time_prev = s.time;
         s.time = t_new;
@@ -1177,11 +1314,16 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         s.jump = false;
         s.rejections = 0;
         s.accepted += 1;
-        swap(&mut s.capacitor_voltage_prev, &mut s.capacitor_voltage);
         for (k, slot) in self.assembly.capacitors.current.iter().enumerate() {
-            let v = difference(&s.x, (slot.p, slot.m));
-            s.capacitor_voltage[k] = v;
-            s.capacitor_current[k] = self.admittance[k] * v + self.capacitor_source[k];
+            let pair = (slot.p, slot.m);
+            let step_voltage = difference(&self.step_voltages, pair);
+            s.capacitor_delta[k] = if increments {
+                step_voltage
+            } else {
+                step_voltage - s.capacitor_voltage[k]
+            };
+            s.capacitor_voltage[k] = difference(&s.x, pair);
+            s.capacitor_current[k] = self.admittance[k] * step_voltage + self.capacitor_source[k];
         }
         s.finished = t_new >= self.tran.tstop;
         if s.cut == Some(t_new) {
@@ -1254,12 +1396,11 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         let mut largest = 0.0;
         let mut worst = None;
         for i in 0..self.solved.len() {
-            let absolute = if i < nodes {
-                self.tran.vntol
+            let weight = if i < nodes {
+                self.tran.reltol * self.state.x[i].abs() + self.tran.vntol
             } else {
-                self.tran.abstol
+                self.tran.reltol * self.state.x[i].abs() + self.tran.abstol
             };
-            let weight = self.tran.reltol * self.state.x[i].abs() + absolute;
             let scaled = ((self.solved[i] - self.predicted[i]) / weight).abs();
             if !scaled.is_finite() {
                 return (f64::INFINITY, Some(i));
@@ -1278,18 +1419,31 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         index.map_or_else(|| "time".to_owned(), |i| self.assembly.unknown_name(i))
     }
 
+    /// A UIC start can prescribe node voltages inconsistent with a
+    /// capacitor's initial voltage. Use absolute voltages until the first
+    /// step establishes a consistent reference.
+    fn uses_voltage_increments(&self) -> bool {
+        !self.tran.uic || self.state.accepted > 0
+    }
+
     /// Stamps the system of a step at `t_new` with `c`: the companion
     /// models, the controlled sources and the independent sources at
     /// `t_new`. Allocates nothing.
     fn load(&mut self, t_new: f64, c: &Coefficients) {
         self.load_sources(t_new);
+        let increments = self.uses_voltage_increments();
         let a = self.assembly;
         let s = &self.state;
         for k in 0..self.admittance.len() {
             let farads = a.capacitors.farads[k];
             self.admittance[k] = c.a0 * farads;
-            self.capacitor_source[k] = c.a1 * farads * s.capacitor_voltage[k]
-                + c.a2 * farads * s.capacitor_voltage_prev[k]
+            let offset = if increments {
+                0.0
+            } else {
+                -s.capacitor_voltage[k]
+            };
+            self.capacitor_source[k] = self.admittance[k] * offset
+                - c.a2 * farads * s.capacitor_delta[k]
                 - c.kappa * s.capacitor_current[k];
         }
         for k in 0..self.inductor_impedance.len() {
@@ -1310,8 +1464,6 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         let m = &mut self.matrix;
         m.clear();
         a.resistors.stamp_dc(m);
-        stamp::admittances(&a.capacitors.slots, &self.admittance, m);
-        stamp::currents(&a.capacitors.current, &self.capacitor_source, m);
         stamp::inductors(
             &a.inductors.slots,
             &self.inductor_impedance,
@@ -1334,6 +1486,23 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         a.stamp_controlled(m);
         stamp::voltage_sources(&a.voltage_sources.slots, &self.voltage_values, m);
         stamp::currents(&a.current_sources.slots, &self.current_values, m);
+        if a.capacitors.is_empty() {
+            return;
+        }
+
+        if increments {
+            // Move the static contributions of the previous node voltages
+            // to the RHS. The capacitor models already use increments.
+            let pattern = a.pattern();
+            for (col, &voltage) in s.x[..a.node_count()].iter().enumerate() {
+                for slot in pattern.column(col) {
+                    let value = m.values()[slot];
+                    m.add_rhs(pattern.rows()[slot], -value * voltage);
+                }
+            }
+        }
+        stamp::admittances(&a.capacitors.slots, &self.admittance, m);
+        stamp::currents(&a.capacitors.current, &self.capacitor_source, m);
     }
 
     /// The value of every independent source at `t`: its waveform's, or
@@ -1354,6 +1523,32 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             self.current_values[k] = self.current[k]
                 .as_ref()
                 .map_or(a.current_sources.dc[k], |waveform| waveform.value(t));
+        }
+    }
+
+    /// Recover absolute voltages after solving for increments. Keep the
+    /// whole step's voltage unknowns for capacitor currents and history.
+    fn solve_step(&mut self, time: f64, save_voltages: bool) -> Result<(), TranError> {
+        self.solve(time)?;
+        if self.assembly.capacitors.is_empty() {
+            return Ok(());
+        }
+        let increments = self.uses_voltage_increments();
+        let nodes = self.assembly.node_count();
+        let voltages = &mut self.solved[..nodes];
+        if save_voltages {
+            self.step_voltages.copy_from_slice(voltages);
+        }
+        if !increments {
+            return Ok(());
+        }
+        for (v, &previous) in voltages.iter_mut().zip(&self.state.x) {
+            *v += previous;
+        }
+        if voltages.iter().all(|v| v.is_finite()) {
+            Ok(())
+        } else {
+            Err(TranError::NotFinite { time })
         }
     }
 
@@ -1489,6 +1684,18 @@ fn left_of(t: f64) -> f64 {
 /// The index of `name` in `names`.
 fn position(names: &[String], name: &str) -> Option<usize> {
     names.iter().position(|candidate| candidate == name)
+}
+
+/// Branch-current unknowns of independent and controlled voltage sources.
+fn voltage_source_unknowns(assembly: &Assembly) -> impl Iterator<Item = usize> + '_ {
+    assembly
+        .voltage_sources
+        .slots
+        .iter()
+        .copied()
+        .chain(assembly.vcvss.slots.iter().map(|s| s.branch))
+        .chain(assembly.ccvss.slots.iter().map(|s| s.branch))
+        .map(|s| s.rhs as usize)
 }
 
 /// `x[p] - x[m]` for the unknowns `(p, m)`, the ground being zero.

@@ -1,0 +1,11 @@
+`define MODE 1
+`undef MODE
+`ifdef MODE
+module stale;
+`endif
+`define MODE 2.5k
+`ifdef MODE
+module fresh;
+  parameter real m = `MODE;
+endmodule
+`endif

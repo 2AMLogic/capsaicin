@@ -231,7 +231,7 @@ impl SparseLu for LeftLooking {
         numeric: &mut Numeric<f64>,
         values: &[f64],
     ) -> Result<(), FactorizeError> {
-        refactor(symbolic, numeric, values)
+        update_blocks(symbolic, numeric, values, refactor_block)
     }
 
     fn repivot(
@@ -239,7 +239,7 @@ impl SparseLu for LeftLooking {
         numeric: &mut Numeric<f64>,
         values: &[f64],
     ) -> Result<(), FactorizeError> {
-        repivot(symbolic, numeric, values)
+        update_blocks(symbolic, numeric, values, first_factor)
     }
 
     fn needs_new_pivots(numeric: &Numeric<f64>) -> bool {
@@ -272,7 +272,7 @@ impl SparseLu for ComplexLeftLooking {
         numeric: &mut Numeric<Complex>,
         values: &[Complex],
     ) -> Result<(), FactorizeError> {
-        refactor(symbolic, numeric, values)
+        update_blocks(symbolic, numeric, values, refactor_block)
     }
 
     fn repivot(
@@ -280,7 +280,7 @@ impl SparseLu for ComplexLeftLooking {
         numeric: &mut Numeric<Complex>,
         values: &[Complex],
     ) -> Result<(), FactorizeError> {
-        repivot(symbolic, numeric, values)
+        update_blocks(symbolic, numeric, values, first_factor)
     }
 
     fn needs_new_pivots(numeric: &Numeric<Complex>) -> bool {
@@ -519,12 +519,14 @@ fn factor<T: Field>(symbolic: &Arc<Symbolic>, values: &[T]) -> Result<Numeric<T>
     })
 }
 
-/// Chooses the pivots again in the storage of `numeric`. On an error the
-/// factors are incomplete and must be discarded.
-fn repivot<T: Field>(
+/// Factors every block of `numeric` in place with `update`, the traversal
+/// that [`SparseLu::refactor`] and [`SparseLu::repivot`] share. On an error
+/// the factors are incomplete and must be discarded.
+fn update_blocks<T: Field>(
     symbolic: &Arc<Symbolic>,
     numeric: &mut Numeric<T>,
     values: &[T],
+    mut update: impl FnMut(&BlockSymbolic, &[T], &mut BlockNumeric<T>) -> Result<(), FactorizeError>,
 ) -> Result<(), FactorizeError> {
     debug_assert!(Arc::ptr_eq(symbolic, &numeric.symbolic));
     for (i, (block, numeric)) in symbolic
@@ -533,25 +535,7 @@ fn repivot<T: Field>(
         .zip(numeric.blocks.iter_mut())
         .enumerate()
     {
-        first_factor(block, values, numeric).map_err(|e| symbolic.global(i, e))?;
-    }
-    numeric.quality = combine_quality(values, &numeric.blocks);
-    Ok(())
-}
-
-fn refactor<T: Field>(
-    symbolic: &Arc<Symbolic>,
-    numeric: &mut Numeric<T>,
-    values: &[T],
-) -> Result<(), FactorizeError> {
-    debug_assert!(Arc::ptr_eq(symbolic, &numeric.symbolic));
-    for (i, (block, numeric)) in symbolic
-        .blocks
-        .iter()
-        .zip(numeric.blocks.iter_mut())
-        .enumerate()
-    {
-        refactor_block(block, numeric, values).map_err(|e| symbolic.global(i, e))?;
+        update(block, values, numeric).map_err(|e| symbolic.global(i, e))?;
     }
     numeric.quality = combine_quality(values, &numeric.blocks);
     Ok(())
@@ -906,8 +890,8 @@ fn first_factor<T: Field>(
 /// factorization. Allocates nothing.
 fn refactor_block<T: Field>(
     block: &BlockSymbolic,
-    numeric: &mut BlockNumeric<T>,
     values: &[T],
+    numeric: &mut BlockNumeric<T>,
 ) -> Result<(), FactorizeError> {
     let n = block.n;
     let BlockNumeric {

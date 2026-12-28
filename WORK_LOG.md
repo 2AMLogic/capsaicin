@@ -10,8 +10,59 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-27
+
+- **PR #518**: Bump Repo Skills 0.29.29 -> 0.31.2
+- **Issue #280** (closed): Emit batched Rust for resistor and diode compiler smoke models
+- **PR #516**: feat(verilog-a): emit batched Rust for the resistor and diode smoke models
+- **PR #517**: chore(loom): resync installed Loom to v0.20.192
+- **Issue #452** (closed): Verilog-A preprocessor: further inline-versus-macro differences (formal touching a base, macro name as argument)
+- **PR #515**: fix(verilog-a): keep a formal that touches a base as the digits of its literal
+- **Issue #279** (closed): Automatic differentiation of compact-model expression graphs
+- **PR #496**: feat(verilog-a): differentiate the expression graph and split flows into a resistive part and a charge
+- **Issue #509** (closed): ci flake: the corpus source download (capsaicin-corpus fetch) fails on 'decks under the oracle (ubuntu-24.04)' (raw.githubusercontent 503)
+- **PR #514**: fix(corpus): retry a source download through a 503 run and bound a stalled one
+- **Issue #506** (closed): Return only the library from the BSIM4 test loader
+- **PR #513**: refactor(tests): return only the library from the BSIM4 test loader
+- **Issue #510** (closed): Share the sparse LU block traversal for refactor and repivot
+- **PR #512**: refactor(solver): share the block traversal of refactor and repivot
+- **Issue #505** (closed): Reuse the BSIM4 wrapper port lookup for wired terminals
+- **PR #511**: refactor(tests): reuse the BSIM4 wrapper port lookup for wired terminals
+- **Issue #507** (closed): ci flake: the oracle pin-lock fetch in tools/oracle/test.sh fails on 'Pinned ngspice oracle (x86-64)' (raw.githubusercontent 503)
+- **PR #508**: fix(oracle): retry the tests' upstream fetches through a 503 hiccup
+- **Issue #500** (closed): Share one UTC date conversion across the profile, criterion and model-card records
+- **PR #504**: refactor(device-oracle): share one UTC date conversion across the measurement records
+- **Issue #501** (closed): Reuse the BSIM4 oracle lookup in the high-k mobility and unchecked a2 tests
+- **PR #503**: refactor(tests): reuse the BSIM4 oracle lookup in the mobility and a2 tests
+- **Issue #494** (closed): Share signed SPICE literal parsing across model cards, the WASM tracer and BSIM4 fixtures
+- **PR #498**: refactor(netlist): share signed SPICE literal parsing
+- **Issue #497** (closed): Read each BSIM4 oracle fixture once per test
+- **PR #499**: refactor(tests): read each BSIM4 oracle fixture once per test
+- **Issue #278** (closed): Resolve smoke-model symbols and lower to expression graphs
+- **PR #485**: feat(verilog-a): resolve smoke-model symbols and lower to expression graphs
+- **Issue #491** (closed): Share the every-linear-kind fixture between the MNA and Newton stamp-order tests
+- **PR #495**: refactor(tests): share the every-linear-kind fixture between the stamp-order tests
+- **Issue #492** (closed): Drain discarded Verilog-A directive tokens without collecting them
+- **PR #493**: refactor(verilog-a): drain discarded Verilog-A directive tokens without collecting them
+- **Issue #488** (closed): Initialize Verilog-A preprocessor file frames in the loader
+- **PR #489**: refactor(verilog-a): initialize preprocessor file frames in the loader
+- **Issue #486** (closed): Unify Verilog-A operator spellings for parsing and formatting
+- **PR #490**: refactor(verilog-a): declare each operator's variant and spellings once
+- **Issue #277** (closed): Parse the Verilog-A smoke-model subset
+- **PR #483**: feat(verilog-a): parse the smoke-model subset into a syntax tree
+
 ### 2026-12-26
 
+- **Issue #477** (closed): Transient capacitor-divider test exhausts step rejections after merging linear DC deck changes
+- **PR #479**: fix(transient): stop a source current from exhausting the rejections at a corner
+- **Issue #478** (closed): Remove the unreachable BSIM4 tempmod refusal
+- **PR #480**: refactor(bsim4): remove the unreachable tempmod refusal in Dc::check
+- **Issue #276** (closed): Verilog-A source-aware tokenization and macro preprocessing
+- **PR #295**: feat(verilog-a): add source-aware lexer and macro preprocessor
+- **Issue #443** (closed): Resolve bare ngspice names in Oracle::with_version with on_path instead of an execvp emulation
+- **PR #475**: refactor(device-oracle): resolve bare names in Oracle::with_version with on_path
+- **Issue #457** (closed): Reuse Newton’s dense LU in sparse-solver unit tests
+- **PR #474**: refactor(solver): use Newton's DenseLu as the sparse-solver test reference
 - **PR #472**: chore(loom): resync installed Loom to v0.20.187
 - **Issue #470** (closed): Remove eight write-only fields from Newton test blocks
 - **PR #471**: refactor(tests): drop write-only fields from the Newton device blocks
