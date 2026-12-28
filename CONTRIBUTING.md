@@ -120,6 +120,58 @@ oracle also never cancels a run on main, and the same cancellation assertion
 holds it there. Both are named in that test by hand, so a new workflow file is
 not covered until it is added there. Change a workflow and that test together.
 
+## Releases and the changelog
+
+`CHANGELOG.md` records every change a reader of a release can see, under the
+release that carries it. Its format:
+
+- `## Unreleased` sits at the top, followed by one section per release,
+  newest first, headed `## X.Y.Z - YYYY-MM-DD`: the version `Cargo.toml`
+  names and the date its tag was pushed.
+- A section holds the headings that have entries, in this order: `### Added`,
+  `### Changed`, `### Deprecated`, `### Removed`, `### Fixed`,
+  `### Security`. An empty heading is left out.
+- An entry is one bullet: what changed, for whom, and why it matters, ending
+  with the number of the pull request that made the change.
+- A pull request that changes what a user of a crate or a tool sees, or what
+  a contributor has to do, adds its entry under `Unreleased` in the same
+  pull request. The changelog is not a work log: an internal change with no
+  effect on a reader has no entry.
+
+A release is a version, a tag and a run of
+[`.github/workflows/release.yml`](.github/workflows/release.yml), in that
+order:
+
+1. Set `version` under `[workspace.package]` in `Cargo.toml` to the release
+   version, which follows semantic versioning. Every crate takes its version
+   from there, so one tag names the whole workspace. Run
+   `cargo metadata --format-version 1` to refresh `Cargo.lock`, then
+   `cargo metadata --locked --format-version 1` to verify that it is current.
+2. Rename `## Unreleased` to `## X.Y.Z - YYYY-MM-DD` and open a new, empty
+   `## Unreleased` above it.
+3. Commit `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md` together. Push the
+   commit, then the tag: `git tag vX.Y.Z` and
+   `git push origin vX.Y.Z`.
+
+The tag push starts the release workflow, and nothing else does: it has no
+`pull_request` or `branches` trigger, so no pull request and no branch push
+reaches its publish step. On the tagged commit it runs the CI gates and the
+licence gate, the same commands as [`ci.yml`](.github/workflows/ci.yml) and
+[`licence.yml`](.github/workflows/licence.yml). The publish job waits on all
+six jobs and runs in the `release` environment, where the repository's
+protection rules (a required reviewer, for instance) can hold it. Before it
+builds, it checks that the tag names the workspace version: `cargo publish`
+sends whatever `Cargo.toml` says, so a tag that names another version stops
+the job instead. It then publishes every crate not marked `publish = false`,
+with `cargo publish --workspace --locked`, reading the token from the
+`CARGO_REGISTRY_TOKEN` secret of the `release` environment.
+
+`capsaicin/tests/release_workflow.rs` pins this contract: the tag trigger and
+no other, each gate's command, the publish job's `needs` on every gate, its
+environment, and the version check before the publish. Change the workflow
+and that test together. The test runs the version check with Bash and jq,
+which must be installed to run it locally.
+
 ## Everything else
 
 - Rust stable; `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test`

@@ -21,6 +21,9 @@ event. The two runs sit in different concurrency groups: on a push,
 back to `github.ref`. Neither cancels the other, and the `push` run checks the
 same tree as the `pull_request` run. To run the gate on a branch before a pull
 request exists, dispatch the workflow from that branch (`workflow_dispatch`).
+The three checks also run on a release tag, as the first jobs of
+[`release.yml`](../.github/workflows/release.yml), before anything is
+published ([`CONTRIBUTING.md`](../CONTRIBUTING.md#releases-and-the-changelog)).
 
 ## Running it locally
 
