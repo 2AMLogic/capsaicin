@@ -21,7 +21,7 @@ use capsaicin::newton::{
 use capsaicin::transient::{
     InitialConditions, Method, Sources, Tran, TranError, TranResult, TransientAnalysis, Waveform,
 };
-use common::{Charge, Diode, Shockley, Window, KELVIN, SHOCKLEY_A, SHOCKLEY_IS};
+use common::{Charge, Diode, Polynomial, Shockley, Window, KELVIN, SHOCKLEY_A, SHOCKLEY_IS};
 
 mod common;
 mod counting;
@@ -990,4 +990,260 @@ fn a_step_allocates_nothing_after_the_first() {
             assert!(points > 10);
         }
     }
+}
+
+/// A charged block must start in equilibrium with the time-zero values of
+/// both kinds of independent source. The unmodulated bias keeps its DC value.
+#[test]
+fn startup_seeds_charge_at_the_time_zero_source_values() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v", "in", "0", -2.0)
+        .resistor("r", "in", "out", 1e3)
+        .current_source("i", "0", "out", 0.0)
+        .current_source("bias", "0", "out", 0.5e-3)
+        .nonlinear("c", ["out", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let constant = |v| Waveform::pwl(vec![(0.0, v), (1e-3, v)]).unwrap();
+    let sources = Sources::new([("v", constant(1.0)), ("i", constant(1e-3))]);
+    let block = Charge { c: 1e-9, k: 0.0 };
+    let mut analysis = TransientAnalysis::with_blocks(
+        &assembly,
+        Tran::new(1e-5, 1e-3),
+        &sources,
+        &InitialConditions::default(),
+        &[(&block, &[0])],
+    )
+    .unwrap();
+    let out = assembly.node_unknown("out").unwrap() as usize;
+    let input = assembly.node_unknown("in").unwrap() as usize;
+    let expected = 2.5 / (1.0 + 1e3 * NewtonOptions::default().gmin);
+    for _ in 0..3 {
+        let point = analysis.step().unwrap().unwrap();
+        assert!((point.values[input] - 1.0).abs() < 1e-12);
+        assert!((point.values[out] - expected).abs() < 1e-12);
+    }
+}
+
+/// The cubic of the Newton source-stepping test cycles at the full
+/// time-zero drive. The continuation must scale the waveform up to 2 A.
+#[test]
+fn source_stepping_reaches_the_time_zero_drive() {
+    let mut circuit = Circuit::new();
+    circuit
+        .current_source("i", "out", "0", 0.0)
+        .nonlinear("n", ["out", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let block = Polynomial::new(-2.0, 1.0).with_gmin();
+    let drive = Waveform::pwl(vec![(0.0, 2.0), (1.0, 2.0)]).unwrap();
+    let mut run = TransientAnalysis::with_blocks(
+        &assembly,
+        Tran::new(1e-6, 1e-3),
+        &Sources::new([("i", drive)]),
+        &InitialConditions::default(),
+        &[(&block, &[0])],
+    )
+    .unwrap();
+    let v = run.step().unwrap().unwrap().values[0];
+    assert!(
+        (v.powi(3) - 2.0 * v + 2.0).abs() < 1e-9,
+        "initial voltage {v}"
+    );
+}
+
+/// A 1 V UIC discharge starts with a proposed step of one time constant.
+/// Check both accepted backward Euler steps from their published predecessors.
+#[test]
+fn a_charge_only_start_checks_the_error_and_commits_the_whole_step() {
+    let block = Charge { c: 1e-9, k: 0.0 };
+    let mut circuit = Circuit::new();
+    circuit.resistor("r", "out", "0", 1e3);
+    let mut linear = circuit.clone();
+    linear.capacitor("c", "out", "0", block.c).resistor(
+        "leak",
+        "out",
+        "0",
+        1.0 / NewtonOptions::default().gmin,
+    );
+    circuit.nonlinear("c", ["out", "0"]);
+    let (assembly, linear) = (circuit.assemble().unwrap(), linear.assemble().unwrap());
+    let tau = block.c / (1e-3 + NewtonOptions::default().gmin);
+    let initial = InitialConditions {
+        nodes: vec![("out".into(), 1.0)],
+        ..Default::default()
+    };
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let tran = Tran {
+            method,
+            uic: true,
+            ..Tran::new(100e-6, 1e-3)
+        };
+        let mut analysis = TransientAnalysis::with_blocks(
+            &assembly,
+            tran.clone(),
+            &Sources::default(),
+            &initial,
+            &[(&block, &[0])],
+        )
+        .unwrap();
+        let mut reference =
+            TransientAnalysis::new(&linear, tran.clone(), &Sources::default(), &initial).unwrap();
+        reference.step().unwrap();
+        let initial = analysis.step().unwrap().unwrap();
+        let (mut t, mut v) = (initial.time, initial.values[0]);
+        for step in 1..=2 {
+            let point = analysis.step().unwrap().unwrap();
+            let expected = v / (1.0 + (point.time - t) / tau);
+            (t, v) = (point.time, point.values[0]);
+            assert!(
+                (v - expected).abs() < 1e-12,
+                "at {t:e}: {v} vs BE {expected}"
+            );
+            if step == 1 {
+                let first = reference.step().unwrap().unwrap();
+                assert!((t - first.time).abs() < 1e-10 * t);
+                assert!((v - first.values[0]).abs() < 1e-12);
+                assert!(analysis.integration().rejected() > 0);
+                assert!((v - (-t / tau).exp()).abs() < tran.reltol);
+            }
+        }
+    }
+}
+
+/// At a corner the source begins a current ramp into an RC load. The
+/// block capacitor and its linear equivalent should both cut the first
+/// post-corner proposal to the same backward Euler step.
+#[test]
+fn a_charge_only_restart_matches_the_linear_capacitor() {
+    const CORNER: f64 = 200e-6;
+    let block = Charge { c: 1e-9, k: 0.0 };
+    let mut circuit = Circuit::new();
+    circuit
+        .current_source("i", "0", "out", 0.0)
+        .resistor("r", "out", "0", 1e3);
+    let mut linear = circuit.clone();
+    linear.capacitor("c", "out", "0", block.c).resistor(
+        "leak",
+        "out",
+        "0",
+        1.0 / NewtonOptions::default().gmin,
+    );
+    circuit.nonlinear("c", ["out", "0"]);
+    let (assembly, linear) = (circuit.assemble().unwrap(), linear.assemble().unwrap());
+    let ramp = Waveform::pwl(vec![(0.0, 0.0), (CORNER, 0.0), (300e-6, 1e-3)]).unwrap();
+    let sources = Sources::new([("i", ramp)]);
+    let first_after_corner = |mut run: TransientAnalysis<'_>| {
+        while run.step().unwrap().unwrap().time < CORNER {}
+        assert_eq!(run.integration().time(), CORNER);
+        let rejected = run.integration().rejected();
+        let point = run.step().unwrap().unwrap();
+        let endpoint = (point.time, point.values[0]);
+        assert!(run.integration().rejected() > rejected);
+        endpoint
+    };
+    let tran = Tran::new(100e-6, 1e-3);
+    let initial = InitialConditions::default();
+    let (time, voltage) = first_after_corner(
+        TransientAnalysis::new(&linear, tran.clone(), &sources, &initial).unwrap(),
+    );
+    let (block_time, block_voltage) = first_after_corner(
+        TransientAnalysis::with_blocks(&assembly, tran, &sources, &initial, &[(&block, &[0])])
+            .unwrap(),
+    );
+    assert!((time - block_time).abs() < 1e-14 * time);
+    assert!((voltage - block_voltage).abs() < 1e-12);
+}
+
+#[test]
+fn retrying_a_failed_jump_preserves_the_accepted_history() {
+    // The artificial duration is 1e-11 s, equal to R times the two
+    // parallel capacitances. Backward Euler therefore reaches 0.5 V in
+    // pass one and 0.75 V in pass two. Trip each pass independently.
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v", "in", "0", 0.0)
+        .resistor("r", "in", "out", 1e3)
+        .capacitor("c", "out", "0", 5e-15)
+        .nonlinear("cq", ["out", "0"])
+        .nonlinear("trip", ["out", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let cap = Charge { c: 5e-15, k: 0.0 };
+    let jump = Waveform::pwl(vec![(0.0, 0.0), (1.0_f64.next_down(), 0.0), (1.0, 1.0)]).unwrap();
+    let sources = Sources::new([("v", jump)]);
+    let tran = Tran {
+        tmax: Some(0.1),
+        ..Tran::new(0.1, 1.01)
+    };
+    let out = assembly.node_unknown("out").unwrap() as usize;
+    let run = |threshold, armed| {
+        let trip = Trip {
+            g: 0.0,
+            b: 0.0,
+            trip: threshold,
+            armed: Cell::new(armed),
+        };
+        let mut analysis = TransientAnalysis::with_blocks(
+            &assembly,
+            tran.clone(),
+            &sources,
+            &InitialConditions::default(),
+            &[(&cap, &[0]), (&trip, &[1])],
+        )
+        .unwrap();
+        while analysis.step().unwrap().unwrap().time < 1.0_f64.next_down() {}
+        if armed {
+            let before = analysis.integration().clone();
+            assert_eq!(
+                refused(analysis.step()),
+                TranError::NonConvergence {
+                    time: 1.0,
+                    reason: Reason::NonFinite { instance: Some(1) },
+                }
+            );
+            assert_eq!(&before, analysis.integration());
+        }
+        let jump = analysis.step().unwrap().unwrap();
+        assert_eq!(jump.time, 1.0);
+        assert!((jump.values[out] - 0.75).abs() < 1e-8);
+        let at = jump.values.to_vec();
+        let next = analysis.step().unwrap().unwrap();
+        (at, next.time, next.values.to_vec())
+    };
+    let quiet = run(0.0, false);
+    assert_eq!(run(0.4, true), quiet);
+    assert_eq!(run(0.6, true), quiet);
+}
+
+#[test]
+fn a_small_cubic_current_still_requires_a_settled_voltage_update() {
+    let mut circuit = Circuit::new();
+    circuit.nonlinear("cubic", ["out", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let cubic = Window {
+        g: 0.0,
+        b: 1e-12,
+        limit: 2.0,
+    };
+    let mut analysis = TransientAnalysis::with_blocks(
+        &assembly,
+        Tran {
+            uic: true,
+            ..Tran::new(1e-6, 1e-3)
+        },
+        &Sources::default(),
+        &InitialConditions {
+            nodes: vec![("out".into(), 1.0)],
+            ..Default::default()
+        },
+        &[(&cubic, &[0])],
+    )
+    .unwrap();
+    assert_eq!(analysis.step().unwrap().unwrap().values[0], 1.0);
+    assert_eq!(
+        refused(analysis.step()),
+        TranError::NonConvergence {
+            time: 0.0,
+            reason: Reason::IterationLimit,
+        }
+    );
 }

@@ -25,8 +25,8 @@
 //!   the accepted voltages, is compared with that current as the signal
 //!   `q(out)`; the node is not a terminal quantity and is left out.
 //! - **The initial point.** The operating point of a circuit with blocks
-//!   is taken at the sources' DC values, which each deck writes equal to
-//!   its waveform's value at zero.
+//!   uses each source's waveform value at time zero. The charge deck assigns
+//!   0 V DC and starts its pulse at 2 V.
 
 use capsaicin::mna::{Assembly, Circuit};
 use capsaicin::transient::{Method, Sources, Tran, TranResult, TransientAnalysis, Waveform};
@@ -104,7 +104,7 @@ fn build(
         }
         "nonlinear-charge-bias" => {
             circuit
-                .voltage_source("v1", "in", "0", 2.0)
+                .voltage_source("v1", "in", "0", 0.0)
                 .resistor("r1", "in", "out", 10e3)
                 .resistor("r2", "out", "0", 1e6);
             circuit.nonlinear("cq1", ["out", "0"]);
@@ -301,8 +301,8 @@ fn summary(comparison: &Comparison) -> String {
                 },
             );
             format!(
-                "{}: {} of {} samples, {}",
-                signal.name, signal.n_failed, comparison.n_samples, worst
+                "{}: {} of {} samples failed, max absolute error {:e}, worst failure {}",
+                signal.name, signal.n_failed, comparison.n_samples, signal.max_abs, worst
             )
         })
         .collect::<Vec<_>>()

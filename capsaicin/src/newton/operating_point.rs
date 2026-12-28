@@ -425,6 +425,9 @@ impl SmallSignal {
 /// ```
 pub struct OperatingPoint<'a, S = DenseLu> {
     assembly: &'a Assembly,
+    /// Full-strength source values for every path, including source stepping.
+    voltage: &'a [f64],
+    current: &'a [f64],
     options: Options,
     solver: S,
     groups: Vec<Group<'a>>,
@@ -468,6 +471,8 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         let n = assembly.dimension();
         Self {
             assembly,
+            voltage: &assembly.voltage_sources.dc,
+            current: &assembly.current_sources.dc,
             options: options.clone(),
             solver,
             groups: Vec::new(),
@@ -480,6 +485,16 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             saved: vec![0.0; n],
             converged: false,
         }
+    }
+
+    /// Uses the transient sources at time zero for the initial operating point.
+    pub(crate) fn with_source_values(mut self, voltage: &'a [f64], current: &'a [f64]) -> Self {
+        assert_eq!(voltage.len(), self.assembly.voltage_sources.len());
+        assert_eq!(current.len(), self.assembly.current_sources.len());
+        self.voltage = voltage;
+        self.current = current;
+        self.converged = false;
+        self
     }
 
     /// Starts every path from `guess`, one value per unknown in the
@@ -620,7 +635,12 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         matrix.clear();
         assembly.stamp_dc_passives(matrix);
         assembly.stamp_controlled(matrix);
-        assembly.stamp_dc_independent_with(|dc| source_scale * dc, matrix);
+        assembly
+            .voltage_sources
+            .stamp_scaled(self.voltage, source_scale, matrix);
+        assembly
+            .current_sources
+            .stamp_scaled(self.current, source_scale, matrix);
 
         let mut converged = check_currents;
         for group in &mut self.groups {

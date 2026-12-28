@@ -15,10 +15,9 @@
 //!
 //! Only a committed point advances the histories. Every trial of a time
 //! point reads them through a shared reference: the iterations of the
-//! Newton loop, a rejected retry of another length, and the two half steps
-//! of the first-step check, for which the middle point stands in for the
-//! last accepted one between [`TransientAnalysis::stand_in_middle`] and
-//! [`TransientAnalysis::unstand_middle`].
+//! Newton loop, a rejected retry of another length, and the first-step
+//! check and the two passes across a jump all leave accepted history in
+//! place. Intermediate points are staged in separate buffers.
 
 use crate::mna::NO_SLOT;
 use crate::newton::block::{gather, predict_currents, Placed};
@@ -28,7 +27,7 @@ use crate::solver::{FactorizeError, SparseLu};
 use std::mem::swap;
 
 use super::charge::{ChargeHistory, Trial};
-use super::{Coefficients, Rule, TranError, TransientAnalysis};
+use super::{Coefficients, Rule, StepStart, TranError, TransientAnalysis};
 
 /// The Newton iterations one trial point may take: the oracle's `itl4`,
 /// its transient time-point iteration limit (ngspice-47 manual,
@@ -61,20 +60,19 @@ pub(super) struct Group<'a> {
     predicted: Vec<f64>,
     pub history: ChargeHistory,
     pub trial: Trial,
-    /// The accepted history while the half-step check stands its middle
-    /// point in for the last accepted one.
-    saved_history: ChargeHistory,
-    /// The trial of the whole step while that check runs.
-    saved_trial: Trial,
+    /// The history at a midpoint or between the two passes across a jump.
+    pub(super) staged_history: ChargeHistory,
+    /// The complete endpoint trial while the two half steps are being solved.
+    pub(super) whole_trial: Trial,
 }
 
 impl<'a> Group<'a> {
     pub(super) fn new(placed: Placed<'a>, rule: Rule) -> Self {
         let (terminals, lanes) = (placed.terminals, placed.lanes);
         let history = ChargeHistory::new(terminals, lanes, rule);
-        let saved_history = history.clone();
+        let staged_history = history.clone();
         let trial = Trial::new(terminals, lanes);
-        let saved_trial = trial.clone();
+        let whole_trial = trial.clone();
         let points = terminals * lanes;
         Self {
             placed,
@@ -83,9 +81,49 @@ impl<'a> Group<'a> {
             predicted: vec![0.0; points],
             history,
             trial,
-            saved_history,
-            saved_trial,
+            staged_history,
+            whole_trial,
         }
+    }
+
+    /// Charge states in the circuit equations for the step-doubling check.
+    /// Convert the voltage tolerance to coulombs with the largest terminal
+    /// capacitance in the row. The integrated current tolerance supplies
+    /// a floor even where the differential capacitance vanishes.
+    pub(super) fn charge_states(
+        &self,
+        vntol: f64,
+        current_floor: f64,
+    ) -> impl Iterator<Item = (f64, f64, f64, f64, Option<usize>)> + '_ {
+        let whole = self.whole_trial.charges();
+        let halves = self.trial.charges();
+        (0..self.placed.lanes).flat_map(move |lane| {
+            (0..self.placed.terminals).filter_map(move |row| {
+                let node = self.placed.node(lane, row);
+                if node == NO_SLOT {
+                    return None;
+                }
+                let capacitance = (0..self.placed.terminals)
+                    .map(|col| whole.capacitance(row, col, lane).abs())
+                    .fold(0.0, f64::max);
+                let old = self
+                    .history
+                    .accepted_charge(row, lane)
+                    .expect("seeded charge");
+                let q = whole.charge(row, lane);
+                let q_half = halves.charge(row, lane);
+                if capacitance == 0.0 && old == q && q == q_half {
+                    return None;
+                }
+                Some((
+                    old,
+                    q,
+                    q_half,
+                    (vntol * capacitance).max(current_floor),
+                    Some(node as usize),
+                ))
+            })
+        })
     }
 
     /// The index, in the assembly, of the instance of `lane`.
@@ -95,49 +133,20 @@ impl<'a> Group<'a> {
 }
 
 impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
-    /// Keeps the whole step's trial before the half steps of the
-    /// first-step check overwrite it.
-    pub(super) fn save_whole_trial(&mut self) {
-        for group in &mut self.groups {
-            group.saved_trial.clone_from(&group.trial);
-        }
-    }
-
-    /// Stands the middle point of the half-step check in for the last
-    /// accepted one: every history advances to the middle point's trial.
-    pub(super) fn stand_in_middle(&mut self) {
-        for group in &mut self.groups {
-            group.saved_history.clone_from(&group.history);
-            group.history.accept(&group.trial);
-        }
-    }
-
-    /// Ends the stand-in: the accepted history and the whole step's trial
-    /// are back, and the history's snapshot is the one the whole step's
-    /// trial was computed from.
-    pub(super) fn unstand_middle(&mut self) {
-        for group in &mut self.groups {
-            group.history.clone_from(&group.saved_history);
-            group.trial.clone_from(&group.saved_trial);
-        }
-    }
-
     /// Solves the point at `time` by the Newton iteration: the iterate
     /// starts from the guess in `solved`, and the converged point is left
     /// there with each group's trial at it. The linear part of the system
     /// is [`load`](TransientAnalysis::load)ed at every iteration, and the
-    /// blocks read their histories at `charge_time` with the companion of
-    /// order `order`: the point's own time, but the step of no length past
-    /// a jump for the point after it.
+    /// blocks use the same companion coefficients and starting point as
+    /// the linear elements, including the artificial duration at a jump.
     ///
     /// `Ok(None)` is a converged point and `Ok(Some(reason))` a trial the
     /// controller rejects; the error is the solver's own.
     pub(super) fn newton(
         &mut self,
         time: f64,
-        charge_time: f64,
         c: &Coefficients,
-        order: usize,
+        start: StepStart,
     ) -> Result<Option<Reason>, TranError> {
         for group in &mut self.groups {
             gather(
@@ -150,14 +159,12 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         }
         let mut check_currents = false;
         for _ in 0..TRIAL_ITERATIONS {
-            let Some(failure) = self.load_newton(time, charge_time, c, order, check_currents)?
-            else {
-                return Ok(None);
-            };
-            self.form_update();
-            if let Some(reason) = failure {
-                return Ok(Some(reason));
+            match self.load_newton(time, c, start, check_currents) {
+                Ok(true) => return Ok(None),
+                Err(reason) => return Ok(Some(reason)),
+                Ok(false) => {}
             }
+            self.form_update();
             if let Some(reason) = self.solve_update()? {
                 return Ok(Some(reason));
             }
@@ -167,29 +174,28 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             };
         }
         // The last allowed solve can still produce a valid candidate.
-        match self.load_newton(time, charge_time, c, order, true)? {
-            None => Ok(None),
-            Some(reason) => Ok(Some(reason.unwrap_or(Reason::IterationLimit))),
+        if !check_currents {
+            return Ok(Some(Reason::IterationLimit));
         }
+        Ok(match self.load_newton(time, c, start, true) {
+            Ok(true) => None,
+            Ok(false) => Some(Reason::IterationLimit),
+            Err(reason) => Some(reason),
+        })
     }
 
     /// Stamps the linear part at `time` and every block at its expansion
     /// point, and checks the previous tangent against the actual device
-    /// currents when the unknowns have settled. On a mismatch the matrix
-    /// is ready for the next solve.
-    ///
-    /// `Ok(None)` is a converged point; `Ok(Some(None))` a point that
-    /// needs another iteration; a device value that is not finite is
-    /// `Ok(Some(Some(reason)))`.
+    /// currents when the unknowns have settled. Returns true on convergence
+    /// and leaves the matrix ready for the next solve on a mismatch.
     fn load_newton(
         &mut self,
         time: f64,
-        charge_time: f64,
         c: &Coefficients,
-        order: usize,
+        start: StepStart,
         check_currents: bool,
-    ) -> Result<Option<Option<Reason>>, TranError> {
-        self.load(time, c);
+    ) -> Result<bool, Reason> {
+        self.load(time, c, start);
         let mut converged = check_currents;
         for group in &mut self.groups {
             let (terminals, lanes) = (group.placed.terminals, group.placed.lanes);
@@ -215,19 +221,23 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             // the new expansion point; the one before becomes history.
             swap(&mut group.present, &mut group.expansion);
 
-            group.history.linearize_at_order(
+            let history = match start {
+                StepStart::Accepted => &group.history,
+                StepStart::Staged => &group.staged_history,
+            };
+            history.linearize_with_companion(
                 group.placed.block,
-                charge_time,
+                time,
                 &group.expansion,
                 self.newton_options.gmin,
-                order,
+                Some([c.a0, c.a1, c.a2, c.kappa]),
                 &mut group.trial,
             );
             for lane in 0..lanes {
                 if !group.trial.is_finite(lane) {
-                    return Ok(Some(Some(Reason::NonFinite {
+                    return Err(Reason::NonFinite {
                         instance: Some(group.instance(lane)),
-                    })));
+                    });
                 }
             }
 
@@ -257,7 +267,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 }
             }
         }
-        Ok((!converged).then_some(None))
+        Ok(converged)
     }
 
     /// The right-hand side of the update, `b - J x`, for the iterate in
@@ -338,16 +348,13 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         Ok(settled)
     }
 
-    /// Makes the trial of each group the last accepted point. The point
-    /// after a source jump lies at the jump's `time` though its trial was
-    /// integrated past it; a breakpoint or a jump restarts the rule.
-    pub(super) fn accept_blocks(&mut self, time: f64, jumped: bool, restart: bool) {
+    /// Commits the endpoint trial against the history it was solved from.
+    pub(super) fn accept_blocks(&mut self, jumped: bool, restart: bool) {
         for group in &mut self.groups {
             if jumped {
-                group.history.accept_at(&group.trial, time);
-            } else {
-                group.history.accept(&group.trial);
+                swap(&mut group.history, &mut group.staged_history);
             }
+            group.history.accept(&group.trial);
             if restart {
                 group.history.restart();
             }

@@ -183,32 +183,12 @@ use super::operating_point::SetupError;
 /// The linearised device of every instance of a block, as the evaluator
 /// writes it: the currents into each terminal, and the conductances
 /// `g_ij = dI_i / dV_j`.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Linearized {
     terminals: usize,
     lanes: usize,
     current: Vec<f64>,
     conductance: Vec<f64>,
-}
-
-impl Clone for Linearized {
-    fn clone(&self) -> Self {
-        Self {
-            terminals: self.terminals,
-            lanes: self.lanes,
-            current: self.current.clone(),
-            conductance: self.conductance.clone(),
-        }
-    }
-
-    /// Keeps the buffers: an output copied over a run, as the saved trial
-    /// of a transient step is, allocates nothing.
-    fn clone_from(&mut self, source: &Self) {
-        self.terminals = source.terminals;
-        self.lanes = source.lanes;
-        self.current.clone_from(&source.current);
-        self.conductance.clone_from(&source.conductance);
-    }
 }
 
 impl Linearized {
@@ -293,19 +273,8 @@ impl Linearized {
 /// charge is zero, and in a transient analysis the current is the resistive
 /// part plus a companion model built from the charge and its history
 /// ([`capsaicin::transient::ChargeHistory`](crate::transient::ChargeHistory)).
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Charges(Linearized);
-
-impl Clone for Charges {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-
-    /// Keeps the buffers, as [`Linearized::clone_from`] does.
-    fn clone_from(&mut self, source: &Self) {
-        self.0.clone_from(&source.0);
-    }
-}
 
 impl Charges {
     /// A zeroed output for a block of `terminals` terminals and `lanes`

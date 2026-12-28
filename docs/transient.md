@@ -244,9 +244,9 @@ takes more steps than the waveform needs.
 1. Start at zero and restart at each source corner. Take two backward
    Euler steps before using order two. The first step has no predictor:
    solve it again as two half steps and take $E$ from twice the
-   difference of the two results, over the capacitor voltages and
-   inductor currents, each weighted by the larger of its old and new
-   magnitude. The whole step is the one kept. Other unknowns are left out
+   difference of the two results, over the capacitor voltages, inductor
+   currents and block terminal charges, weighted by the larger of each
+   state’s old and new magnitudes. The whole step is the one kept. Other unknowns are left out
    because a jump forced by an inconsistent initial state does not shrink
    with the step. A step too short to halve is accepted unchecked. The
    second step has a linear predictor. When a source jumps just after a
@@ -300,9 +300,10 @@ instances, or an instance in no block, with the `SetupError` of the
 operating point ([`newton.md`](newton.md)), as `TranError::OperatingPoint`.
 
 **Startup.** Without `uic`, the initial point is the nonlinear operating
-point at the sources' DC values: the iteration of
-[`newton.md`](newton.md) with its stepping aids, solved once per run by
-the dense `LinearSolver` it is written on. The charge of every block is
+point with each source at its waveform value at time zero, or its DC
+value when it has no waveform. The Newton solver uses those values on
+every path, scaling them during source stepping. It runs once with the
+dense `LinearSolver` described in [`newton.md`](newton.md). The charge of every block is
 then seeded at the converged voltages, as an operating point where the
 derivative of a charge is zero whatever the charge is. The block's
 resistive part is evaluated with the circuit's `gmin`, so a block whose
@@ -334,34 +335,39 @@ oracle's does, and a block without one, as an ideal Shockley diode far
 into conduction is, needs the step cut until the iteration's walk down
 by a thermal voltage a round reaches the solution in ten.
 
-**Accepted history.** Only a committed point advances a block's history:
-the iterations of one trial, a rejected retry of another length and the
-two half steps of a first-step check all read the same accepted snapshot.
-The check stands its middle point in for the last accepted one, which
-copies each history into a second set of buffers; the copy keeps the
-buffers it has, so the check allocates nothing. A rejected trial leaves
-the accepted time, the solution, the element histories and the block
-histories as they were: the point a retry accepts is the one a run cut to
-the retry's time from the same state accepts, bit for bit.
+**Accepted history.** Each Newton trial reads the history of its starting
+point. The first-step check saves the whole endpoint trial before solving
+either half. The second half reads a staged copy of the midpoint history.
+If the check passes, the controller commits the whole endpoint's voltage,
+charge and derivative together. Both passes across a source jump also use
+staged histories. A failed pass leaves the accepted solution and histories
+available for a retry. The staging buffers are allocated once per run.
 
-**Error control.** The estimate is the same weighted RMS norm over every
-unknown, a block's nodes with the rest, so a voltage-dependent charge
-cuts and grows the step through its node. The first-step check of a
-restart weighs the capacitor voltages and inductor currents alone; a
-circuit whose state is a block's charge alone passes it unchecked, and
-the next step's predictor is its first check. The rule of each block
-restarts at order one where the controller does, and a retry after a
-rejection integrates the block's charge at order one too, from the same
-two accepted points, through `linearize_at_order`. The convergence of the
-iteration is within the card's tolerances, so right after a corner,
+**Error control.** With a predictor, the controller weighs the correction
+of every unknown, including each block node. At startup and after a
+restart it compares a backward Euler step with two half steps. The norm
+includes the built-in capacitor voltages and inductor currents and the
+terminal charges that enter the circuit equations. For a block charge
+`Q_i`, the absolute tolerance in coulombs is the larger of
+`vntol * max_j |dQ_i/dV_j|` at the whole endpoint and `h * abstol` over
+the step. The relative term uses the larger magnitude of the accepted
+and whole-step charges. A terminal with constant charge and zero
+differential capacitance contributes no state to the norm. On a retry,
+the linear and block companions both use backward Euler.
+
+The iteration converges within the card's tolerances, so right after a corner,
 where the correction the estimate weighs is of `vntol`, the estimate
 carries the iteration's own error as well: the step sequence of a block
 that stands for a linear capacitor agrees with the linear circuit's to
 that extent, and the solutions at the times the two share agree within
-the card's tolerance. A source jump at a breakpoint is the limit of a
-step of no length past it, two Newton solves with every state held, as a
-linear circuit's is: the point published at the jump holds the values from
-before it, and the history accepts that point at the jump's time.
+the card's tolerance.
+
+At a discontinuity the step integrates up to the jump with the old
+source values. Two Newton solves then use the new source values at the
+jump time. Both use the same backward Euler duration as the linear
+stamps, `1e-10 * max_step`. The duration enters the coefficients directly
+and can be smaller than the spacing of representable timestamps. The
+second pass supplies the published point and the history for the restart.
 
 The generated devices take this path as any block does:
 `capsaicin-verilog-a-devices/tests/transient_circuit.rs` runs the
@@ -411,7 +417,7 @@ signal of the decks with blocks.
 
 The decks with device blocks are under `capsaicin/tests/transient_nonlinear_decks`,
 regenerated the same way and compared by
-`cargo test -p capsaicin --test transient_nonlinear_oracle`. Each circuit
+`CAPSAICIN_TRAN_PRINT_DEVIATION=1 cargo test -p capsaicin --test transient_nonlinear_oracle -- --nocapture`. Each circuit
 is built here from the blocks in `tests/common` and placed with
 `with_blocks`. All three carry `reltol=1e-6 vntol=1e-9 abstol=1e-15` and
 their `Tran` here the same: at the defaults the integration error of
@@ -421,9 +427,9 @@ bound interpolation alone. The largest differences over both methods:
 
 | Deck | `atol` / `rtol` | Reason |
 |---|---|---|
-| `rectifier-rc-load` | 1e-4 / 1e-3, current 1e-8 / 0.2 | The sine sampled off the grid differs by up to 98 µV on the input. The output and the source current, which rise six decades at each turn-on, differ by up to 0.88 mV and 0.14 mA where the diode conducts; the current's relative term covers its peaks, and the absolute floor its zeros. |
-| `diode-clamp-pulse` | 5e-4 / 1e-3, current 1e-6 / 1e-3 | The 1 µs edges move the input by 10 V: the output differs by up to 0.75 mV and the source current by 0.75 µA, under 0.3% of a 25 ns step's change, at the output's zero crossings. |
-| `nonlinear-charge-bias` | 1e-6 / 1e-3, current 1e-8 / 1e-3, charge 1e-15 / 1e-3 | The 10 µs edges: the output differs by up to 0.17 mV, the charge by 1.1 pC and the source current by 17 nA, none above 1e-4 relative. The initial point, 1.98 V and 5.9 nC, is the operating point. |
+| `rectifier-rc-load` | 1e-4 / 1e-3, current 1e-8 / 0.2 | The sine sampled off the grid differs by up to 99 µV on the input. The output and the source current, which rise six decades at each turn-on, differ by up to 0.89 mV and 0.142 mA where the diode conducts; the current's relative term covers its peaks, and the absolute floor its zeros. |
+| `diode-clamp-pulse` | 5e-4 / 1e-3, current 1e-6 / 1e-3 | The 1 µs edges move the input by 10 V. The output differs by up to 0.751 mV and the source current by 0.751 µA at the output's zero crossings. |
+| `nonlinear-charge-bias` | 1e-6 / 1e-3, current 1e-8 / 1e-3, charge 1e-15 / 1e-3 | The 10 µs edges: the output differs by up to 0.132 mV, the charge by 0.85 pC and the source current by 13.2 nA. Although the source is specified as 0 V DC, the initial solution follows the 2 V waveform and stores 5.9 nC at 1.98 V. |
 
 The oracle expands a behavioural capacitor into an internal inductor
 whose current is the charge and a node whose voltage is its current; the

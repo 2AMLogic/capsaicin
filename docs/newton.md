@@ -10,7 +10,8 @@ needs, so that solver plugs in through an adapter. Everything below was
 written and measured on 2026-12-16 against the pinned oracle, ngspice-47.
 The [transient analysis](transient.md#circuits-with-device-blocks) runs
 the same iteration at every time point over the same placement (#541),
-and takes its initial point from this page's `OperatingPoint`.
+and takes its initial point from this page's `OperatingPoint` with the
+independent sources evaluated at time zero.
 
 ## The iteration
 
