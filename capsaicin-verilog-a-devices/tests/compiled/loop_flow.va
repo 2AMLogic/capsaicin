@@ -1,0 +1,33 @@
+`include "disciplines.va"
+
+// The loop and the source equation share V(k). The forward read depends
+// only on the source equation. Declaring the voltage branch earlier changes
+// where its input first appears in the graph.
+`define LOOP_FLOW_ANALOG \
+  real sum; integer i; \
+  analog begin \
+    I(o) <+ I(src); \
+    sum = 0; i = 0; \
+    while (i < 2) begin \
+      sum = sum + V(k); \
+      i = i + 1; \
+    end \
+    I(aux) <+ 1m * sum; \
+    I(src) <+ 1m * V(k); \
+  end
+
+module loop_flow(o, q, k, aux);
+  inout o, q, k, aux;
+  electrical o, q, k, aux;
+  branch (q) src;
+  `LOOP_FLOW_ANALOG
+endmodule
+
+module declared_loop_flow(o, q, k, aux);
+  inout o, q, k, aux;
+  electrical o, q, k, aux;
+  branch (q) src;
+  branch (k) unused;
+  `LOOP_FLOW_ANALOG
+endmodule
+`undef LOOP_FLOW_ANALOG

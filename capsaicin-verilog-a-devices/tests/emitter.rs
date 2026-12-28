@@ -20,13 +20,17 @@ const ELECTRICAL: &str = "\
 /// The module `m(p, n)` of `electrical` nets with `items` and the analog
 /// block `analog`, lowered.
 fn lowered(items: &str, analog: &str) -> Model {
+    lowered_with_ports("p, n", items, analog)
+}
+
+fn lowered_with_ports(ports: &str, items: &str, analog: &str) -> Model {
     let mut files = MemProvider::new();
     files.add("disciplines.va", ELECTRICAL);
     let stream = Preprocessor::new(Config::default(), Box::new(files))
         .preprocess_str(
             "m.va",
             &format!(
-                "`include \"disciplines.va\"\nmodule m(p, n);\n  inout p, n;\n  electrical p, n;\n{items}\n  analog begin\n{analog}\n  end\nendmodule\n"
+                "`include \"disciplines.va\"\nmodule m({ports});\n  inout p, n;\n  electrical p, n;\n{items}\n  analog begin\n{analog}\n  end\nendmodule\n"
             ),
         )
         .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
@@ -167,11 +171,14 @@ fn the_capacitor_is_emitted_with_its_charge_beside_its_resistive_part() {
 
 #[test]
 fn an_internal_net_is_a_terminal_after_the_ports() {
-    // A voltage probe on an internal net gives it a terminal, whose
-    // potential the circuit supplies.
+    // The shunt supplies the internal net's KCL row. Either orientation
+    // of its voltage probe reads the resulting terminal.
     for probe in ["V(x, n)", "V(p, x)"] {
         let text = capsaicin_verilog_a::emit(
-            &mut lowered("electrical x;", &format!("I(p, n) <+ {probe};")),
+            &mut lowered(
+                "electrical x;",
+                &format!("I(x) <+ V(x)/1k; I(p, n) <+ {probe};"),
+            ),
             "m.va",
         )
         .unwrap();
@@ -275,19 +282,40 @@ fn a_zero_potential_contribution_is_bound_per_instance() {
     assert!(!text.contains("collapsed"), "{text}");
 }
 
-/// Terminals that shorts join only to each other are tied to a port; a
-/// chain that reaches a terminal the equations hold is left as it is.
 #[test]
-fn floating_terminals_are_tied_to_a_port() {
-    use capsaicin_verilog_a_devices::support::tie_floating;
+fn shorts_through_eliminated_nets_connect_only_retained_terminals() {
+    use capsaicin_verilog_a_devices::support::project_shorts;
+    // The first two paths join terminals; the disconnected pair and the
+    // dangling short each add no connection. Reverse the order as well.
+    let edges = [(2, 6), (4, 5), (5, 2), (0, 4), (7, 8), (1, 9), (3, 6)];
     assert_eq!(
-        tie_floating(vec![(2, 3)], &[2, 3, 4]),
-        [(2, 3), (0, 2), (0, 4)]
+        project_shorts("m", 4, edges.into_iter(), &[]).unwrap(),
+        [(2, 0), (3, 0)]
     );
     assert_eq!(
-        tie_floating(vec![(2, 3), (1, 3)], &[2, 3]),
-        [(2, 3), (1, 3)]
+        project_shorts("m", 4, edges.into_iter().rev(), &[]).unwrap(),
+        [(2, 0), (3, 0)]
     );
+}
+
+#[test]
+fn a_domain_check_on_an_undetermined_private_potential_names_the_probe() {
+    for ports in ["p, n", "n, p"] {
+        let mut model = lowered_with_ports(
+            ports,
+            "electrical x; real y;",
+            "y = sqrt(1.0 - V(x)*V(x)); I(p,n) <+ V(p,n)/1k;",
+        );
+        let probe = model
+            .voltages
+            .iter()
+            .find(|v| model.nets[v.plus].name == "x")
+            .unwrap();
+        let site = probe.site.clone();
+        let error = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap_err();
+        assert_eq!(error.site().unwrap(), site);
+        assert!(error.to_string().contains("internal net 'x'"), "{error}");
+    }
 }
 
 #[test]

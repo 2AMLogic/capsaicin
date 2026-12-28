@@ -190,7 +190,7 @@ fn to_integer_value(x: f64) -> Option<i32> {
     i32::try_from(rounded as i128).ok()
 }
 
-/// Why a parameter did not bind. Every variant names the parameter.
+/// Why a generated instance or a column of instances could not bind.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum BindError {
@@ -257,6 +257,18 @@ pub enum BindError {
         module: &'static str,
         /// The parameter.
         parameter: String,
+    },
+    /// A voltage probe observes a private net with no stamp or active
+    /// short to determine its potential.
+    UndeterminedPotential {
+        /// The module.
+        module: &'static str,
+        /// The private net.
+        net: &'static str,
+        /// Source file ID of the voltage probe.
+        file: u32,
+        /// Byte offset of the probe in that file.
+        byte: u32,
     },
     /// A column of the block has another length than the temperature column.
     Length {
@@ -354,6 +366,9 @@ impl std::error::Error for BindError {}
 impl fmt::Display for BindError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::UndeterminedPotential { module, net, file, byte } => write!(
+                f, "{module}: a voltage probe reads the undetermined potential of internal net '{net}' (source file {file}, byte {byte})"
+            ),
             Self::UnknownParameter { module, parameter } => {
                 write!(f, "{module} has no parameter '{}'", parameter)
             }
@@ -541,29 +556,61 @@ pub fn atan2(x: f64, y: f64) -> f64 {
     }
 }
 
-/// Adds to `shorts` what gives every terminal of `floating`, which no
-/// equation of the model holds, a node the equations do: each one that no
-/// chain of shorts joins to another terminal is shorted to terminal 0, a
-/// port. It then costs no unknown, and no current or charge reads it.
-pub fn tie_floating(mut shorts: Vec<(usize, usize)>, floating: &[usize]) -> Vec<(usize, usize)> {
-    for &terminal in floating {
-        let mut joined = vec![terminal];
-        let mut next = 0;
-        while let Some(&at) = joined.get(next) {
-            next += 1;
-            for &(a, b) in &shorts {
-                for (from, to) in [(a, b), (b, a)] {
-                    if from == at && !joined.contains(&to) {
-                        joined.push(to);
-                    }
-                }
+/// Shorts between the retained terminals of a lane. Indices at or above
+/// `terminals` are private endpoints used only by shorts. A path through
+/// those endpoints connects its visible terminals, even when no individual
+/// short directly joins two of them. Each probe-only terminal needs a path
+/// to a terminal with a physical connection. Its probe supplies the error
+/// position if the chosen topology leaves it undetermined.
+pub fn project_shorts(
+    module: &'static str,
+    terminals: usize,
+    shorts: impl Iterator<Item = (usize, usize)>,
+    probes: &[(usize, &'static str, u32, u32)],
+) -> Result<Vec<(usize, usize)>, BindError> {
+    let mut parents: Vec<_> = (0..terminals).collect();
+    fn root(parents: &mut [usize], mut at: usize) -> usize {
+        while parents[at] != at {
+            parents[at] = parents[parents[at]];
+            at = parents[at];
+        }
+        at
+    }
+    for (a, b) in shorts {
+        parents.extend(parents.len()..=a.max(b));
+        let a = root(&mut parents, a);
+        let b = root(&mut parents, b);
+        parents[a.max(b)] = a.min(b);
+    }
+    // A component containing any retained terminal has a retained
+    // representative, because we joined each larger root to the smaller.
+    let roots: Vec<_> = (0..terminals).map(|at| root(&mut parents, at)).collect();
+    if !probes.is_empty() {
+        let mut held = vec![true; terminals];
+        for &(at, ..) in probes {
+            held[at] = false;
+        }
+        for (at, &component) in roots.iter().enumerate() {
+            if held[at] {
+                held[component] = true;
             }
         }
-        if joined.iter().all(|at| floating.contains(at)) {
-            shorts.push((0, terminal));
+        for &(at, net, file, byte) in probes {
+            if !held[roots[at]] {
+                return Err(BindError::UndeterminedPotential {
+                    module,
+                    net,
+                    file,
+                    byte,
+                });
+            }
         }
     }
-    shorts
+    Ok(roots
+        .into_iter()
+        .enumerate()
+        .filter(|(at, root)| at != root)
+        .collect())
 }
 
 /// The value of a select: `then` unless the condition is zero.

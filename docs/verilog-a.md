@@ -1043,7 +1043,9 @@ per instance. The circuit-facing contribution applies the multiplier once
 (LRM 6.3.6). A dependency cycle between flow equations, or a flow the
 circuit determines for a probe, a potential source or a port branch,
 produces a positioned `implicit_equation` diagnostic. So does a read in or
-through a `while` loop of a contribution written after the loop's nodes.
+through a `while` loop if resolving the read would split the loop's
+computations. A voltage input shared with an independent flow equation
+can be evaluated before the loop, wherever the source first names it.
 `ddx` of an expression that reads a flow is `unsupported_operation`: the
 flow is a probe of its own, which `ddx` holds fixed (LRM 4.5.6), and the
 graph keeps no node for it apart from its branch equation.
@@ -1471,8 +1473,9 @@ One module gives three types, named after it in upper camel case
 
 The first `PORTS` terminals of the block are the ports of the module, in
 its order. The remaining terminals are the internal nets used by the
-equations, the gmin stamps or the shorts, in declaration order. An
-unused branch declaration adds no terminal. `Block::ports` states
+equations, gmin stamps or statement checks, in declaration order. A
+private net mentioned only by a discarded voltage read or a short adds
+no terminal. `Block::ports` states
 how many leading terminals are ports, and `TERMINAL_NAMES` names every
 terminal. A terminal reads its net's potential and writes into it the
 current out of the net as [`Model::currents`] gives it, positive into the
@@ -1489,6 +1492,14 @@ an analysis, so it cannot decide a short. Each pair in `Block::shorts(lane)`
 identifies two terminals that must share a circuit node. The pair is
 symmetric and the circuit chooses the shared node before assembly. The
 short then has zero voltage drop and needs no additional unknown.
+A chain of active shorts through eliminated private nets still joins the
+retained terminals at its ends. A check such as `sqrt(1 - V(x)*V(x))`
+requires a value for `x` even when its result is discarded. Reading
+a private net supplies no Kirchhoff current equation for it. If the
+net has no stamp of its own and no short can supply its potential,
+the emitter diagnoses the voltage probe. Otherwise instance binding
+checks that the active shorts connect the probe-only net to a port
+or stamped net and reports the probe position if they do not.
 `OperatingPoint::block` returns a setup error if either terminal is
 missing or the terminals connect to distinct nodes.
 
@@ -1761,6 +1772,13 @@ cp "$fixture/flow_reads.sp" "$out/"
 (cd "$out" && ../../tools/oracle/ngspice -b flow_reads.sp)
 cargo test -p capsaicin-verilog-a-devices --test compiled
 ```
+
+The companion `loop_flow.va` and `loop_flow.sp` use the same commands with
+`loop_flow` in place of `flow_reads`. A loop and a forward flow equation
+share the input `V(k)`. At 1 V the oracle gives 1 mA at each flow output
+and 2 mA at the loop output with either declaration order. The compiled
+test checks each current to 1e-15 A and each slope with respect to `k`
+to 1e-15 S.
 
 The capacitor has one transient deck, in `tests/transient_decks/` beside
 them, which `tests/transient_oracle.rs` compares:

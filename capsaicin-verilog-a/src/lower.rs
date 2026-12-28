@@ -4720,8 +4720,13 @@ impl<'a, 'b> ModelRun<'a, 'b> {
 
         let mapped = |id: NodeId| remapped[id.index()].expect("resolved graph");
         // A loop is evaluated as the run of nodes from its first to itself,
-        // so the reordering must keep each run together. A flow read is left
-        // out: it may stand for a node computed before its loop.
+        // so its operations must stay together. A flow read can resolve to
+        // an earlier expression. A model input is shared by its users
+        // regardless of where it was first named: it can move out of a loop
+        // without moving any computation or loop-carried state.
+        let scope_bound = |at: usize| {
+            deferred[at].is_none() && !matches!(old.nodes()[at].kind, NodeKind::Input(_))
+        };
         for (index, node) in old.nodes().iter().enumerate() {
             let NodeKind::Loop(this) = &node.kind else {
                 continue;
@@ -4729,15 +4734,13 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             let new = |at: usize| mapped(NodeId::from_index(at)).index();
             let end = mapped(NodeId::from_index(index));
             let first = (this.first..=index)
-                .filter(|&at| deferred[at].is_none())
+                .filter(|&at| scope_bound(at))
                 .map(new)
                 .min()
                 .expect("a loop has its own node");
-            let apart = (0..old.len())
-                .filter(|&at| deferred[at].is_none())
-                .any(|at| {
-                    (this.first..=index).contains(&at) != (first..=end.index()).contains(&new(at))
-                });
+            let apart = (0..old.len()).filter(|&at| scope_bound(at)).any(|at| {
+                (this.first..=index).contains(&at) != (first..=end.index()).contains(&new(at))
+            });
             if apart {
                 self.report(
                     DiagnosticKind::ImplicitEquation,

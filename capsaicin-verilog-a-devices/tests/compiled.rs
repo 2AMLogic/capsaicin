@@ -49,6 +49,11 @@ fn execute_freshly_emitted_devices() {
         include_str!("compiled/flow_reads.expected"),
     )
     .unwrap();
+    fs::write(
+        fixtures.join("loop_flow.va"),
+        include_str!("compiled/loop_flow.va"),
+    )
+    .unwrap();
     // Both the include path and define are required to read these modules.
     let source = "test's\nmodels.va";
     fs::write(
@@ -93,8 +98,11 @@ fn execute_freshly_emitted_devices() {
         ("switch_back", "switch_back"),
         ("local_short", "local_short"),
         ("off_short", "off_short"),
+        ("checked_short", "checked_short"),
         ("discarded_read", "discarded_read"),
         ("flow_reads", "flow_reads"),
+        ("loop_flow", "loop_flow"),
+        ("declared_loop_flow", "declared_loop_flow"),
         ("series", "series"),
         ("sense", "sense"),
         ("loop_inputs", "loop_inputs"),

@@ -21,8 +21,11 @@ pub mod junction;
 pub mod logarithm;
 pub mod local_short;
 pub mod off_short;
+pub mod checked_short;
 pub mod discarded_read;
 pub mod loop_inputs;
+pub mod loop_flow;
+pub mod declared_loop_flow;
 pub mod multiplied;
 pub mod nested;
 pub mod noise_first;
@@ -789,6 +792,25 @@ fn flow_reads_match_the_oracle_at_every_statement_position_and_multiplier() {
     }
 }
 
+/// Currents from ngspice 47 and OpenVAF-r (loop_flow.sp), at k = 1 V.
+#[test]
+fn a_forward_flow_and_an_independent_loop_share_a_voltage() {
+    let instance = loop_flow::LoopFlowInstance::bind(300.0, &[]).unwrap();
+    let implicit = loop_flow::LoopFlow::from_instances(&[instance]).unwrap();
+    let instance = declared_loop_flow::DeclaredLoopFlowInstance::bind(300.0, &[]).unwrap();
+    let declared = declared_loop_flow::DeclaredLoopFlow::from_instances(&[instance]).unwrap();
+    let bias = [0.0, 0.0, 1.0, 0.0];
+    for (name, block) in [("loop_flow", &implicit as &dyn Block), ("declared_loop_flow", &declared)] {
+        compare(&mut model(name), block, &[&bias], &[vec![]], Constants::LRM);
+        let mut out = Linearized::new(4, 1);
+        block.evaluate(&bias, 0.0, &mut out);
+        for (terminal, expected) in [1e-3, 1e-3, 0.0, 2e-3].into_iter().enumerate() {
+            assert!((out.current(terminal, 0) - expected).abs() <= 1e-15);
+            assert!((out.conductance(terminal, 2, 0) - expected).abs() <= 1e-15);
+        }
+    }
+}
+
 #[test]
 fn the_last_source_type_wins_and_unused_branches_add_no_terminal() {
     use switch_back::{SwitchBack, SwitchBackInstance};
@@ -818,13 +840,12 @@ fn a_localparam_can_be_called_shorts_and_a_short_can_supply_a_terminal() {
     use local_short::{LocalShort, LocalShortInstance};
     let instance = LocalShortInstance::bind(300.0, &[]).unwrap();
     let block = LocalShort::from_instances(&[instance]).unwrap();
-    assert_eq!(LocalShort::TERMINAL_NAMES, ["p", "n", "x"]);
-    assert_eq!(block.shorts(0), &[(0, 2)]);
+    assert_eq!(LocalShort::TERMINAL_NAMES, ["p", "n", "y"]);
+    assert_eq!(block.shorts(0), &[(2, 0)]);
 }
 
-/// A private node that no equation holds in a lane is shorted to a port
-/// there, so it adds no unknown and no row of zeros: the circuit solves as
-/// the 1 kOhm resistor the module is, whether its short holds or not.
+/// Both settings of the private short and an unobserved voltage read
+/// leave a two-terminal resistor, with no matrix row for the unused net.
 #[test]
 fn a_private_node_no_equation_holds_costs_no_unknown() {
     use discarded_read::{DiscardedRead, DiscardedReadInstance};
@@ -832,42 +853,53 @@ fn a_private_node_no_equation_holds_costs_no_unknown() {
     let off = OffShortInstance::bind(300.0, &[]).unwrap();
     let on = OffShortInstance::bind(300.0, &[("ena", 1.into())]).unwrap();
     let shorts = OffShort::from_instances(&[off, on]).unwrap();
-    assert_eq!(shorts.shorts(0), &[(0, 2)]);
-    assert_eq!(shorts.shorts(1), &[(2, 1)]);
     let read = DiscardedReadInstance::bind(300.0, &[]).unwrap();
     let read = DiscardedRead::from_instances(&[read]).unwrap();
-    assert_eq!(read.shorts(0), &[(0, 2)]);
-    let cases: [(&dyn Block, usize, [&str; 3]); 3] = [
-        (&shorts, 0, ["o", "q", "o"]),
-        (&shorts, 1, ["o", "q", "q"]),
-        (&read, 0, ["o", "q", "o"]),
-    ];
-    for (block, lane, nodes) in cases {
-        let mut circuit = Circuit::new();
-        circuit
-            .voltage_source("vo", "o", "0", 0.0)
-            .voltage_source("vq", "q", "0", 1.0)
-            .nonlinear("x", nodes);
-        if block.shorts(0) != block.shorts(lane) {
-            circuit.nonlinear("off", ["o", "q", "o"]);
-        }
-        let assembly = circuit.assemble().unwrap();
-        let options = Options {
-            gmin: 0.0,
-            ..Options::default()
-        };
-        let mut op = OperatingPoint::new(&assembly, &options);
-        let x = assembly.nonlinear.find("x").unwrap();
-        let mut instances = vec![x];
-        let mut current = 1e-3;
-        if let Some(off) = assembly.nonlinear.find("off") {
-            instances.insert(0, off);
-            current += 1e-3;
-        }
-        op.block(block, &instances).unwrap();
-        op.solve().unwrap();
-        assert!((op.branch_current("vq").unwrap() + current).abs() <= 1e-15);
+    assert_eq!(OffShort::TERMINAL_NAMES, ["o", "q"]);
+    assert_eq!(DiscardedRead::TERMINAL_NAMES, ["o", "q"]);
+    assert!(shorts.shorts(0).is_empty() && shorts.shorts(1).is_empty());
+    assert!(read.shorts(0).is_empty());
+    // The discarded arithmetic needs no potential for x. Its guard still
+    // executes and rejects a negative voltage at q.
+    let mut out = Linearized::new(2, 1);
+    read.evaluate(&[0.0, -1.0], 0.0, &mut out);
+    assert!(out.current(1, 0).is_nan());
+
+    let mut circuit = Circuit::new();
+    for (source, instance) in [("v1", "off"), ("v2", "on"), ("v3", "read")] {
+        circuit.voltage_source(source, source, "0", 2.0)
+            .nonlinear(instance, ["0", source]);
     }
+    let assembly = circuit.assemble().unwrap();
+    let options = Options { gmin: 0.0, ..Options::default() };
+    let mut op = OperatingPoint::new(&assembly, &options);
+    let instance = |name| assembly.nonlinear.find(name).unwrap();
+    op.block(&shorts, &[instance("off"), instance("on")]).unwrap();
+    op.block(&read, &[instance("read")]).unwrap();
+    op.solve().unwrap();
+    for source in ["v1", "v2", "v3"] {
+        assert!((op.branch_current(source).unwrap() + 2e-3).abs() <= 1e-15);
+    }
+}
+
+#[test]
+fn an_observed_short_endpoint_uses_its_actual_connection_in_each_lane() {
+    use checked_short::{CheckedShort, CheckedShortInstance};
+    let source = include_str!("../fixtures/models.va");
+    let offset = source.find("V(x)*V(x)").unwrap() + "V(".len();
+    assert!(matches!(CheckedShortInstance::bind(300.0, &[]),
+        Err(BindError::UndeterminedPotential { module: "checked_short", net: "x", byte, .. })
+            if byte as usize == offset));
+
+    let connected = CheckedShortInstance::bind(300.0, &[("connected", 1.into())]).unwrap();
+    let block = CheckedShort::from_instances(&[connected]).unwrap();
+    assert_eq!(CheckedShort::TERMINAL_NAMES, ["n", "p", "x"]);
+    assert_eq!(block.shorts(0), &[(2, 1)]);
+    let mut out = Linearized::new(3, 1);
+    block.evaluate(&[0.0, 0.5, 0.5], 0.0, &mut out);
+    assert!((out.current(1, 0) - 0.5e-3).abs() <= 1e-15);
+    block.evaluate(&[0.0, 2.0, 2.0], 0.0, &mut out);
+    assert!(out.current(1, 0).is_nan());
 }
 
 /// The two instances of one model, one shorted and one resistive, solve as

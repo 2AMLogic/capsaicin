@@ -56,10 +56,9 @@
 //! shorts its endpoints in each instance where that path is selected.
 //! The block states each lane's shorts through
 //! [`Block::shorts`](capsaicin::newton::Block::shorts), and the circuit
-//! gives the two terminals one node. An internal terminal that no current
-//! or charge equation reaches, as one only a short that does not hold or a
-//! discarded read names, is shorted to the first port in each instance
-//! where no chain of shorts joins it to a terminal the equations hold.
+//! gives the two terminals one node. Nets used only to connect shorts
+//! are removed after their connections have been carried through to the
+//! terminals. A discarded voltage read alone needs no terminal.
 //!
 //! What the emitter refuses, with the construct and its site named: a port
 //! that is not `inout`, a module with no port, a collapse decided by a
@@ -198,7 +197,7 @@ pub fn emit_with_options(
         model,
         terminals: Vec::new(),
         terminal: Vec::new(),
-        floating: Vec::new(),
+        probe_nets: Vec::new(),
         needed: Vec::new(),
         needed_charge: Vec::new(),
         flow_nodes: Vec::new(),
@@ -302,8 +301,9 @@ struct Emitter<'a> {
     terminals: Vec<usize>,
     /// The terminal of each net: its index when it is one.
     terminal: Vec<Option<usize>>,
-    /// The terminals no equation holds, which every instance shorts.
-    floating: Vec<usize>,
+    /// Observed private nets with no current or charge stamp of their own.
+    /// An active short must connect each to a port or a stamped net.
+    probe_nets: Vec<(usize, crate::source::Span)>,
     /// The nodes `evaluate` reads.
     needed: Vec<bool>,
     /// The nodes `evaluate_charge` reads.
@@ -480,83 +480,62 @@ impl Emitter<'_> {
             })
     }
 
-    /// Whether an instance states shorts: it binds a zero potential
-    /// contribution, or has a terminal no equation holds.
     fn has_shorts(&self) -> bool {
-        !self.model.collapses.is_empty() || !self.floating.is_empty()
+        !self.model.collapses.is_empty()
     }
 
-    /// The internal terminals whose net no current or charge equation
-    /// reaches: none leaves it, none reads its potential and no `gmin` is
-    /// stamped on it. A lane that does not short such a terminal to one the
-    /// equations hold would give the circuit a row of zeros.
-    fn find_floating(&mut self) {
-        let mut anchored = self
-            .model
-            .currents
-            .iter()
-            .map(Option::is_some)
-            .collect::<Vec<_>>();
-        let mut pending = self.roots().chain(self.charge_roots()).collect::<Vec<_>>();
-        pending.extend(self.gmin_branches().iter().map(|branch| branch.2));
-        let mut seen = vec![false; self.model.graph.len()];
-        while let Some(id) = pending.pop() {
-            if std::mem::replace(&mut seen[id.index()], true) {
-                continue;
-            }
-            let node = self.model.graph.node(id);
-            if let NodeKind::Input(Input::Voltage(k)) = node.kind {
-                let voltage = &self.model.voltages[k];
-                anchored[voltage.plus] = true;
-                if let Some(minus) = voltage.minus {
-                    anchored[minus] = true;
-                }
-            }
-            node.kind.each_operand(|operand| pending.push(operand));
+    /// The ports, followed by internal nets used by a stamp or evaluation.
+    /// A private net used only as the endpoint of a short is eliminated at
+    /// bind time, when we know which paths connect the retained terminals.
+    fn find_terminals(&mut self) -> Result<(), EmitError> {
+        // Only ports and nets with a KCL stamp have a circuit connection
+        // of their own. Reading a potential never supplies its matrix row.
+        let mut used: Vec<_> = self.model.currents.iter().map(Option::is_some).collect();
+        for &net in &self.model.ports {
+            used[net] = true;
         }
-        self.floating = (self.model.ports.len()..self.terminals.len())
-            .filter(|&index| !anchored[self.terminals[index]])
-            .collect();
-    }
-
-    /// The ports come first. Internal terminals are the nodes of the
-    /// current and charge equations, their voltage inputs and gmin stamps,
-    /// and the endpoints of bound shorts. A declaration alone adds no row.
-    fn find_terminals(&mut self) {
-        let mut touches = self
-            .model
-            .currents
-            .iter()
-            .map(Option::is_some)
-            .collect::<Vec<_>>();
-        for voltage in &self.model.voltages {
-            if self.is_needed(voltage.node.index()) {
-                touches[voltage.plus] = true;
-                if let Some(minus) = voltage.minus {
-                    touches[minus] = true;
-                }
-            }
-        }
+        let mut short_endpoint = vec![false; used.len()];
         for collapse in &self.model.collapses {
             let branch = &self.model.branches[collapse.branch];
-            touches[branch.plus] = true;
+            short_endpoint[branch.plus] = true;
             if let Some(minus) = branch.minus {
-                touches[minus] = true;
+                short_endpoint[minus] = true;
+            }
+        }
+        for voltage in &self.model.voltages {
+            if !self.is_needed(voltage.node.index()) {
+                continue;
+            }
+            for net in [Some(voltage.plus), voltage.minus].into_iter().flatten() {
+                if used[net] {
+                    continue;
+                }
+                // A probe without any possible short is already undetermined.
+                // Otherwise check its actual connection when the lane binds.
+                if !short_endpoint[net] {
+                    return Err(self.unsupported(
+                        format!(
+                            "a voltage probe reads the undetermined potential of internal net '{}'",
+                            self.model.nets[net].name
+                        ),
+                        &voltage.site,
+                    ));
+                }
+                self.probe_nets.push((net, voltage.site.start));
+                used[net] = true;
             }
         }
         self.terminals.clone_from(&self.model.ports);
         self.terminals.extend(
-            touches
-                .into_iter()
-                .enumerate()
-                .filter_map(|(net, touched)| {
-                    (touched && !self.model.ports.contains(&net)).then_some(net)
-                }),
+            used.iter().enumerate().filter_map(|(net, &used)| {
+                (used && !self.model.ports.contains(&net)).then_some(net)
+            }),
         );
         self.terminal.resize(self.model.nets.len(), None);
         for (index, &net) in self.terminals.iter().enumerate() {
             self.terminal[net] = Some(index);
         }
+        Ok(())
     }
 
     /// The branches with a flow and a voltage, across which the block places
@@ -583,10 +562,44 @@ impl Emitter<'_> {
     /// statements, and the branch voltages used by `gmin`; and every node
     /// `evaluate_charge` reads: the charge of the terminal currents.
     fn find_needed(&mut self) {
+        // A discarded ordinary expression needs only its errors. In particular
+        // a bare voltage read (or arithmetic using it) has no effect. Keep
+        // operators that can fail or require an emission diagnostic, together
+        // with the guards deciding whether their statements execute.
+        let mut needs_check = vec![false; self.model.graph.len()];
+        for (at, node) in self.model.graph.nodes().iter().enumerate() {
+            let mut required = match &node.kind {
+                NodeKind::Binary(op, a, _) => match op {
+                    BinaryOp::Divide => self.model.graph.node(*a).ty == Type::Integer,
+                    BinaryOp::Power | BinaryOp::Modulo => true,
+                    _ => false,
+                },
+                NodeKind::Call(function, _) => function.domain().is_some(),
+                NodeKind::Simparam { fallback, .. } => fallback.is_none(),
+                NodeKind::ToInteger(_) | NodeKind::Ddt(_) | NodeKind::Loop(_) => true,
+                NodeKind::Input(_)
+                | NodeKind::Integer(_)
+                | NodeKind::Real(_)
+                | NodeKind::Unary(..)
+                | NodeKind::ToReal(_)
+                | NodeKind::Select { .. }
+                | NodeKind::NetSum(_)
+                | NodeKind::SimparamAbsent { .. }
+                | NodeKind::Carried { .. }
+                | NodeKind::LoopResult { .. } => false,
+            };
+            node.kind
+                .each_operand(|id| required |= needs_check[id.index()]);
+            needs_check[at] = required;
+        }
         let mut stack: Vec<NodeId> = self.roots().collect();
-        for check in &self.model.statement_checks {
-            stack.extend(check.guard);
-            stack.push(check.value);
+        for statement in &self.model.statement_checks {
+            if statement.branch_assignment.is_some() || needs_check[statement.value.index()] {
+                stack.push(statement.value);
+                stack.extend(statement.guard);
+            } else {
+                stack.extend(statement.guard.filter(|id| needs_check[id.index()]));
+            }
         }
         stack.extend(self.unsplit_currents());
         stack.extend(self.gmin_branches().into_iter().map(|(_, _, node, _)| node));
@@ -1562,8 +1575,7 @@ impl<'a> Emitter<'a> {
     fn write(&mut self, source: &str, options: &[String]) -> Result<String, EmitError> {
         self.find_loops();
         self.find_needed();
-        self.find_terminals();
-        self.find_floating();
+        self.find_terminals()?;
         self.find_dependencies();
         self.find_slopes();
         let model = self.model;
@@ -2013,6 +2025,7 @@ impl<'a> Emitter<'a> {
         // change during a simulation.
         if self.has_shorts() {
             let mut short_terms = Vec::new();
+            let mut private_endpoint = false;
             for (k, collapse) in self.model.collapses.iter().enumerate() {
                 match collapse.guard {
                     Some(guard) => {
@@ -2030,22 +2043,37 @@ impl<'a> Emitter<'a> {
                         &collapse.site,
                     ));
                 };
-                let plus = self.terminal[branch.plus].expect("the net of a collapse is a terminal");
-                let minus = self.terminal[minus_net].expect("the net of a collapse is a terminal");
+                // Give eliminated endpoints distinct indices after the terminals.
+                let endpoint =
+                    |net: usize| self.terminal[net].unwrap_or(self.terminals.len() + net);
+                let plus = endpoint(branch.plus);
+                let minus = endpoint(minus_net);
+                private_endpoint |= plus >= self.terminals.len() || minus >= self.terminals.len();
                 short_terms.push(format!("(({minus}, {plus}), collapsed_{k})"));
             }
-            let held = if short_terms.is_empty() {
-                "Vec::new()".to_owned()
-            } else {
+            let held = format!(
+                "[{}].into_iter().filter_map(|(short, holds)| holds.then_some(short))",
+                short_terms.join(", ")
+            );
+            let held = if private_endpoint || !self.probe_nets.is_empty() {
+                let probes: Vec<_> = self
+                    .probe_nets
+                    .iter()
+                    .map(|&(net, site)| {
+                        let terminal = self.terminal[net].expect("a retained probe");
+                        format!(
+                            "({terminal}, {:?}, {}, {})",
+                            self.model.nets[net].name, site.file, site.start
+                        )
+                    })
+                    .collect();
                 format!(
-                    "[{}].into_iter().filter_map(|(short, holds)| holds.then_some(short)).collect()",
-                    short_terms.join(", ")
+                    "support::project_shorts(module, {}, {held}, &[{}])?",
+                    self.terminals.len(),
+                    probes.join(", ")
                 )
-            };
-            let held = if self.floating.is_empty() {
-                held
             } else {
-                format!("support::tie_floating({held}, &{:?})", self.floating)
+                format!("{held}.collect()")
             };
             lines.push(format!(
                 "        let {}: Vec<(usize, usize)> = {held};",
