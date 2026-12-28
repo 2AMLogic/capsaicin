@@ -1239,8 +1239,9 @@ fn retrying_a_failed_jump_preserves_the_accepted_history() {
             assert_eq!((tripped.2, &tripped.3), (quiet.2, &quiet.3), "at {k}");
         }
     }
-    // At least one solve and one current check in each of the two passes.
-    assert!(failures >= 4, "{failures} of {} evaluations", quiet.1);
+    // At least one solve and one current check for the initial jump,
+    // its refinement and the final pass without the impulse.
+    assert!(failures >= 6, "{failures} of {} evaluations", quiet.1);
     let fuse = Fuse::default();
     let mut analysis = TransientAnalysis::with_blocks(
         &assembly,
@@ -1263,33 +1264,239 @@ fn retrying_a_failed_jump_preserves_the_accepted_history() {
 /// time, so its voltage is held across the jump.
 #[test]
 fn a_jump_behind_a_resistor_holds_the_charge() {
+    // The drive supplies at most 1 mA during the one-ULP edge.
+    let supplied = (1.0 - 1.0_f64.next_down()) / 1e3;
+    let jump = Waveform::pwl(vec![(0.0, 0.0), (1.0_f64.next_down(), 0.0), (1.0, 1.0)]).unwrap();
+    let sources = Sources::new([("v", jump)]);
+    let linear = Charge { c: 1e-14, k: 0.0 };
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let tran = Tran {
+            method,
+            tmax: Some(0.1),
+            ..Tran::new(0.1, 1.01)
+        };
+        let at_jump = |block: &dyn Block, separate: bool| {
+            let mut circuit = Circuit::new();
+            circuit
+                .voltage_source("v", "in", "0", 0.0)
+                .resistor("r", "in", "out", 1e3)
+                .nonlinear("cq", ["out", "0"]);
+            if separate {
+                circuit
+                    .capacitor("c", "other", "0", 100e-6)
+                    .resistor("load", "other", "0", 1e3);
+            }
+            let assembly = circuit.assemble().unwrap();
+            let out = assembly.node_unknown("out").unwrap() as usize;
+            let mut analysis = TransientAnalysis::with_blocks(
+                &assembly,
+                tran.clone(),
+                &sources,
+                &InitialConditions::default(),
+                &[(block, &[0])],
+            )
+            .unwrap();
+            loop {
+                let point = analysis.step().unwrap().unwrap();
+                if point.time == 1.0 {
+                    return point.values[out];
+                }
+            }
+        };
+        for separate in [false, true] {
+            let v = at_jump(&linear, separate);
+            assert!(linear.c * v.abs() <= supplied, "{method:?}: {v:e}");
+            let v = at_jump(&QuadraticCharge, separate);
+            assert!(1e-12 * v * v <= supplied, "{method:?}: {v:e}");
+            assert!(v.abs() <= tran.vntol, "{method:?}: {v:e}");
+        }
+    }
+}
+
+/// A charge with zero differential capacitance at the starting point.
+struct QuadraticCharge;
+
+impl Block for QuadraticCharge {
+    fn terminals(&self) -> usize {
+        2
+    }
+
+    fn evaluate(&self, _v: &[f64], _gmin: f64, _out: &mut Linearized) {}
+
+    fn has_charge(&self) -> bool {
+        true
+    }
+
+    fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {
+        let voltage = v[0] - v[1];
+        let charge = 1e-12 * voltage * voltage.abs();
+        let capacitance = 2e-12 * voltage.abs();
+        out.set_charge(0, 0, charge);
+        out.set_charge(1, 0, -charge);
+        out.set_capacitance(0, 0, 0, capacitance);
+        out.set_capacitance(0, 1, 0, -capacitance);
+        out.set_capacitance(1, 0, 0, -capacitance);
+        out.set_capacitance(1, 1, 0, capacitance);
+    }
+}
+
+#[test]
+fn a_small_ramp_on_a_large_capacitor_keeps_its_trapezoidal_current() {
+    let h = 2.0_f64.powi(-30);
+    let rise = 2.0_f64.powi(-48);
+    let stop = 128.0 * h;
     let mut circuit = Circuit::new();
     circuit
-        .voltage_source("v", "in", "0", 0.0)
-        .resistor("r", "in", "out", 1e3)
-        .nonlinear("cq", ["out", "0"]);
+        .voltage_source("v", "a", "0", 1.0)
+        .capacitor("c", "a", "0", 1e-3)
+        .nonlinear("g", ["b", "0"]);
     let assembly = circuit.assemble().unwrap();
-    let block = Charge { c: 1e-14, k: 0.0 };
-    let jump = Waveform::pwl(vec![(0.0, 0.0), (1.0_f64.next_down(), 0.0), (1.0, 1.0)]).unwrap();
-    let out = assembly.node_unknown("out").unwrap() as usize;
+    let block = Window {
+        g: 1e-3,
+        b: 0.0,
+        limit: 2.0,
+    };
+    let ramp = Waveform::pwl(vec![(0.0, 1.0), (stop, 1.0 + 128.0 * rise)]).unwrap();
     let mut analysis = TransientAnalysis::with_blocks(
         &assembly,
         Tran {
-            tmax: Some(0.1),
-            ..Tran::new(0.1, 1.01)
+            tmax: Some(h),
+            max_growth: 1.0,
+            ..Tran::new(100.0 * h, stop)
         },
-        &Sources::new([("v", jump)]),
+        &Sources::new([("v", ramp)]),
         &InitialConditions::default(),
         &[(&block, &[0])],
     )
     .unwrap();
-    loop {
+    let branch = assembly.dimension() - 1;
+    assert_eq!(assembly.unknown_name(branch), "i(v)");
+    let expected = -1e-3 * rise / h;
+    analysis.step().unwrap().unwrap();
+    for k in 1..=128 {
         let point = analysis.step().unwrap().unwrap();
-        if point.time == 1.0 {
-            assert!(point.values[out].abs() < 1.2e-5, "{}", point.values[out]);
-            break;
+        assert_eq!(point.time, k as f64 * h);
+        assert_eq!(point.values[branch], expected, "at step {k}");
+    }
+    assert_eq!(analysis.integration().rejected(), 0);
+}
+
+#[test]
+fn a_cut_just_after_a_resistive_ramp_starts_needs_no_current_step() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v", "a", "0", 0.0)
+        .nonlinear("g", ["a", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let block = Window {
+        g: 1e-3,
+        b: 0.0,
+        limit: 2.0,
+    };
+    let ramp = Waveform::pwl(vec![(0.0, 0.0), (1.0, 0.0), (1.000001, 1.0)]).unwrap();
+    let sources = Sources::new([("v", ramp)]);
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut analysis = TransientAnalysis::with_blocks(
+            &assembly,
+            Tran::new(0.01, 1.000002).with(method),
+            &sources,
+            &InitialConditions::default(),
+            &[(&block, &[0])],
+        )
+        .unwrap();
+        while analysis.step().unwrap().unwrap().time < 1.0 {}
+        let cut = 1.0_f64.next_up();
+        analysis.cut_at(cut);
+        assert_eq!(analysis.step().unwrap().unwrap().time, cut);
+        let result = analysis.run().unwrap();
+        assert_eq!(result.times().last(), Some(&1.000002));
+        assert_eq!(analysis.integration().rejected(), 0);
+    }
+}
+
+#[test]
+fn a_failed_half_step_reports_the_device_at_the_time_floor() {
+    struct Gap;
+    impl Block for Gap {
+        fn terminals(&self) -> usize {
+            2
+        }
+
+        fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {
+            if (1.00005..1.00015).contains(&v[0]) {
+                out.set_current(0, 0, f64::NAN);
+            } else {
+                Window {
+                    g: 1e-3,
+                    b: 0.0,
+                    limit: 2.0,
+                }
+                .evaluate(v, gmin, out);
+            }
         }
     }
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v", "a", "0", 1.0)
+        .nonlinear("g", ["a", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let end = 1.0_f64.next_up().next_up();
+    let ramp = Waveform::pwl(vec![(0.0, 1.0), (1.0, 1.0), (end, 1.0002)]).unwrap();
+    let sources = Sources::new([("v", ramp)]);
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut analysis = TransientAnalysis::with_blocks(
+            &assembly,
+            Tran::new(0.01, 1.01).with(method),
+            &sources,
+            &InitialConditions::default(),
+            &[(&Gap, &[0])],
+        )
+        .unwrap();
+        while analysis.step().unwrap().unwrap().time < 1.0 {}
+        assert_eq!(
+            refused(analysis.step()),
+            TranError::NonConvergence {
+                time: 1.0,
+                reason: Reason::NonFinite { instance: Some(0) },
+            }
+        );
+        assert_eq!(analysis.integration().time(), 1.0);
+    }
+}
+
+#[test]
+fn a_singular_trial_names_the_floating_node_in_assembly_order() {
+    let mut circuit = Circuit::new();
+    circuit
+        .nonlinear("open", ["x", "a"])
+        .voltage_source("v", "a", "0", 1.0);
+    let assembly = circuit.assemble().unwrap();
+    let open = Window {
+        g: 0.0,
+        b: 0.0,
+        limit: 2.0,
+    };
+    let mut analysis = TransientAnalysis::with_blocks(
+        &assembly,
+        Tran {
+            uic: true,
+            ..Tran::new(1e-6, 1e-3)
+        },
+        &Sources::default(),
+        &InitialConditions::default(),
+        &[(&open, &[0])],
+    )
+    .unwrap();
+    analysis.step().unwrap().unwrap();
+    assert_eq!(
+        refused(analysis.step()),
+        TranError::NonConvergence {
+            time: 0.0,
+            reason: Reason::Singular {
+                unknown: assembly.node_unknown("x").unwrap() as usize
+            },
+        }
+    );
 }
 
 /// The large companion of a jump on one branch leaves the static current of

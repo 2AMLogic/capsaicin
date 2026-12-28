@@ -16,7 +16,7 @@
 //! Only a committed point advances the histories. Every trial of a time
 //! point reads them through a shared reference: the iterations of the
 //! Newton loop, a rejected retry of another length, and the first-step
-//! check and the two passes across a jump all leave accepted history in
+//! check and the passes across a jump all leave accepted history in
 //! place. Intermediate points are staged in separate buffers.
 
 use crate::mna::NO_SLOT;
@@ -27,8 +27,8 @@ use crate::solver::{FactorizeError, SparseLu};
 use std::mem::swap;
 
 use super::charge::{ChargeHistory, Trial};
-use super::{voltage_source_unknowns, Coefficients, Rule, StepStart, TranError};
-use super::{TransientAnalysis, Waveform};
+use super::TransientAnalysis;
+use super::{slope_change, voltage_source_unknowns, Coefficients, Rule, StepStart, TranError};
 
 /// The Newton iterations one trial point may take: the oracle's `itl4`,
 /// its transient time-point iteration limit (ngspice-47 manual,
@@ -61,7 +61,7 @@ pub(super) struct Group<'a> {
     predicted: Vec<f64>,
     pub history: ChargeHistory,
     pub trial: Trial,
-    /// The history at a midpoint or between the two passes across a jump.
+    /// The history at a midpoint or during a jump.
     pub(super) staged_history: ChargeHistory,
     /// The complete endpoint trial while the two half steps are being solved.
     pub(super) whole_trial: Trial,
@@ -323,12 +323,12 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             if error == FactorizeError::OutOfMemory {
                 return Err(TranError::OutOfMemory);
             }
-            // The column of the failed pivot, as the operating point
-            // reports it. One system cannot have a wrong batch length.
+            // One system cannot have a wrong batch length.
             let FactorizeError::Singular { column } = error else {
                 unreachable!("one system has one value set")
             };
-            return Ok(Some(Reason::Singular { unknown: column }));
+            let unknown = S::original_column(&self.symbolic, column);
+            return Ok(Some(Reason::Singular { unknown }));
         }
         let Some(factors) = self.numeric.as_mut() else {
             unreachable!("a factored Jacobian has numeric factors")
@@ -360,13 +360,11 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         Ok(settled)
     }
 
-    /// [`TransientAnalysis::predict_restart_currents`] for a circuit with blocks: one
-    /// linearised backward Euler step of no length from the restart point,
-    /// driven by the sources' right-hand slopes. Its update takes the branch
-    /// currents at that point to the ones just after it. The slope terms are
-    /// added to the residual, not to the source values, which would round
-    /// them away. A system that cannot be solved leaves the currents as
-    /// they are.
+    /// [`TransientAnalysis::predict_restart_currents`] for a circuit with
+    /// blocks. Use the Jacobian at the restart point with only the change
+    /// in source slopes as drive. Twice the response at half the duration
+    /// minus the response at the full duration cancels the current of a
+    /// resistor across a source, which is proportional to the duration.
     pub(super) fn predict_restart_currents_blocks(&mut self) -> Result<(), TranError> {
         let a = self.assembly;
         let mut branches = voltage_source_unknowns(a).peekable();
@@ -377,22 +375,16 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             self.predicted[branch] = self.state.x[branch];
         }
         let t = self.state.time;
-        let flat_before = self.flat_before;
-        let corner = |waveform: &Option<Waveform>| {
-            waveform.as_ref().is_some_and(|waveform| {
-                let left = if flat_before {
-                    0.0
-                } else {
-                    waveform.slope(t, false)
-                };
-                waveform.slope(t, true) != left
-            })
-        };
-        if !self.tran.breakpoints || !self.voltage.iter().chain(&self.current).any(corner) {
+        if !self.tran.breakpoints
+            || !self
+                .voltage
+                .iter()
+                .chain(&self.current)
+                .any(|w| slope_change(w, t, self.flat_before) != 0.0)
+        {
             return Ok(());
         }
         let h = self.block_jump_step();
-        let coefficients = Coefficients::new(self.tran.method, 1, h, 0.0, 0.0);
         // The whole step's solution and trials are still to be committed.
         self.staged_x.copy_from_slice(&self.solved);
         self.solved.copy_from_slice(&self.state.x);
@@ -406,17 +398,52 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 &mut group.expansion,
             );
         }
-        let loaded = self.load_newton(t, &coefficients, StepStart::Accepted, false);
-        let change = |waveform: &Option<Waveform>| {
-            waveform
-                .as_ref()
-                .map_or(0.0, |waveform| h * waveform.slope(t, true))
-        };
+        let result = self.restart_response(t, h);
+        for group in &mut self.groups {
+            swap(&mut group.whole_trial, &mut group.trial);
+        }
+        self.solved.copy_from_slice(&self.staged_x);
+        result
+    }
+
+    fn restart_response(&mut self, t: f64, h: f64) -> Result<(), TranError> {
+        let a = self.assembly;
+        if !self.solve_slope_change(t, h)? {
+            return Ok(());
+        }
+        for branch in voltage_source_unknowns(a) {
+            self.predicted[branch] = self.update[branch];
+        }
+        let solved = self.solve_slope_change(t, 0.5 * h)?;
+        for branch in voltage_source_unknowns(a) {
+            let change = if solved {
+                2.0 * self.update[branch] - self.predicted[branch]
+            } else {
+                0.0
+            };
+            self.predicted[branch] = self.state.x[branch] + change;
+        }
+        Ok(())
+    }
+
+    /// Solve the response to a change of slope alone. A failed tangent
+    /// solve leaves the restart predictor with the published currents.
+    fn solve_slope_change(&mut self, t: f64, duration: f64) -> Result<bool, TranError> {
+        let coefficients = Coefficients::new(self.tran.method, 1, duration, 0.0, 0.0);
+        if self
+            .load_newton(t, &coefficients, StepStart::Accepted, false)
+            .is_err()
+        {
+            return Ok(false);
+        }
+        self.newton_rhs.fill(0.0);
+        let a = self.assembly;
         for (slots, waveform) in a.voltage_sources.slots.iter().zip(&self.voltage) {
-            self.newton_rhs[slots.rhs as usize] += change(waveform);
+            self.newton_rhs[slots.rhs as usize] +=
+                duration * slope_change(waveform, t, self.flat_before);
         }
         for (slot, waveform) in a.current_sources.slots.iter().zip(&self.current) {
-            let change = change(waveform);
+            let change = duration * slope_change(waveform, t, self.flat_before);
             if slot.p != NO_SLOT {
                 self.newton_rhs[slot.p as usize] -= change;
             }
@@ -424,16 +451,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 self.newton_rhs[slot.m as usize] += change;
             }
         }
-        if loaded.is_ok() && self.solve_update()?.is_none() {
-            for branch in voltage_source_unknowns(a) {
-                self.predicted[branch] += self.update[branch];
-            }
-        }
-        for group in &mut self.groups {
-            swap(&mut group.whole_trial, &mut group.trial);
-        }
-        self.solved.copy_from_slice(&self.staged_x);
-        Ok(())
+        Ok(self.solve_update()?.is_none())
     }
 
     /// Commits the endpoint trial against the history it was solved from.

@@ -116,6 +116,10 @@ impl SparseLu for FaerLu {
         }))
     }
 
+    fn original_column(symbolic: &Self::Symbolic, column: usize) -> usize {
+        symbolic.lu.col_perm().arrays().0[column] as usize
+    }
+
     fn factor(symbolic: &Arc<Symbolic>, values: &[f64]) -> Result<Numeric, FactorizeError> {
         let factor_buffer =
             MemBuffer::try_new(symbolic.factor_scratch).map_err(|_| FactorizeError::OutOfMemory)?;

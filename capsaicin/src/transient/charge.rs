@@ -446,7 +446,7 @@ impl ChargeHistory {
         self.linearize_with_companion(block, time, v, gmin, coefficients, trial);
     }
 
-    /// The circuit supplies its own companion, including for the two
+    /// The circuit supplies its own companion, including for the
     /// artificial steps at a jump that share one physical timestamp.
     pub(super) fn linearize_with_companion(
         &self,

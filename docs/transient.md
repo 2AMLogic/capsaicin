@@ -325,7 +325,10 @@ and the block's limiters and the current check of
 [`newton.md`](newton.md) decide when it has settled. The residual `b - J x`
 is formed with each capacitor, inductor, coupling and block term as a
 difference from the iterate, so a large companion of a very short step
-does not round a static current away. A block that carries
+does not round a static current away. The accepted capacitor current is
+the same difference-form current used in the residual, including on the
+last pass of a jump. This keeps the small current of a slow ramp on a
+large DC bias in the trapezoidal history. A block that carries
 a charge is linearised through its `ChargeHistory`, which adds the
 companion of the step to its resistive current and `a0 dQ/dV` to its
 conductance; the history is read, never written, by a trial. The system
@@ -335,7 +338,9 @@ oracle's `itl4`, and a point that is not solved by then, whose Jacobian
 is singular or whose device is not a number, is a trial the controller
 rejects. Fifteen such trials in a row, or one at the floor of the time,
 end the run with `TranError::NonConvergence`, naming the time and the
-instance; the block's limiter makes a forward junction solvable where the
+instance or the unknown in assembly order. A failure in either half of
+the first-step check follows the same rejection path as a whole-step
+failure. The block's limiter makes a forward junction solvable where the
 oracle's does, and a block without one, as an ideal Shockley diode far
 into conduction is, needs the step cut until the iteration's walk down
 by a thermal voltage a round reaches the solution in ten.
@@ -344,7 +349,7 @@ by a thermal voltage a round reaches the solution in ten.
 point. The first-step check saves the whole endpoint trial before solving
 either half. The second half reads a staged copy of the midpoint history.
 If the check passes, the controller commits the whole endpoint's voltage,
-charge and derivative together. Both passes across a source jump also use
+charge and derivative together. The passes across a source jump also use
 staged histories. A failed pass leaves the accepted solution and histories
 available for a retry. The staging buffers are allocated once per run.
 
@@ -371,24 +376,31 @@ that extent, and the solutions at the times the two share agree within
 the card's tolerance.
 
 At a discontinuity the step integrates up to the jump with the old
-source values. Two Newton solves then use the new source values at the
-jump time. Both use the same backward Euler duration as the linear
-stamps. It is set by the stored elements, not by the step ceiling: the
-smallest capacitance gets a companion conductance of 1e6 S and the smallest
-inductance an impedance of 1e6 ohms, with the largest of either held to
-1e9, and the shorter duration of the two applies; a circuit with neither
-takes `1e-10 * max_step`. A capacitor behind a resistance `R` then moves by
-about `1 / (R * 1e6)` of a jump it cannot follow, while a loop of
-capacitors and sources still divides it. The duration enters the
-coefficients directly and can be smaller than the spacing of representable
-timestamps. The second pass supplies the published point and the history
-for the restart.
+source values. Newton then uses the new values at the same timestamp.
+The initial backward Euler duration gives the smallest nonzero capacitance
+a conductance of at least 1e6 S and the smallest nonzero inductance an
+impedance of at least 1e6 ohms. Larger elements cannot lengthen it.
+With neither, the initial duration is `1e-10 * max_step`. The duration
+enters the linear and block companions directly, even below the spacing
+of representable timestamps.
 
-The restart prediction of the voltage-source currents of a circuit with
-blocks is one linear solve at the restart point: a backward Euler step of
-that duration, its residual driven further by the sources' right-hand
-slopes times the duration. Its update takes the published currents to the
-ones just after the corner.
+Each refinement divides the duration by 16 and solves again from the
+same pre-jump history. A voltage source can redistribute charge around a
+capacitor loop, but the charge supplied through a finite resistance tends
+to zero. For `Q = k V |V|` at zero bias, the initial differential
+capacitance vanishes and the voltage change scales as the square root of
+the duration. The controller checks the change in every node voltage
+between successive solves against `vntol`. If the check fails after
+16 refinements it reports `NonConvergence`. Otherwise one last solve
+starts from the redistributed state to obtain the currents without the
+impulse and the history for the restart.
+
+For the restart prediction of voltage-source currents, the circuit with
+blocks uses the Jacobian at the corner. Two linear solves use the change
+in source slopes times their respective durations, `h` and `h/2`. Twice
+the shorter response minus the longer one cancels the resistive current
+proportional to duration. Adding the result to the published currents
+gives the predictor its right-hand history.
 
 The generated devices take this path as any block does:
 `capsaicin-verilog-a-devices/tests/transient_circuit.rs` runs the
