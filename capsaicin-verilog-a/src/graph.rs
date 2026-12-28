@@ -19,7 +19,12 @@
 //! real arithmetic are kept apart by explicit conversions
 //! ([`ToReal`](NodeKind::ToReal), [`ToInteger`](NodeKind::ToInteger)), and a
 //! variable that is assigned again is a new node, so a value read at a
-//! statement is the value current at that statement.
+//! statement is the value current at that statement. The instance inputs
+//! the simulator supplies beside the voltages, the parameters and the
+//! temperature are leaves too: whether a parameter was overridden
+//! ([`Input::Given`]), the multiplier of the instance ([`Input::Mfactor`])
+//! and a [`Simparam`](NodeKind::Simparam) call, which reads the simulation
+//! parameters of [`Inputs`].
 //!
 //! [`evaluate`](Graph::evaluate) gives the graph its value at one operating
 //! point, an [`Inputs`]: the branch potential inputs, the value of each
@@ -241,6 +246,13 @@ pub enum Input {
     Parameter(usize),
     /// `$temperature`, in kelvin (LRM 9.15).
     Temperature,
+    /// Whether the instance overrides the parameter at its index, as
+    /// `$param_given` reads it (LRM 9.19): an integer, 0 or 1, that cannot
+    /// change during a simulation.
+    Given(usize),
+    /// `$mfactor`, the multiplier of the instance (LRM 9.18): a real that
+    /// cannot change during a simulation.
+    Mfactor,
 }
 
 /// The mathematical functions the graph evaluates (LRM 4.3, Tables 4-14 and
@@ -403,6 +415,28 @@ pub enum NodeKind {
         of: NodeId,
         index: usize,
     },
+    /// `$simparam(name [, fallback])` (LRM 9.15): the real value of the
+    /// simulation parameter `name` names, or the `fallback` when the
+    /// simulator supplies none and a fallback is written.
+    Simparam {
+        name: SimparamName,
+        fallback: Option<NodeId>,
+    },
+    /// 1 when the simulator supplies no simulation parameter `name`, else
+    /// 0: the derivative of a [`Simparam`](Self::Simparam) call selects the
+    /// fallback's on it. No source construct lowers to it.
+    SimparamAbsent {
+        name: SimparamName,
+    },
+}
+
+/// The simulation parameter a [`Simparam`](NodeKind::Simparam) call names.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SimparamName {
+    /// A string literal in the source.
+    Literal(String),
+    /// A string parameter, whose value at the operating point is the name.
+    Parameter(usize),
 }
 
 impl NodeKind {
@@ -410,13 +444,17 @@ impl NodeKind {
     /// its condition and both arms, whether or not the value selects them.
     pub fn each_operand(&self, mut operand: impl FnMut(NodeId)) {
         match self {
-            NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) => {}
+            NodeKind::Input(_)
+            | NodeKind::Integer(_)
+            | NodeKind::Real(_)
+            | NodeKind::SimparamAbsent { .. } => {}
             // A loop sets its carried variables before it reads the body.
             NodeKind::Carried { .. } => {}
             NodeKind::Unary(_, a)
             | NodeKind::ToReal(a)
             | NodeKind::ToInteger(a)
             | NodeKind::Ddt(a) => operand(*a),
+            NodeKind::Simparam { fallback, .. } => fallback.iter().copied().for_each(operand),
             NodeKind::Binary(_, a, b) => {
                 operand(*a);
                 operand(*b);
@@ -530,6 +568,10 @@ impl Graph {
             NodeKind::Carried { .. } => {
                 unreachable!("a carried variable is pushed by `Graph::carried`")
             }
+            // A simulation parameter can change during an analysis, as
+            // gmin does under gmin stepping and as the iteration number
+            // does at every step (LRM 4.5.14).
+            NodeKind::Simparam { .. } | NodeKind::SimparamAbsent { .. } => false,
         };
         let short_circuit = matches!(
             kind,
@@ -601,7 +643,8 @@ impl Graph {
     /// An input of type `ty`.
     pub fn input(&mut self, input: Input, ty: Type, site: Site) -> NodeId {
         let ty = match input {
-            Input::Voltage(_) | Input::Temperature => Type::Real,
+            Input::Voltage(_) | Input::Temperature | Input::Mfactor => Type::Real,
+            Input::Given(_) => Type::Integer,
             Input::Parameter(_) => ty,
         };
         self.push(NodeKind::Input(input), ty, site)
@@ -743,6 +786,42 @@ impl Graph {
                 .cloned()
                 .ok_or(EvalError::MissingInput(id))?,
             NodeKind::Input(Input::Temperature) => Value::Real(inputs.temperature),
+            NodeKind::Input(Input::Mfactor) => Value::Real(inputs.mfactor),
+            NodeKind::Input(Input::Given(index)) => Value::Integer(i32::from(
+                inputs.given.get(*index).copied().unwrap_or(false),
+            )),
+            NodeKind::SimparamAbsent { name } => {
+                let name = match name {
+                    SimparamName::Literal(name) => Ok(name.as_str()),
+                    SimparamName::Parameter(index) => match inputs.parameters.get(*index) {
+                        Some(Value::String(name)) => Ok(name.as_str()),
+                        _ => Err(EvalError::MissingInput(id)),
+                    },
+                }?;
+                let supplied = inputs.simparams.iter().any(|found| found.name == name);
+                Value::Integer(i32::from(!supplied))
+            }
+            NodeKind::Simparam { name, fallback } => {
+                let name = match name {
+                    SimparamName::Literal(name) => Ok(name.as_str()),
+                    SimparamName::Parameter(index) => match inputs.parameters.get(*index) {
+                        Some(Value::String(name)) => Ok(name.as_str()),
+                        _ => Err(EvalError::MissingInput(id)),
+                    },
+                }?;
+                match inputs.simparams.iter().find(|found| found.name == name) {
+                    Some(found) => Value::Real(found.value),
+                    None => match fallback {
+                        Some(fallback) => value(*fallback),
+                        None => {
+                            return Err(EvalError::MissingSimparam {
+                                node: id,
+                                name: name.to_owned(),
+                            })
+                        }
+                    },
+                }
+            }
             NodeKind::NetSum(terms) => {
                 Value::Real(crate::diff::terminal_sum(terms.iter().copied().map(real)))
             }
@@ -1058,7 +1137,13 @@ impl Evaluation<'_> {
                 NodeKind::Carried { .. } => {
                     unreachable!("a loop sets its carried variables before it reads the body")
                 }
-                NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) => None,
+                // The fallback is evaluated whether or not the simulator
+                // supplies the parameter, so an error in it is reported.
+                NodeKind::Simparam { fallback, .. } => *fallback,
+                NodeKind::Input(_)
+                | NodeKind::Integer(_)
+                | NodeKind::Real(_)
+                | NodeKind::SimparamAbsent { .. } => None,
             };
             if let Some(dependency) = next.filter(missing) {
                 stack.push(dependency);
@@ -1068,15 +1153,8 @@ impl Evaluation<'_> {
             let value = self.graph.evaluate_node(node, get, inputs, id)?;
             if let Some(direction) = &self.direction {
                 let slope = |id: NodeId| &self.slopes[id.0];
-                let slope = crate::diff::slope_node(
-                    self.graph,
-                    &value,
-                    get,
-                    slope,
-                    direction,
-                    &inputs.constants,
-                    id,
-                )?;
+                let slope =
+                    crate::diff::slope_node(self.graph, &value, get, slope, direction, inputs, id)?;
                 self.slopes[id.0] = slope;
             }
             self.values[id.0] = Some(value);
@@ -1197,6 +1275,23 @@ fn write_node(kind: &NodeKind, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         NodeKind::Input(Input::Voltage(index)) => write!(f, "V{index}"),
         NodeKind::Input(Input::Parameter(index)) => write!(f, "P{index}"),
         NodeKind::Input(Input::Temperature) => f.write_str("$temperature"),
+        NodeKind::Input(Input::Mfactor) => f.write_str("$mfactor"),
+        NodeKind::Input(Input::Given(index)) => write!(f, "($param_given P{index})"),
+        NodeKind::Simparam { name, fallback } => {
+            write!(f, "($simparam")?;
+            match name {
+                SimparamName::Literal(name) => write!(f, " {name:?}")?,
+                SimparamName::Parameter(index) => write!(f, " P{index}")?,
+            }
+            if let Some(fallback) = fallback {
+                write!(f, " {fallback}")?;
+            }
+            f.write_str(")")
+        }
+        NodeKind::SimparamAbsent { name } => match name {
+            SimparamName::Literal(name) => write!(f, "($simparam_absent {name:?})"),
+            SimparamName::Parameter(index) => write!(f, "($simparam_absent P{index})"),
+        },
         NodeKind::Integer(i) => write!(f, "{i}"),
         NodeKind::Real(x) => write!(f, "{x:?}"),
         NodeKind::Unary(op, a) => write!(f, "({} {a})", op.symbol()),
@@ -1253,22 +1348,46 @@ pub struct Inputs<'a> {
     pub temperature: f64,
     /// The `k` and the `q` of `$vt`.
     pub constants: Constants,
+    /// Whether the instance overrides each parameter, in the model's
+    /// order: what `$param_given` reads (LRM 9.19). A parameter the slice
+    /// does not name keeps its default.
+    pub given: &'a [bool],
+    /// `$mfactor`, the multiplier of the instance (LRM 9.18): 1.0 for one
+    /// instance.
+    pub mfactor: f64,
+    /// The simulation parameters `$simparam` reads (LRM 9.15), by name.
+    pub simparams: &'a [Simparam],
+}
+
+/// A simulation parameter, as a simulator supplies it to [`Inputs`]: the
+/// real value `$simparam` returns for its name (LRM 9.15).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Simparam {
+    /// The name, as written in `$simparam`.
+    pub name: String,
+    /// The value; a simulator converts an integer parameter to a real.
+    pub value: f64,
 }
 
 impl<'a> Inputs<'a> {
-    /// The inputs at `temperature` with the default [`Constants`].
+    /// The inputs at `temperature` with the default [`Constants`]: no
+    /// parameter overridden, a multiplier of one and no simulation
+    /// parameter.
     pub fn new(voltages: &'a [f64], parameters: &'a [Value], temperature: f64) -> Self {
         Self {
             voltages,
             parameters,
             temperature,
             constants: Constants::default(),
+            given: &[],
+            mfactor: 1.0,
+            simparams: &[],
         }
     }
 }
 
 /// Why a graph has no value at an operating point.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EvalError {
     /// A branch or a parameter the inputs do not give.
@@ -1305,6 +1424,9 @@ pub enum EvalError {
     /// [`MAX_LOOP_ITERATIONS`] iterations. The span locates the loop in the
     /// source.
     IterationBound { node: NodeId, span: Span },
+    /// A `$simparam` call names a simulation parameter the inputs do not
+    /// supply, and writes no fallback (LRM 9.15).
+    MissingSimparam { node: NodeId, name: String },
 }
 
 impl std::error::Error for EvalError {}
@@ -1353,6 +1475,10 @@ impl fmt::Display for EvalError {
                 f,
                 "the derivative at {node} is not finite (source file {}, byte {})",
                 span.file, span.start
+            ),
+            EvalError::MissingSimparam { node, name } => write!(
+                f,
+                "the simulation parameter '{name}' that {node} reads with $simparam is not supplied, and the call has no fallback"
             ),
         }
     }

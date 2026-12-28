@@ -8,18 +8,23 @@
 //! the access functions the natures declare. It then lowers the analog
 //! block statement by statement into the graph, with the inputs the
 //! simulator supplies as leaves: an [`Input::Voltage`] per pair of nets, an
-//! [`Input::Parameter`] per parameter and [`Input::Temperature`] for
-//! `$temperature` and `$vt`. The lowering follows the Verilog-AMS language
+//! [`Input::Parameter`] per parameter, [`Input::Temperature`] for
+//! `$temperature` and `$vt`, [`Input::Given`] for `$param_given`,
+//! [`Input::Mfactor`] for `$mfactor` and a [`NodeKind::Simparam`] node for
+//! `$simparam`. Every contribution to a branch flow is multiplied by the
+//! multiplier of the instance, as the simulator applies it automatically
+//! (LRM 6.3.6), and a noise source is zero (LRM 4.6.4). The lowering follows the Verilog-AMS language
 //! reference manual, version 2.4.0 ([`docs/sources.md`]): clause 3.4 for
 //! parameters and their aliases, 3.6 for natures, disciplines and access
 //! functions, 3.12 for branches, 4.2 for the operators and their types, 4.3
 //! for the functions, 4.4 and 5.5 for signal access, 4.5.6 for the
 //! derivative operator, 5.6 for contributions, 5.8 for the conditional
-//! statement and 5.9.1 for the `while` loop. A [`ddx`](Self::ddx) lowers to
-//! a symbolic derivative subgraph ([`derivative`](crate::derivative)). A
+//! statement and 5.9.1 for the `while` loop, 4.6.4 for the noise functions
+//! and 9.15, 9.18 and 9.19 for `$simparam`, `$mfactor` and `$param_given`. A
+//! [`ddx`](Self::ddx) lowers to a symbolic derivative subgraph
+//! ([`derivative`](crate::derivative)). A
 //! [`while`](Self::while_statement) loop whose condition and body lower
-//! becomes a [`Loop`](crate::graph::Loop) node. Unsupported constructs such
-//! as noise sources get a diagnostic where they stand.
+//! becomes a [`Loop`](crate::graph::Loop) node.
 //!
 //! A model is evaluated at an operating point by
 //! [`Model::operating_point`] and differentiated by
@@ -45,7 +50,7 @@ use crate::diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
 use crate::diff::FlowParts;
 use crate::graph::{
     finite_flow, Carried, EvalError, Evaluation, Function, Graph, Input, Inputs, Loop, NodeId,
-    NodeKind, StatementCheck, Type, Value,
+    NodeKind, SimparamName, StatementCheck, Type, Value,
 };
 use crate::lexer::{self, Base};
 use crate::preprocess::{Invocation, MAX_DIAGNOSTICS};
@@ -739,8 +744,13 @@ pub struct Model {
     /// The aliases of its parameters, `aliasparam name = parameter;`, in
     /// declaration order (LRM 3.4.7).
     pub aliases: Vec<ParameterAlias>,
+    /// The aliases of its multiplier, `aliasparam name = $mfactor;`, in
+    /// declaration order (LRM 3.4.7, 9.18).
+    pub mfactor_aliases: Vec<MfactorAlias>,
     /// The contributions of the analog block in statement order, with the
     /// arms of an `if` merged into one contribution per branch for inspection.
+    /// Each is multiplied by the multiplier of the instance, as
+    /// [`Model::mfactor`] reads it (LRM 6.3.6).
     pub contributions: Vec<Contribution>,
     /// The flow of each branch, accumulated in statement execution order.
     /// `None` when nothing contributes to it (LRM 5.4.4: then the flow is zero).
@@ -752,6 +762,10 @@ pub struct Model {
     /// The typed expression graph: the parameter defaults, the analog
     /// block, then the sums above.
     pub graph: Graph,
+    /// The input node of `$mfactor` (LRM 9.18), `Input::Mfactor`: present
+    /// when the module reads it or contributes a flow, as every
+    /// contribution is scaled by it.
+    pub mfactor: Option<NodeId>,
     /// The resistive part and the charge of each branch flow, in the order
     /// of [`Model::flows`]: `None` where nothing contributes to the branch.
     /// Populated by [`Model::split_flows`]. Call it again after editing the
@@ -844,6 +858,14 @@ pub struct ParameterAlias {
     pub name: String,
     /// The parameter it names, as an index into [`Model::parameters`].
     pub parameter: usize,
+    pub site: Site,
+}
+
+/// Another name for the multiplier of the instance, for overriding it:
+/// `aliasparam name = $mfactor;` (LRM 3.4.7, 9.18).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MfactorAlias {
+    pub name: String,
     pub site: Site,
 }
 
@@ -986,6 +1008,12 @@ impl Model {
             .iter()
             .find(|alias| alias.name == name)
             .map(|alias| alias.parameter)
+    }
+
+    /// Whether `name` is an alias of the multiplier of the instance,
+    /// `aliasparam name = $mfactor;` (LRM 3.4.7, 9.18).
+    pub fn mfactor_alias(&self, name: &str) -> bool {
+        self.mfactor_aliases.iter().any(|alias| alias.name == name)
     }
 
     /// The index of the net called `name`.
@@ -1211,6 +1239,9 @@ struct ModelRun<'a, 'b> {
     constant: Option<&'static str>,
     /// The one `$temperature` input node, when the module reads it.
     temperature: Option<NodeId>,
+    /// The one `$mfactor` input node, when the module reads it or
+    /// contributes a flow.
+    mfactor: Option<NodeId>,
     /// The aliases declared so far, waiting for every module-level
     /// declaration to be read before their targets resolve.
     pending_aliases: Vec<(Name, AliasTarget)>,
@@ -1243,21 +1274,26 @@ struct Pending {
     writes: usize,
 }
 
-/// State to restore when a loop's first test is resolved on the values the
-/// variables have on entry, before the loop itself is lowered.
-struct Checkpoint {
-    names: Vec<(String, Binding)>,
-    variables: Vec<VariableUsage>,
-    graph: usize,
+/// What lowering an expression changes, for [`ModelRun::discard_to`].
+struct ExpressionMark {
+    len: usize,
     temperature: Option<NodeId>,
+    mfactor: Option<NodeId>,
+    operators: usize,
     branches: usize,
     voltages: usize,
+    checks: usize,
+    derivatives: Derivatives,
+}
+
+/// State to restore when a loop iteration is resolved without lowering it.
+struct Checkpoint {
+    expression: ExpressionMark,
+    names: Vec<(String, Binding)>,
+    variables: Vec<VariableUsage>,
     parameters: usize,
     flows: Vec<Option<NodeId>>,
-    checks: usize,
     frame: usize,
-    analog_operators: usize,
-    derivatives: Derivatives,
 }
 
 impl<'a, 'b> ModelRun<'a, 'b> {
@@ -1274,10 +1310,12 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 branches: Vec::new(),
                 parameters: Vec::new(),
                 aliases: Vec::new(),
+                mfactor_aliases: Vec::new(),
                 contributions: Vec::new(),
                 flows: Vec::new(),
                 currents: Vec::new(),
                 graph: Graph::new(),
+                mfactor: None,
                 flow_parts: Vec::new(),
                 current_parts: Vec::new(),
                 statement_checks: Vec::new(),
@@ -1293,6 +1331,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             analog_operators: 0,
             constant: None,
             temperature: None,
+            mfactor: None,
             pending_aliases: Vec::new(),
             derivatives: Derivatives::new(),
         }
@@ -1328,6 +1367,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             | EvalError::NonFiniteDerivative { node: id, .. }
             | EvalError::NonFiniteCharge { node: id, .. }
             | EvalError::IterationBound { node: id, .. } => (id, "has no value"),
+            EvalError::MissingSimparam { node: id, .. } => (id, "reads no simulation parameter"),
         };
         let site = this.model.graph.node(failed).site.clone();
         this.report(
@@ -1468,6 +1508,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
         }
         this.finish();
+        this.model.mfactor = this.mfactor;
         this.model
     }
 
@@ -1507,6 +1548,22 @@ impl<'a, 'b> ModelRun<'a, 'b> {
 
     fn as_real(&mut self, node: NodeId, site: &Site) -> NodeId {
         self.converted(node, Type::Real, site)
+    }
+
+    /// The one `$mfactor` input node (LRM 9.18), created when the module
+    /// first reads it or contributes a flow.
+    fn mfactor_input(&mut self, site: &Site) -> NodeId {
+        match self.mfactor {
+            Some(node) => node,
+            None => {
+                let node = self
+                    .model
+                    .graph
+                    .input(Input::Mfactor, Type::Real, site.clone());
+                self.mfactor = Some(node);
+                node
+            }
+        }
     }
 
     /// Lowers `read` as a constant expression, where a variable, a signal
@@ -1631,8 +1688,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     /// An alias of a hierarchical parameter system function, such as
-    /// `$mfactor` (LRM 3.4.7, 9.18). The function is not lowered, so neither
-    /// is its alias.
+    /// `$mfactor` (LRM 3.4.7, 9.18): the name overrides the multiplier of
+    /// the instance. The geometrical functions are not lowered, so neither
+    /// are their aliases.
     fn alias_of_system_function(&mut self, alias: Name, system: Name) {
         const FUNCTIONS: &[&str] = &[
             "$mfactor",
@@ -1642,7 +1700,12 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             "$hflip",
             "$vflip",
         ];
-        if FUNCTIONS.contains(&system.text.as_str()) {
+        if system.text == "$mfactor" {
+            self.model.mfactor_aliases.push(MfactorAlias {
+                name: alias.text,
+                site: alias.site,
+            });
+        } else if FUNCTIONS.contains(&system.text.as_str()) {
             self.report(
                 DiagnosticKind::UnsupportedOperation,
                 &system.site,
@@ -2708,6 +2771,15 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         } else {
             node
         };
+        // The simulator multiplies every contribution to a branch flow by
+        // the multiplier of the instance, and a model cannot turn that off
+        // (LRM 6.3.6).
+        let mfactor = self.mfactor_input(site);
+        let value = self.model.graph.push(
+            NodeKind::Binary(BinaryOp::Multiply, mfactor, value),
+            Type::Real,
+            site.clone(),
+        );
         self.accumulate_flow(access.branch, value, site);
         self.frames
             .last_mut()
@@ -3017,19 +3089,12 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// [`restore`](Self::restore) can undo it.
     fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
+            expression: self.expression_mark(),
             names: self.names.clone(),
             variables: self.variables.clone(),
-            graph: self.model.graph.len(),
-            temperature: self.temperature,
-            branches: self.model.branches.len(),
-            voltages: self.model.voltages.len(),
             parameters: self.model.parameters.len(),
             flows: self.model.flows.clone(),
-            checks: self.model.statement_checks.len(),
             frame: self.frames.last().map_or(0, Vec::len),
-            analog_operators: self.analog_operators,
-            // A derivative node built in the body goes with the body.
-            derivatives: self.derivatives.clone(),
         }
     }
 
@@ -3037,29 +3102,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// already reported stay, and a problem reported again at the same place
     /// is reported once.
     fn restore(&mut self, saved: Checkpoint) {
+        self.discard_to(saved.expression);
         self.names = saved.names;
         self.variables = saved.variables;
-        self.model.graph.truncate(saved.graph);
-        self.temperature = saved.temperature;
-        self.model.branches.truncate(saved.branches);
-        self.branch_bindings.truncate(saved.branches);
-        self.model.voltages.truncate(saved.voltages);
-        // A branch to ground that a probe named before the loop, and the
-        // loop then read the potential of, loses that voltage with the
-        // iteration; a later read gives it one again.
-        for branch in &mut self.model.branches {
-            if branch.voltage.is_some_and(|index| index >= saved.voltages) {
-                branch.voltage = None;
-            }
-        }
         self.model.parameters.truncate(saved.parameters);
         self.model.flows = saved.flows;
-        self.model.statement_checks.truncate(saved.checks);
         if let Some(frame) = self.frames.last_mut() {
             frame.truncate(saved.frame);
         }
-        self.analog_operators = saved.analog_operators;
-        self.derivatives = saved.derivatives;
     }
 
     /// Lowers `while (condition) body` (LRM 5.9.1): the test runs before
@@ -3808,9 +3858,51 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
     }
 
+    /// What lowering an expression changes besides the names it resolves:
+    /// the graph length and everything that holds one of its nodes (the
+    /// single input nodes, branches, voltages, checks and derivatives it
+    /// may have created) and its count of analog operators.
+    fn expression_mark(&self) -> ExpressionMark {
+        ExpressionMark {
+            len: self.model.graph.len(),
+            temperature: self.temperature,
+            mfactor: self.mfactor,
+            operators: self.analog_operators,
+            branches: self.model.branches.len(),
+            voltages: self.model.voltages.len(),
+            checks: self.model.statement_checks.len(),
+            derivatives: self.derivatives.clone(),
+        }
+    }
+
+    /// Drops what lowering an expression built since `mark`: an expression
+    /// that is resolved for the names and types it uses but has no value
+    /// of its own. The single input nodes it created go with it.
+    fn discard_to(&mut self, mark: ExpressionMark) {
+        self.model.graph.truncate(mark.len);
+        self.temperature = mark.temperature;
+        self.mfactor = mark.mfactor;
+        self.analog_operators = mark.operators;
+        self.model.branches.truncate(mark.branches);
+        self.branch_bindings.truncate(mark.branches);
+        self.model.voltages.truncate(mark.voltages);
+        // A branch to ground that was named before the mark, and whose
+        // potential was first read after it, loses that voltage; a later
+        // read gives it one again.
+        for branch in &mut self.model.branches {
+            if branch.voltage.is_some_and(|index| index >= mark.voltages) {
+                branch.voltage = None;
+            }
+        }
+        self.model.statement_checks.truncate(mark.checks);
+        self.derivatives = mark.derivatives;
+    }
+
     /// `white_noise(pwr [, name])` or `flicker_noise(pwr, exp [, name])`
     /// (LRM 4.6.4). The arguments are resolved, so that a name in them is
-    /// diagnosed; the noise source itself is not lowered.
+    /// diagnosed; the source itself is zero outside a small-signal noise
+    /// analysis, which the graph does not evaluate, so its arguments
+    /// leave no node.
     fn noise(&mut self, word: &'static str, arguments: &[Expr], site: &Site) -> Option<Number> {
         let required = match word {
             "white_noise" => 1,
@@ -3836,6 +3928,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
             return None;
         }
+        let mark = self.expression_mark();
         // A refused argument, a string or an unknown name, is diagnosed
         // where it stands.
         let mut valid = true;
@@ -3851,29 +3944,40 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                         "the name of a '{word}' source is a string literal, as {word}(1.0, \"thermal\")"
                     ),
                 );
-                return None;
+                valid = false;
             }
         }
+        // A noise source is active in a small-signal noise analysis only,
+        // and returns zero otherwise (LRM 4.6.4), which is the only value
+        // the graph has for it: the nodes its arguments built are dropped,
+        // as the power is not evaluated at an operating point.
+        self.discard_to(mark);
         if !valid {
             return None;
         }
-        self.report(
-            DiagnosticKind::UnsupportedOperation,
-            site,
-            format!("{word} is not lowered: a noise source is not in the graph"),
-        );
-        Some(Number::unlowered(Type::Real, false))
+        let zero = self.model.graph.real(0.0, site.clone());
+        Some(Number::from_node(&self.model.graph, zero))
     }
 
     fn system_function(&mut self, name: &str, arguments: &[Expr], site: &Site) -> Option<Number> {
-        if matches!(name, "$temperature" | "$vt") {
+        if matches!(
+            name,
+            "$temperature" | "$vt" | "$mfactor" | "$simparam" | "$param_given"
+        ) {
             if let Some(what) = self.constant {
                 self.report(
                     DiagnosticKind::InvalidDeclaration,
                     site,
                     format!("{what} must be a constant expression: {name} is not one (LRM 3.4)"),
                 );
-                return None;
+                // An instance input keeps its type as a deferred value, so
+                // that the default it stands in still checks its uses.
+                return match name {
+                    "$mfactor" => Some(Number::unlowered(Type::Real, true)),
+                    "$simparam" => Some(Number::unlowered(Type::Real, false)),
+                    "$param_given" => Some(Number::unlowered(Type::Integer, true)),
+                    _ => None,
+                };
             }
         }
         match name {
@@ -3930,12 +4034,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     );
                     return None;
                 }
-                self.report(
-                    DiagnosticKind::UnsupportedOperation,
-                    site,
-                    "$mfactor is not lowered: the multiplier of the instance is not an input of the graph",
-                );
-                Some(Number::unlowered(Type::Real, true))
+                let node = self.mfactor_input(site);
+                Some(Number::from_node(&self.model.graph, node))
             }
             "$simparam" => self.simparam(arguments, site),
             "$param_given" => self.param_given(arguments, site),
@@ -3951,8 +4051,10 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     /// `$simparam(name [, fallback])` (LRM 9.15): the value of the real
-    /// simulation parameter the string `name` names. The arguments are
-    /// checked and resolved; the parameter itself is not lowered.
+    /// simulation parameter the string `name` names, which the simulator
+    /// supplies with the inputs, or of the fallback when it supplies none.
+    /// A call without a fallback names a parameter the inputs must supply,
+    /// or evaluation fails naming it.
     fn simparam(&mut self, arguments: &[Expr], site: &Site) -> Option<Number> {
         if arguments.is_empty() || arguments.len() > 2 {
             self.report(
@@ -3967,39 +4069,50 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
         let name = &arguments[0];
         let string = match &ungroup(name).kind {
-            ExprKind::String(_) => true,
+            ExprKind::String(text) => Some(SimparamName::Literal(text.clone())),
             // A string parameter; a string variable is not in the subset.
-            ExprKind::Ident(ident) => matches!(
-                self.lookup(&ident.text),
+            ExprKind::Ident(ident) => match self.lookup(&ident.text) {
                 Some(Binding::Parameter(index))
-                    if self.model.parameters[*index].ty == Type::String
-            ),
-            _ => false,
+                    if self.model.parameters[*index].ty == Type::String =>
+                {
+                    Some(SimparamName::Parameter(*index))
+                }
+                _ => None,
+            },
+            _ => None,
         };
-        if !string {
+        if string.is_none() {
             self.report(
                 DiagnosticKind::InvalidType,
                 &name.site,
                 "the first argument of $simparam is a string, as $simparam(\"gmin\", 1e-12) (LRM 9.15)",
             );
         }
-        let fallback_valid = arguments
-            .get(1)
-            .is_none_or(|arg| self.resolve(arg, None).is_some());
-        if !string || !fallback_valid {
-            return None;
-        }
-        self.report(
-            DiagnosticKind::UnsupportedOperation,
-            site,
-            "$simparam is not lowered: a simulation parameter is not an input of the graph",
+        // The fallback's names resolve whether or not the name is a string.
+        let fallback = arguments.get(1).map(|arg| self.resolve(arg, None));
+        let string = string?;
+        let fallback = match fallback {
+            None => None,
+            Some(None) => return None,
+            // A fallback with no graph node gives the call no value either.
+            Some(Some(fallback)) if fallback.node.is_none() => {
+                return Some(Number::unlowered(Type::Real, fallback.constant))
+            }
+            Some(Some(fallback)) => fallback.node.map(|node| self.as_real(node, site)),
+        };
+        let node = self.model.graph.push(
+            NodeKind::Simparam {
+                name: string,
+                fallback,
+            },
+            Type::Real,
+            site.clone(),
         );
-        Some(Number::unlowered(Type::Real, false))
+        Some(Number::from_node(&self.model.graph, node))
     }
 
     /// `$param_given(p)` (LRM 9.19): whether the instance overrides the
-    /// parameter `p`. The argument is checked; the function itself is not
-    /// lowered.
+    /// parameter `p`, an input the simulator fixes at elaboration: 1 or 0.
     fn param_given(&mut self, arguments: &[Expr], site: &Site) -> Option<Number> {
         if arguments.len() != 1 {
             self.report(
@@ -4070,13 +4183,16 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 None
             }
         };
-        named?;
-        self.report(
-            DiagnosticKind::UnsupportedOperation,
-            site,
-            "$param_given is not lowered: whether the instance overrides a parameter is not an input of the graph",
-        );
-        Some(Number::unlowered(Type::Integer, true))
+        let index = named?;
+        // A localparam is never overridden, whatever the inputs carry.
+        let node = if self.model.parameters[index].keyword == ParameterKeyword::Localparam {
+            self.model.graph.integer(0, site.clone())
+        } else {
+            self.model
+                .graph
+                .input(Input::Given(index), Type::Integer, site.clone())
+        };
+        Some(Number::from_node(&self.model.graph, node))
     }
 
     /// A binary operator over two lowered operands, with the conversions of

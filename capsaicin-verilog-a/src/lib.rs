@@ -106,14 +106,17 @@
 //! # }
 //! ```
 //!
-//! Unsupported constructs get a positioned diagnostic, including noise
-//! sources, `$mfactor`, `$simparam` and `$param_given`. A `while` loop becomes
-//! a loop of the graph that runs at the operating point. A `ddx` lowers to the
-//! symbolic derivative of its expression with respect to the potential of
-//! a net, as ordinary nodes of the graph ([`derivative`](derivative)).
-//! The quasi-static PSP 103.8.2 parses with no diagnostic, every name of
-//! its module resolves, and `tests/pinned_models.rs` pins the remaining
-//! lowering diagnostics.
+//! A `while` loop becomes a loop of the graph that runs at the operating
+//! point. The simulator supplies the instance multiplier `$mfactor`, which
+//! scales every flow contribution (LRM 6.3.6), the override flags for
+//! `$param_given`, and named values for `$simparam`. A noise source is
+//! zero outside a small-signal noise analysis. A `ddx` lowers to the
+//! symbolic derivative of its expression with respect to the potential of a
+//! net, as ordinary nodes of the graph ([`derivative`](derivative)), which
+//! the derivative stage differentiates again. The quasi-static PSP 103.8.2
+//! parses with no diagnostic, every name of its module resolves, and
+//! `tests/pinned_models.rs` holds the diagnostics its lowering leaves to a
+//! committed list.
 //!
 //! The fourth stage differentiates a lowered model
 //! ([`diff`]): each branch flow and each net current is split into a

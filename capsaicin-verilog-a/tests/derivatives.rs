@@ -10,7 +10,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use capsaicin_verilog_a::graph::{Inputs, NodeId, NodeKind, Value};
+use capsaicin_verilog_a::graph::{Inputs, NodeId, NodeKind, Simparam, Value};
 use capsaicin_verilog_a::{
     Config, EvalError, FlowSplitError, FsProvider, Function, Jacobian, JacobianError, Lowerer,
     Model, Parser, Preprocessor, Type, UnaryOp,
@@ -196,6 +196,10 @@ fn shape(model: &Model, node: NodeId) -> String {
             capsaicin_verilog_a::Input::Voltage(index) => format!("V{index}"),
             capsaicin_verilog_a::Input::Parameter(index) => model.parameters[*index].name.clone(),
             capsaicin_verilog_a::Input::Temperature => "$temperature".to_string(),
+            capsaicin_verilog_a::Input::Mfactor => "$mfactor".to_string(),
+            capsaicin_verilog_a::Input::Given(index) => {
+                format!("(given {})", model.parameters[*index].name)
+            }
         },
         NodeKind::Integer(i) => i.to_string(),
         NodeKind::Real(x) => format!("{x:?}"),
@@ -245,6 +249,18 @@ fn shape(model: &Model, node: NodeId) -> String {
                 .join(" ")
         ),
         NodeKind::LoopResult { of, index } => format!("(after {of} {index})"),
+        NodeKind::SimparamAbsent { name } => format!("($simparam_absent {name:?})"),
+        NodeKind::Simparam { name, fallback } => format!(
+            "($simparam {}{})",
+            match name {
+                capsaicin_verilog_a::graph::SimparamName::Literal(name) => format!("{name:?}"),
+                capsaicin_verilog_a::graph::SimparamName::Parameter(index) =>
+                    model.parameters[*index].name.clone(),
+            },
+            fallback
+                .map(|fallback| format!(" {}", shape(model, fallback)))
+                .unwrap_or_default()
+        ),
     }
 }
 
@@ -382,8 +398,15 @@ fn the_capacitor_is_a_charge_and_a_leak() {
     assert_eq!(model.flow_parts.len(), 0, "nothing is split until asked");
     model.split_flows().unwrap();
     let parts = model.flow_parts[0].unwrap();
-    assert_eq!(shape(&model, parts.resistive.unwrap()), "(* leak V0)");
-    assert_eq!(shape(&model, parts.charge.unwrap()), "(* c V0)");
+    // Each part carries the multiplier of the instance (LRM 6.3.6).
+    assert_eq!(
+        shape(&model, parts.resistive.unwrap()),
+        "(* $mfactor (* leak V0))"
+    );
+    assert_eq!(
+        shape(&model, parts.charge.unwrap()),
+        "(* $mfactor (* c V0))"
+    );
     assert_eq!(model.current_parts.len(), model.nets.len());
     for (capacitance, leak, volts) in [
         (1.0e-12, 1.0e-3, 2.0),
@@ -473,12 +496,16 @@ fn a_charge_reached_through_a_variable_a_sign_or_a_scale_is_the_same_charge() {
             parts
                 .resistive
                 .map(|node| shape(&model, node))
-                .is_none_or(|shape| shape == "0.0"),
+                .is_none_or(|shape| shape == "(* $mfactor 0.0)"),
             "{body}: {:?}",
             parts.resistive.map(|node| shape(&model, node))
         );
         if let Some(expected) = charge_shape {
-            assert_eq!(shape(&model, parts.charge.unwrap()), expected, "{body}");
+            assert_eq!(
+                shape(&model, parts.charge.unwrap()),
+                format!("(* $mfactor {expected})"),
+                "{body}"
+            );
         }
         let parameters = [Value::Real(2.0e-12)];
         let jacobian = model
@@ -1715,6 +1742,249 @@ fn a_remainder_below_its_divisor_ignores_the_divisor_slope() {
         let p = model.net("p").unwrap();
         assert_eq!(jacobian.conductance[p][p], expected, "{expression}");
         assert_eq!(jacobian.capacitance[p][p], expected, "{expression}");
+    }
+}
+
+/// The inputs of one instance: its parameters and whether it overrides
+/// them, its multiplier and the simulation parameters (LRM 6.3.6, 9.15,
+/// 9.18, 9.19).
+fn instance<'a>(
+    voltages: &'a [f64],
+    parameters: &'a [Value],
+    given: &'a [bool],
+    mfactor: f64,
+    simparams: &'a [Simparam],
+) -> Inputs<'a> {
+    Inputs {
+        given,
+        mfactor,
+        simparams,
+        ..Inputs::new(voltages, parameters, 300.0)
+    }
+}
+
+/// A nonlinear resistor beside a nonlinear charge: the current is
+/// `v |v| / r` and the charge `c v²`, so both derivatives vary with the
+/// bias, away from the kink of `abs` at zero.
+const SCALED: &str = "  parameter real r = 1.0e3, c = 1.0e-12; \
+     analog begin I(p, n) <+ V(p, n) * abs(V(p, n)) / r; I(p, n) <+ ddt(c * V(p, n) * V(p, n)); end\n";
+
+/// The current out of p and the charge out of p at `v`, as the Jacobian
+/// reports them, with the derivative of each.
+fn parts(model: &mut Model, inputs: &Inputs<'_>) -> (f64, f64, f64, f64) {
+    let jacobian = model.jacobian(inputs).unwrap();
+    let p = model.net("p").unwrap();
+    let current = jacobian.currents[p].as_ref().unwrap();
+    let value = real(jacobian.point.currents[p].as_ref().unwrap());
+    (
+        value,
+        current.resistive[0],
+        current.charge_value,
+        current.charge[0],
+    )
+}
+
+/// The multiplier of the instance scales the current, the charge and both
+/// of their voltage derivatives, exactly once (LRM 6.3.6): a model that
+/// does not read `$mfactor` and one that reads it in a condition are scaled
+/// alike, and the derivatives agree with finite differences. Tolerance: one
+/// part in a million for the differences, exact for the ratios.
+#[test]
+fn the_multiplier_scales_current_charge_and_their_derivatives_once() {
+    // The same model that does not read $mfactor, at multipliers 1 and 3.
+    let mut plain = module(SCALED);
+    let parameters = plain.parameter_values(300.0, &[]).unwrap();
+    let (v1, g1, q1, c1) = parts(&mut plain, &instance(&[0.7], &parameters, &[], 1.0, &[]));
+    let (v3, g3, q3, c3) = parts(&mut plain, &instance(&[0.7], &parameters, &[], 3.0, &[]));
+    for (one, three) in [(v1, v3), (g1, g3), (q1, q3), (c1, c3)] {
+        exact(three, 3.0 * one);
+    }
+    // The finite differences of the current and of the charge at m = 3,
+    // away from the kink of abs at zero volts.
+    let at = |v: f64| {
+        let mut model = module(SCALED);
+        parts(&mut model, &instance(&[v], &parameters, &[], 3.0, &[]))
+    };
+    let h = 1e-6;
+    let (plus, minus) = (at(0.7 + h), at(0.7 - h));
+    near((plus.0 - minus.0) / (2.0 * h), g3);
+    near((plus.2 - minus.2) / (2.0 * h), c3);
+    // A model that reads $mfactor in a condition: the multiplier selects
+    // the arm, and the arm's contribution is scaled on top of that.
+    let reading = module(
+        "  parameter real r = 1.0e3, c = 1.0e-12; \
+         analog begin \
+           if ($mfactor > 1.0) begin I(p, n) <+ V(p, n) / r; I(p, n) <+ ddt(c * V(p, n) * V(p, n)); end \
+           else begin I(p, n) <+ 2.0 * V(p, n) / r; I(p, n) <+ ddt(3.0 * c * V(p, n) * V(p, n)); end \
+         end\n",
+    );
+    let mut reading = reading;
+    let (v, g, q, c) = parts(&mut reading, &instance(&[0.7], &parameters, &[], 3.0, &[]));
+    eprintln!("DBG v={v} g={g} q={q} c={c} params={parameters:?}");
+    for node in reading.graph.nodes() {
+        eprintln!("DBG {node:?}");
+    }
+    exact(v, 3.0 * 0.7e-3);
+    exact(g, 3.0e-3);
+    exact(q, 3.0 * 1.0e-12 * 0.49);
+    exact(c, 3.0 * 2.0 * 1.0e-12 * 0.7);
+    let (v, g, q, c) = parts(&mut reading, &instance(&[0.7], &parameters, &[], 1.0, &[]));
+    exact(v, 2.0 * 0.7e-3);
+    exact(g, 2.0e-3);
+    exact(q, 3.0 * 1.0e-12 * 0.49);
+    exact(c, 3.0 * 2.0 * 1.0e-12 * 0.7);
+    // The default multiplier is one.
+    let jacobian = jacobian_at(&mut reading, &[0.7], 300.0);
+    exact(
+        real(
+            jacobian.point.currents[reading.net("p").unwrap()]
+                .as_ref()
+                .unwrap(),
+        ),
+        2.0 * 0.7e-3,
+    );
+    // A model that scales by $mfactor itself is scaled twice, as the LRM's
+    // badres is: nothing detects the double scaling.
+    let mut badres = module("  analog I(p, n) <+ V(p, n) / 1.0e3 * $mfactor;\n");
+    let (v, g, _, _) = parts(&mut badres, &instance(&[0.7], &[], &[], 3.0, &[]));
+    exact(v, 9.0 * 0.7e-3);
+    exact(g, 9.0e-3);
+}
+
+/// `$simparam` reads the simulator, or its fallback when the simulator
+/// supplies no value; a call with no fallback and no value has no operating
+/// point, and the error names the simulation parameter (LRM 9.15). The
+/// derivative follows the value: a supplied parameter is constant, a
+/// fallback keeps its own derivative, and both agree with finite
+/// differences. Tolerance: one part in a million for the differences.
+#[test]
+fn a_simparameter_reads_the_simulator_or_its_fallback() {
+    const BODY: &str = "  parameter real r = 1.0e3; parameter string name = \"gain\"; \
+         analog I(p, n) <+ $simparam(\"gain\", 1.0) * V(p, n) / r + $simparam(name, 5.0e-3) \
+           + $simparam(\"absent\", V(p, n) / r);\n";
+    // The flow at `v` and its derivative, with `name` overridden to
+    // `offset` when `renamed`, and the simulation parameters supplied.
+    let at = |v: f64, renamed: bool, simparams: &[Simparam]| -> (f64, f64) {
+        let mut model = module(BODY);
+        let overrides = vec![None, renamed.then(|| Value::String("offset".to_owned()))];
+        let parameters = model.parameter_values(300.0, &overrides).unwrap();
+        let jacobian = model
+            .jacobian(&instance(
+                &[v],
+                &parameters,
+                &[false, renamed],
+                1.0,
+                simparams,
+            ))
+            .unwrap();
+        let flow = jacobian.flows[0].as_ref().unwrap();
+        (
+            real(jacobian.point.flows[0].as_ref().unwrap()),
+            flow.resistive[0],
+        )
+    };
+    let sim = |name: &str, value: f64| Simparam {
+        name: name.to_owned(),
+        value,
+    };
+    // Nothing supplied: the three fallbacks, the last one varying, so the
+    // derivative counts the first and the last.
+    let (v, g) = at(0.7, false, &[]);
+    near(v, 1.0 * 0.7e-3 + 5.0e-3 + 0.7e-3);
+    near(g, 2.0e-3);
+    // A supplied value wins, with a fallback: "gain" by its literal and by
+    // the string parameter, which both name it.
+    let (v, g) = at(0.7, false, &[sim("gain", 2.0)]);
+    near(v, 2.0 * 0.7e-3 + 2.0 + 0.7e-3);
+    near(g, 3.0e-3);
+    // The string parameter overridden to another name the simulator
+    // supplies, and the last call's parameter supplied: nothing varies.
+    let (v, g) = at(
+        0.7,
+        true,
+        &[sim("gain", 2.0), sim("offset", 7.0), sim("absent", 1.0e-6)],
+    );
+    near(v, 2.0 * 0.7e-3 + 7.0 + 1.0e-6);
+    near(g, 2.0e-3);
+    // The finite differences of the first and the last case.
+    for (renamed, simparams, expected) in [
+        (false, vec![], 2.0e-3),
+        (
+            true,
+            vec![sim("gain", 2.0), sim("offset", 7.0), sim("absent", 1.0e-6)],
+            2.0e-3,
+        ),
+    ] {
+        let h = 1e-6;
+        let (plus, _) = at(0.7 + h, renamed, &simparams);
+        let (minus, _) = at(0.7 - h, renamed, &simparams);
+        near((plus - minus) / (2.0 * h), expected);
+    }
+    // A call with no fallback and no value has no operating point, and the
+    // error names the simulation parameter: by its literal, and by the
+    // string parameter it was overridden to.
+    let mut model = module(
+        "  parameter string name = \"gmin\"; \
+         analog I(p, n) <+ V(p, n) / 1.0e3 + $simparam(\"gmin\") + $simparam(name);\n",
+    );
+    let missing = |model: &mut Model, name: &str, renamed: bool, simparams: &[Simparam]| {
+        let overrides = vec![renamed.then(|| Value::String(name.to_owned()))];
+        let parameters = model.parameter_values(300.0, &overrides).unwrap();
+        model
+            .operating_point(&instance(&[0.7], &parameters, &[renamed], 1.0, simparams))
+            .map(|point| real(point.flows[0].as_ref().unwrap()))
+    };
+    let error = missing(&mut model, "other", false, &[]).unwrap_err();
+    assert!(
+        matches!(&error, EvalError::MissingSimparam { name, .. } if name == "gmin"),
+        "{error}"
+    );
+    assert!(error.to_string().contains("'gmin'"), "{error}");
+    // The string parameter overridden to a name that is not supplied: the
+    // error names that name, though the literal one is supplied.
+    let error = missing(&mut model, "other", true, &[sim("gmin", 1.0e-12)]).unwrap_err();
+    assert!(
+        matches!(&error, EvalError::MissingSimparam { name, .. } if name == "other"),
+        "{error}"
+    );
+    // Both supplied: the operating point.
+    let v = missing(
+        &mut model,
+        "other",
+        true,
+        &[sim("gmin", 1.0e-12), sim("other", 2.0)],
+    )
+    .unwrap();
+    near(v, 0.7e-3 + 1.0e-12 + 2.0);
+}
+
+/// A noise source contributes nothing to the values or to the derivatives
+/// at an operating point, whatever its bias-dependent power (LRM 4.6.4):
+/// the Jacobian of a model with noise sources is the one without them,
+/// entry for entry. Tolerance: exact.
+#[test]
+fn a_noise_source_contributes_no_value_and_no_derivative() {
+    let quiet = "  parameter real r = 1.0e3, c = 1.0e-12; \
+         analog begin I(p, n) <+ V(p, n) / r + ddt(c * V(p, n) * V(p, n)); end\n";
+    let noisy = "  parameter real r = 1.0e3, c = 1.0e-12; \
+         analog begin \
+           I(p, n) <+ V(p, n) / r + white_noise(4.0e-23 * $temperature * V(p, n) / r, \"thermal\"); \
+           I(p, n) <+ ddt(c * V(p, n) * V(p, n)) + flicker_noise(V(p, n) * abs(V(p, n)) * 1.0e-9, 1.0, \"flicker\"); \
+         end\n";
+    for mfactor in [1.0, 4.0] {
+        let mut quiet = module(quiet);
+        let mut noisy = module(noisy);
+        let parameters = quiet.parameter_values(300.0, &[]).unwrap();
+        let inputs = instance(&[0.7], &parameters, &[], mfactor, &[]);
+        let a = quiet.jacobian(&inputs).unwrap();
+        let b = noisy.jacobian(&inputs).unwrap();
+        assert_eq!(a.point, b.point);
+        assert_eq!(a.flows, b.flows);
+        assert_eq!(a.currents, b.currents);
+        assert_eq!(a.conductance, b.conductance);
+        assert_eq!(a.capacitance, b.capacitance);
+        exact(b.conductance[0][0], mfactor * 1.0e-3);
+        exact(b.capacitance[0][0], mfactor * 2.0 * 1.0e-12 * 0.7);
     }
 }
 

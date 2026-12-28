@@ -58,58 +58,16 @@ fn psp103_preprocesses_without_a_diagnostic() {
 
 /// Every diagnostic the lowering of the pinned quasi-static PSP leaves, as
 /// it prints, with the paths relative to `CAPSAICIN_VA_ROOT`: the constructs
-/// that issue #283 lowers. Each is `not lowered` and names what it is, or
-/// needs an equation the module's own equations do not give; none is an
-/// unresolved name, a type error or a dropped statement. When a construct
-/// here is lowered, remove its lines; when one is added, the count of the
-/// diagnostics of its kind is what fails. The 50 `ddx` calls lower to
+/// that issue #283 still has to lower. Each is `not lowered` and names what
+/// it is, or needs an equation the module's own equations do not give; none
+/// is an unresolved name, a type error or a dropped statement. The instance
+/// inputs and the noise functions of #522 are lowered: `$param_given`,
+/// `$mfactor` and `$simparam` are inputs, a noise source is zero. When a
+/// construct here is lowered, remove its lines; when one is added, the count
+/// of the diagnostics of its kind is what fails. The 50 `ddx` calls lower to
 /// symbolic derivatives with respect to node potentials (#523), and the
 /// stress-scaling loop lowers to a graph loop (#524).
 const PSP103_REMAINING: &[&str] = &[
-    r#"psp103/PSP103_macrodefs.include:77:9: error[unsupported_operation]: $param_given is not lowered: whether the instance overrides a parameter is not an input of the graph"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:591:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:592:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:593:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:594:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:595:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:596:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:597:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:598:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:599:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:600:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:601:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:602:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:603:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:604:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:605:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:606:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:607:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:608:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:609:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:610:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:611:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:612:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:613:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:614:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:615:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:616:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:617:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:618:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:619:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_module.include:620:9"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_scaling.include:88:1"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_scaling.include:115:1"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_scaling.include:122:1"#,
-    r#"  while expanding macro `DefACparam invoked at psp103/PSP103_scaling.include:126:1"#,
-    r#"psp103/PSP103_module.include:642:24: error[unsupported_operation]: $simparam is not lowered: a simulation parameter is not an input of the graph"#,
-    r#"psp103/PSP103_macrodefs.include:268:22: error[unsupported_operation]: white_noise is not lowered: a noise source is not in the graph"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1718:13"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1719:13"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1720:13"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1721:13"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1722:13"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1723:13"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1724:13"#,
     r#"psp103/PSP103_macrodefs.include:270:9: error[implicit_equation]: a contribution to the potential V(G, GP) is zero: shorting a branch, which collapses its nodes into one, is not supported"#,
     r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1718:13"#,
     r#"psp103/PSP103_macrodefs.include:270:9: error[implicit_equation]: a contribution to the potential V(S, SI) is zero: shorting a branch, which collapses its nodes into one, is not supported"#,
@@ -124,18 +82,7 @@ const PSP103_REMAINING: &[&str] = &[
     r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1723:13"#,
     r#"psp103/PSP103_macrodefs.include:270:9: error[implicit_equation]: a contribution to the potential V(B, BI) is zero: shorting a branch, which collapses its nodes into one, is not supported"#,
     r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1724:13"#,
-    r#"psp103/PSP103_module.include:1942:30: error[unsupported_operation]: white_noise is not lowered: a noise source is not in the graph"#,
     r#"psp103/PSP103_module.include:1947:62: error[implicit_equation]: a flow such as I(a, b) cannot be read in an expression: where nothing contributes to the branch it is a probe, which needs an implicit equation, and the value of a contribution is not available to expressions"#,
-    r#"psp103/PSP103_module.include:1948:30: error[unsupported_operation]: white_noise is not lowered: a noise source is not in the graph"#,
-    r#"psp103/PSP103_module.include:1949:30: error[unsupported_operation]: flicker_noise is not lowered: a noise source is not in the graph"#,
-    r#"psp103/PSP103_module.include:1950:30: error[unsupported_operation]: white_noise is not lowered: a noise source is not in the graph"#,
-    r#"psp103/PSP103_module.include:1951:30: error[unsupported_operation]: white_noise is not lowered: a noise source is not in the graph"#,
-    r#"psp103/PSP103_module.include:1952:30: error[unsupported_operation]: white_noise is not lowered: a noise source is not in the graph"#,
-    r#"psp103/PSP103_module.include:1953:30: error[unsupported_operation]: white_noise is not lowered: a noise source is not in the graph"#,
-    r#"psp103/PSP103_module.include:1954:30: error[unsupported_operation]: flicker_noise is not lowered: a noise source is not in the graph"#,
-    r#"psp103/PSP103_module.include:1955:30: error[unsupported_operation]: white_noise is not lowered: a noise source is not in the graph"#,
-    r#"psp103/PSP103_module.include:2183:66: error[unsupported_operation]: $mfactor is not lowered: the multiplier of the instance is not an input of the graph"#,
-    r#"psp103/PSP103_module.include:2184:51: error[unsupported_operation]: $mfactor is not lowered: the multiplier of the instance is not an input of the graph"#,
 ];
 
 #[test]

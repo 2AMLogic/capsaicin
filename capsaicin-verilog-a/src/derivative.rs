@@ -527,6 +527,14 @@ fn differentiate(
         NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) | NodeKind::ToInteger(_) => {
             None
         }
+        NodeKind::SimparamAbsent { .. } => None,
+        // A supplied simulation parameter does not vary with the potential;
+        // otherwise the fallback does.
+        NodeKind::Simparam { name, fallback } => fallback.and_then(|f| b.d(f)).map(|slope| {
+            let absent = b.push_integer(NodeKind::SimparamAbsent { name: name.clone() });
+            let zero = b.real(0.0);
+            b.select(absent, slope, zero)
+        }),
         NodeKind::ToReal(a) => b.d(*a),
         NodeKind::Unary(UnaryOp::Plus, a) => b.d(*a),
         NodeKind::Unary(UnaryOp::Minus, a) => b.d(*a).map(|a| b.negate(a)),

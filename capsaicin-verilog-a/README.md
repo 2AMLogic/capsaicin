@@ -12,12 +12,12 @@ assignments, contributions, `if` statements and `while` loops, and
 expressions with their calls; and resolves the names of each module
 against its natures, disciplines, nets, branches, parameters and
 variables, and lowers its analog block to a typed expression graph whose
-inputs are explicit: the branch voltages, the parameters and the
-temperature behind `$temperature` and `$vt`. The quasi-static PSP 103.8.2
-parses and resolves, and both its `ddx` calls and its `while` loop lower.
-Each construct still unsupported, such as a noise source, has a diagnostic
-that names it. Every node
-of the tree and of the graph carries its first and last token, so a
+inputs include branch voltages, parameters, temperature, the instance
+multiplier and simulation parameters. The quasi-static PSP 103.8.2
+parses and resolves, and its `ddx` calls and stress-scaling `while` loop
+lower. A diagnostic names each remaining construct, including zero
+potential contributions. Every node of the tree and of the graph
+carries its first and last token, so a
 construct that an include or a macro expansion split across files is still
 located. It has no dependencies.
 
@@ -122,8 +122,7 @@ to a typed expression graph, the input to automatic differentiation. The
 access functions come from the `access` attribute of the natures a
 discipline binds, never from the spelling; integer and real arithmetic
 stay apart; each assignment binds a new node, so a contribution has the
-value current at its statement; `ddt` is an explicit node; and the inputs
-are the branch voltages, the parameters and the temperature. At an
+value current at its statement. A `ddt` is an explicit node. At an
 operating point the model evaluates the executed statements in source
 order. Reads that need a variable's value from a previous evaluation
 receive a diagnostic. A `while` loop runs its body while its condition is

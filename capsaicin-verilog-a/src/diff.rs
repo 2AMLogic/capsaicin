@@ -86,7 +86,8 @@ use std::fmt;
 
 use crate::ast::{BinaryOp, Site, UnaryOp};
 use crate::graph::{
-    Constants, EvalError, Evaluation, Function, Graph, Input, Inputs, NodeId, NodeKind, Type, Value,
+    EvalError, Evaluation, Function, Graph, Input, Inputs, NodeId, NodeKind, SimparamName, Type,
+    Value,
 };
 use crate::lower::{Model, OperatingPoint};
 use crate::source::Span;
@@ -252,18 +253,20 @@ impl Slope {
 }
 
 /// The derivative of `node` along `direction`, from the values of its
-/// operands, their derivatives, its own value `own` and the constants.
-/// The conventions are those of this module.
+/// operands, their derivatives, its own value `own` and the inputs, whose
+/// simulation parameters decide whether a `$simparam` call reads its
+/// fallback. The conventions are those of this module.
 pub(crate) fn slope_node<'a, 's>(
     graph: &Graph,
     own: &Value,
     value: impl Fn(NodeId) -> &'a Value,
     exact: impl Fn(NodeId) -> &'s Slope,
     direction: &[f64],
-    constants: &Constants,
+    inputs: &Inputs<'_>,
     id: NodeId,
 ) -> Result<Slope, EvalError> {
     let node = graph.node(id);
+    let constants = &inputs.constants;
     match &node.kind {
         NodeKind::Input(Input::Voltage(index)) => {
             return Ok(direction.get(*index).copied().unwrap_or(0.0).into());
@@ -275,9 +278,18 @@ pub(crate) fn slope_node<'a, 's>(
         NodeKind::Carried { .. } | NodeKind::LoopResult { .. } => {
             unreachable!("a loop sets the slope of each variable it carries")
         }
-        NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) => {
-            return Ok(Slope::default())
+        // A supplied simulation parameter is what the call reads, and it
+        // does not vary with the voltages; otherwise the fallback does.
+        NodeKind::Simparam { name, fallback } => {
+            return Ok(match (supplied(graph, id, name, inputs), fallback) {
+                (true, _) | (false, None) => Slope::default(),
+                (false, Some(fallback)) => exact(*fallback).clone(),
+            });
         }
+        NodeKind::Input(_)
+        | NodeKind::Integer(_)
+        | NodeKind::Real(_)
+        | NodeKind::SimparamAbsent { .. } => return Ok(Slope::default()),
         _ => {}
     }
     // The derivative of an operand, rounded: what a nonlinear rule reads.
@@ -374,6 +386,9 @@ pub(crate) fn slope_node<'a, 's>(
         | NodeKind::Loop(_)
         | NodeKind::Carried { .. }
         | NodeKind::LoopResult { .. } => unreachable!("a constant, an integer or a loop"),
+        NodeKind::Simparam { .. } | NodeKind::SimparamAbsent { .. } => {
+            unreachable!("a simulation parameter is read above")
+        }
         NodeKind::ToReal(_)
         | NodeKind::Unary(UnaryOp::Plus | UnaryOp::Minus, _)
         | NodeKind::Select { .. }
@@ -477,6 +492,27 @@ pub(crate) fn slope_node<'a, 's>(
         NodeKind::Ddt(_) => unreachable!("a ddt has no derivative"),
     };
     Ok(derivative)
+}
+
+/// Whether the simulation parameter the [`Simparam`](NodeKind::Simparam) node
+/// `id` names is among `inputs`; a string parameter that is not one names
+/// nothing. Evaluation reports that case.
+pub(crate) fn supplied(
+    graph: &Graph,
+    id: NodeId,
+    name: &SimparamName,
+    inputs: &Inputs<'_>,
+) -> bool {
+    let name = match name {
+        SimparamName::Literal(name) => Some(name.as_str()),
+        SimparamName::Parameter(index) => match inputs.parameters.get(*index) {
+            Some(Value::String(name)) => Some(name.as_str()),
+            _ => None,
+        },
+    };
+    let _ = graph;
+    let _ = id;
+    name.is_some_and(|name| inputs.simparams.iter().any(|found| found.name == name))
 }
 
 /// The derivative of the power `own = x ** y`, whose operands are the nodes
@@ -790,7 +826,7 @@ pub struct Jacobian {
 }
 
 /// Why a model has no Jacobian at an operating point.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum JacobianError {
     /// A flow combines `ddt` with what the split cannot take apart.
@@ -1504,6 +1540,21 @@ mod tests {
             NodeKind::Input(Input::Voltage(index)) => format!("V{index}"),
             NodeKind::Input(Input::Parameter(index)) => model.parameters[*index].name.clone(),
             NodeKind::Input(Input::Temperature) => "$temperature".to_string(),
+            NodeKind::Input(Input::Mfactor) => "$mfactor".to_string(),
+            NodeKind::Input(Input::Given(index)) => {
+                format!("(given {})", model.parameters[*index].name)
+            }
+            NodeKind::Simparam { name, fallback } => format!(
+                "($simparam {}{})",
+                match name {
+                    SimparamName::Literal(name) => format!("{name:?}"),
+                    SimparamName::Parameter(index) => model.parameters[*index].name.clone(),
+                },
+                fallback
+                    .map(|fallback| format!(" {}", shape(model, fallback)))
+                    .unwrap_or_default()
+            ),
+            NodeKind::SimparamAbsent { name } => format!("($simparam_absent {name:?})"),
             NodeKind::Integer(i) => i.to_string(),
             NodeKind::Real(x) => format!("{x:?}"),
             NodeKind::Unary(op, a) => format!("({} {})", op.symbol(), shape(model, *a)),
@@ -1765,16 +1816,33 @@ mod tests {
         }
     }
 
+    /// The flow under the multiplier of the instance (LRM 6.3.6), which
+    /// every contribution carries.
+    fn unscaled(model: &Model, flow: NodeId) -> NodeId {
+        match model.graph.node(flow).kind {
+            NodeKind::Binary(BinaryOp::Multiply, factor, value)
+                if matches!(
+                    model.graph.node(factor).kind,
+                    NodeKind::Input(Input::Mfactor)
+                ) =>
+            {
+                value
+            }
+            _ => panic!("a flow is multiplied by $mfactor"),
+        }
+    }
+
     #[test]
     fn ddt_has_no_derivative_until_the_flow_is_split() {
         let (model, flow) = flow_of("ddt(V(p, n))");
-        assert!(matches!(model.graph.node(flow).kind, NodeKind::Ddt(_)));
+        let ddt = unscaled(&model, flow);
+        assert!(matches!(model.graph.node(ddt).kind, NodeKind::Ddt(_)));
         let (voltages, parameters) = inputs(&model, 0.7);
         assert_eq!(
             model
                 .graph
                 .tangents(&Inputs::new(&voltages, &parameters, 300.0), &[1.0]),
-            Err(EvalError::Ddt(flow))
+            Err(EvalError::Ddt(ddt))
         );
     }
 
@@ -1783,55 +1851,55 @@ mod tests {
         for (body, flow_shape, resistive, charge) in [
             (
                 "real q; q = c * V(p, n); I(p, n) <+ ddt(q);",
-                "(ddt (* c V0))",
+                "(* $mfactor (ddt (* c V0)))",
                 None,
                 Some("(* c V0)"),
             ),
             (
                 "I(p, n) <+ (0.0 - 2.0 * ddt(c * V(p, n))) / 3.0;",
-                "(/ (- 0.0 (* 2.0 (ddt (* c V0)))) 3.0)",
+                "(* $mfactor (/ (- 0.0 (* 2.0 (ddt (* c V0)))) 3.0))",
                 Some("(/ 0.0 3.0)"),
                 Some("(/ (- (* 2.0 (* c V0))) 3.0)"),
             ),
             (
                 "I(n, p) <+ ddt(c * V(p, n));",
-                "(ddt (* c (- V0)))",
+                "(* $mfactor (ddt (* c (- V0))))",
                 None,
                 Some("(* c (- V0))"),
             ),
             (
                 "I(p, n) <+ 0.0 - ddt(c * V(p, n));",
-                "(- 0.0 (ddt (* c V0)))",
+                "(* $mfactor (- 0.0 (ddt (* c V0))))",
                 Some("0.0"),
                 Some("(- (* c V0))"),
             ),
             (
                 "I(p, n) <+ ddt(c * V(p, n)) + V(p, n) / 1.0k;",
-                "(+ (ddt (* c V0)) (/ V0 1000.0))",
+                "(* $mfactor (+ (ddt (* c V0)) (/ V0 1000.0)))",
                 Some("(/ V0 1000.0)"),
                 Some("(* c V0)"),
             ),
             (
                 "real k; k = 2.0 * c; I(p, n) <+ k * ddt(V(p, n)) + $vt * ddt(3.0 * V(p, n));",
-                "(+ (* (* 2.0 c) (ddt V0)) (* ($vt $temperature) (ddt (* 3.0 V0))))",
+                "(* $mfactor (+ (* (* 2.0 c) (ddt V0)) (* ($vt $temperature) (ddt (* 3.0 V0)))))",
                 None,
                 Some("(+ (* (* 2.0 c) V0) (* ($vt $temperature) (* 3.0 V0)))"),
             ),
             (
                 "I(p, n) <+ ddt(c * V(p, n)) + ((V(p, n) > 0.5) ? 1.0 : 2.0);",
-                "(+ (ddt (* c V0)) (?: (> V0 0.5) 1.0 2.0))",
+                "(* $mfactor (+ (ddt (* c V0)) (?: (> V0 0.5) 1.0 2.0)))",
                 Some("(?: (> V0 0.5) 1.0 2.0)"),
                 Some("(* c V0)"),
             ),
             (
                 "I(p, n) <+ 2.0 * (V(p, n) + ddt(c * V(p, n)));",
-                "(* 2.0 (+ V0 (ddt (* c V0))))",
+                "(* $mfactor (* 2.0 (+ V0 (ddt (* c V0)))))",
                 Some("(* 2.0 V0)"),
                 Some("(* 2.0 (* c V0))"),
             ),
             (
                 "I(p, n) <+ ddt(c * V(p, n)); I(p, n) <+ -V(p, n);",
-                "(+ (ddt (* c V0)) (- V0))",
+                "(+ (* $mfactor (ddt (* c V0))) (* $mfactor (- V0)))",
                 Some("(- V0)"),
                 Some("(* c V0)"),
             ),
@@ -1841,14 +1909,16 @@ mod tests {
             assert_eq!(shape(&model, flow), flow_shape, "{body}");
             model.split_flows().unwrap();
             let parts = model.flow_parts[0].unwrap();
+            // Each part keeps the multiplier of the contribution.
+            let scaled = |shape: Option<&str>| shape.map(|shape| format!("(* $mfactor {shape})"));
             assert_eq!(
                 parts.resistive.map(|node| shape(&model, node)),
-                resistive.map(str::to_string),
+                scaled(resistive),
                 "{body}"
             );
             assert_eq!(
                 parts.charge.map(|node| shape(&model, node)),
-                charge.map(str::to_string),
+                scaled(charge),
                 "{body}"
             );
             assert_eq!(model.currents.len(), model.current_parts.len());
@@ -1892,7 +1962,7 @@ mod tests {
         let parts = model.flow_parts[0].unwrap();
         assert_eq!(
             shape(&model, parts.charge.unwrap()),
-            "(?: (> c 0.5) V0 (* 2.0 V0))"
+            "(* $mfactor (?: (> c 0.5) V0 (* 2.0 V0)))"
         );
         assert_eq!(parts.resistive, None, "neither arm has a resistive part");
     }
@@ -1904,7 +1974,10 @@ mod tests {
         let mut model = lowered("real d; d = sqrt(ddt(V(p, n))); I(p, n) <+ ddt(c * V(p, n));");
         model.split_flows().unwrap();
         let parts = model.flow_parts[0].unwrap();
-        assert_eq!(shape(&model, parts.charge.unwrap()), "(* c V0)");
+        assert_eq!(
+            shape(&model, parts.charge.unwrap()),
+            "(* $mfactor (* c V0))"
+        );
         let derivatives = jacobian(&mut model, &[0.7], 300.0).unwrap();
         exact(derivatives.flows[0].as_ref().unwrap().charge[0], 1.0);
         // Read by a flow through a comparison, it is refused.
