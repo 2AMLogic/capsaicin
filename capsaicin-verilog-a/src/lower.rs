@@ -10,8 +10,11 @@
 //! simulator supplies as leaves: an [`Input::Voltage`] per pair of nets, an
 //! [`Input::Parameter`] per parameter, [`Input::Temperature`] for
 //! `$temperature` and `$vt`, [`Input::Given`] for `$param_given`,
-//! [`Input::Mfactor`] for `$mfactor` and a [`NodeKind::Simparam`] node for
-//! `$simparam`. Every contribution to a branch flow is multiplied by the
+//! [`Input::Connected`] for `$port_connected`, [`Input::Mfactor`] for
+//! `$mfactor` and a [`NodeKind::Simparam`] node for
+//! `$simparam`. The system tasks `$strobe`, `$warning` and `$error` add
+//! nothing to the graph, and a `$finish`, `$fatal` or `$stop` records a
+//! check that carries the task (LRM 9.7). Every contribution to a branch flow is multiplied by the
 //! multiplier of the instance, as the simulator applies it automatically
 //! (LRM 6.3.6), and a noise source is zero (LRM 4.6.4). The lowering follows the Verilog-AMS language
 //! reference manual, version 2.4.0 ([`docs/sources.md`]): clause 3.4 for
@@ -20,7 +23,8 @@
 //! for the functions, 4.4 and 5.5 for signal access, 4.5.6 for the
 //! derivative operator, 5.6 for contributions, 5.8 for the conditional
 //! statement and 5.9.1 for the `while` loop, 4.6.4 for the noise functions
-//! and 9.15, 9.18 and 9.19 for `$simparam`, `$mfactor` and `$param_given`. A
+//! and 9.15, 9.18 and 9.19 for `$simparam`, `$mfactor`, `$param_given` and
+//! `$port_connected`, and 9.7 for the simulation control tasks. A
 //! [`ddx`](Self::ddx) lowers to a symbolic derivative subgraph
 //! ([`derivative`](crate::derivative)). A
 //! [`while`](Self::while_statement) loop whose condition and body lower
@@ -56,8 +60,8 @@ use crate::derivative::{DerivativeError, Derivatives};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
 use crate::diff::FlowParts;
 use crate::graph::{
-    finite_flow, Carried, EvalError, Evaluation, Function, Graph, Input, Inputs, Loop, NodeId,
-    NodeKind, SimparamName, StatementCheck, Type, Value,
+    finite_flow, Carried, Control, ControlTask, EvalError, Evaluation, Function, Graph, Input,
+    Inputs, Loop, NodeId, NodeKind, SimparamName, StatementCheck, Type, Value,
 };
 use crate::lexer::{self, Base};
 use crate::preprocess::{Invocation, MAX_DIAGNOSTICS};
@@ -1058,6 +1062,15 @@ impl Model {
             .position(|b| b.name.as_deref() == Some(name))
     }
 
+    /// The statements outside every loop that run `$finish`, `$fatal` or
+    /// `$stop` (LRM 9.7), in statement order: the task, where it stands
+    /// and the node its check reads, the task's argument.
+    pub fn controls(&self) -> impl Iterator<Item = (Control, NodeId)> + '_ {
+        self.statement_checks
+            .iter()
+            .filter_map(|check| Some((check.control?, check.value)))
+    }
+
     /// The voltage of `branch` as the branch reads it: the input node of
     /// its nets, and whether the branch runs against their direction, in
     /// which case the voltage is the negation of the node. A flow-only
@@ -1073,7 +1086,9 @@ impl Model {
     /// contributions and conditions are evaluated in statement order, even if
     /// their values are unused. Expressions with analog operators evaluate all
     /// their operands (LRM 4.2.3). Branch assignments and terminal currents
-    /// must be finite (LRM 7.3.2.1 for branch assignments).
+    /// must be finite (LRM 7.3.2.1 for branch assignments). A reached
+    /// `$finish`, `$fatal` or `$stop` ends the evaluation with
+    /// [`EvalError::Control`] (LRM 9.7).
     pub fn operating_point(&self, inputs: &Inputs<'_>) -> Result<OperatingPoint, EvalError> {
         let mut evaluation = self.graph.evaluation();
         for check in &self.statement_checks {
@@ -1083,6 +1098,13 @@ impl Model {
                 }
             }
             let value = evaluation.read(check.value, inputs)?;
+            if let Some(control) = check.control {
+                return Err(EvalError::Control {
+                    task: control.task,
+                    node: check.value,
+                    span: control.span,
+                });
+            }
             if let Some(span) = check.branch_assignment {
                 finite_flow(value, check.value, span)?;
             }
@@ -1455,7 +1477,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             | EvalError::NonFiniteFlow { node: id, .. }
             | EvalError::NonFiniteDerivative { node: id, .. }
             | EvalError::NonFiniteCharge { node: id, .. }
-            | EvalError::IterationBound { node: id, .. } => (id, "has no value"),
+            | EvalError::IterationBound { node: id, .. }
+            | EvalError::Control { node: id, .. } => (id, "has no value"),
             EvalError::MissingSimparam { node: id, .. } => (id, "reads no simulation parameter"),
         };
         let site = this.model.graph.node(failed).site.clone();
@@ -2592,6 +2615,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                                 guard: None,
                                 value: node,
                                 branch_assignment: None,
+                                control: None,
                             });
                         }
                         number
@@ -3061,6 +3085,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             guard: self.guard,
             value,
             branch_assignment: None,
+            control: None,
         });
     }
 
@@ -3099,6 +3124,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             guard: self.guard,
             value: stamp,
             branch_assignment: Some(site.start),
+            control: None,
         });
         *source = BranchState {
             flow: Some(BranchFlow { equation, stamp }),
@@ -3119,18 +3145,89 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
     }
 
-    /// `$strobe` prints at run time and adds nothing to the graph; its
+    /// The system tasks of the analog block (LRM 9.7). `$strobe`, `$warning`
+    /// and `$error` print at run time and add nothing to the graph; their
     /// arguments are lowered so that a name they cannot resolve is still
-    /// diagnosed. Every other system task is not supported.
+    /// diagnosed. `$finish`, `$fatal` and `$stop` end or suspend the
+    /// simulation: each records a check that carries the task, so that a
+    /// reached one is [`EvalError::Control`] (LRM 9.7), and its argument is
+    /// read for its errors alone. A wrong argument form is a diagnostic.
+    /// Every other system task is not supported.
     fn system_task(&mut self, name: &Name, arguments: &[Expr], site: &Site) {
-        if name.text != "$strobe" {
-            self.report(
-                DiagnosticKind::UnsupportedOperation,
-                &name.site,
-                format!("the system task '{}' is not supported", name.text),
-            );
+        let task = name.text.as_str();
+        let control = match task {
+            "$strobe" => {
+                self.message(task, arguments, true, site);
+                None
+            }
+            "$warning" | "$error" => {
+                self.message(task, arguments, false, site);
+                None
+            }
+            "$finish" | "$stop" => {
+                if arguments.len() > 1 {
+                    self.report(
+                        DiagnosticKind::InvalidType,
+                        site,
+                        format!(
+                            "'{task}' takes at most one argument, a number, {} given",
+                            arguments.len()
+                        ),
+                    );
+                }
+                let number = arguments
+                    .iter()
+                    .filter_map(|argument| self.number_of(task, argument))
+                    .next();
+                Some((
+                    if task == "$finish" {
+                        ControlTask::Finish
+                    } else {
+                        ControlTask::Stop
+                    },
+                    number,
+                ))
+            }
+            "$fatal" => {
+                // `$fatal [ ( finish_number [ , message... ] ) ]` (LRM 9.7.3).
+                let (number, message) = arguments
+                    .split_first()
+                    .map_or((None, &[][..]), |(first, rest)| {
+                        (self.number_of(task, first), rest)
+                    });
+                if !message.is_empty() {
+                    self.message(task, message, true, site);
+                }
+                Some((ControlTask::Fatal, number))
+            }
+            _ => {
+                self.report(
+                    DiagnosticKind::UnsupportedOperation,
+                    &name.site,
+                    format!("the system task '{task}' is not supported"),
+                );
+                return;
+            }
+        };
+        let Some((task, number)) = control else {
             return;
-        }
+        };
+        let value = number.unwrap_or_else(|| self.model.graph.integer(0, site.clone()));
+        self.record(StatementCheck {
+            guard: self.guard,
+            value,
+            branch_assignment: None,
+            control: Some(Control {
+                task,
+                span: site.start,
+            }),
+        });
+    }
+
+    /// The arguments of a task that prints (LRM 9.7.3): a format string,
+    /// then expressions. Without `required` a call with no argument is fine,
+    /// as the message of `$warning` and `$error` is optional.
+    fn message(&mut self, task: &str, arguments: &[Expr], required: bool, site: &Site) {
         match arguments.first().map(ungroup) {
             Some(Expr {
                 kind: ExprKind::String(_),
@@ -3139,16 +3236,33 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             Some(argument) => self.report(
                 DiagnosticKind::InvalidType,
                 &argument.site,
-                "the format of '$strobe' is a string literal",
+                format!("the format of '{task}' is a string literal"),
             ),
-            None => self.report(
+            None if required => self.report(
                 DiagnosticKind::InvalidType,
                 site,
-                "'$strobe' takes a format string",
+                format!("'{task}' takes a format string"),
             ),
+            None => {}
         }
         for argument in arguments.iter().skip(1) {
             self.expression(argument);
+        }
+    }
+
+    /// `argument` as the number a control task takes (LRM 9.7.1, 9.7.2,
+    /// 9.7.3): the node it gives, lowered for the names it uses, or `None`
+    /// when a string literal stands where the number does.
+    fn number_of(&mut self, task: &str, argument: &Expr) -> Option<NodeId> {
+        if matches!(ungroup(argument).kind, ExprKind::String(_)) {
+            self.report(
+                DiagnosticKind::InvalidType,
+                &argument.site,
+                format!("the argument of '{task}' is a number, as {task}(1)"),
+            );
+            None
+        } else {
+            self.expression(argument)
         }
     }
 
@@ -4397,7 +4511,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     fn system_function(&mut self, name: &str, arguments: &[Expr], site: &Site) -> Option<Number> {
         if matches!(
             name,
-            "$temperature" | "$vt" | "$mfactor" | "$simparam" | "$param_given"
+            "$temperature" | "$vt" | "$mfactor" | "$simparam" | "$param_given" | "$port_connected"
         ) {
             if let Some(what) = self.constant {
                 self.report(
@@ -4410,7 +4524,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 return match name {
                     "$mfactor" => Some(Number::unlowered(Type::Real, true)),
                     "$simparam" => Some(Number::unlowered(Type::Real, false)),
-                    "$param_given" => Some(Number::unlowered(Type::Integer, true)),
+                    "$param_given" | "$port_connected" => {
+                        Some(Number::unlowered(Type::Integer, true))
+                    }
                     _ => None,
                 };
             }
@@ -4474,6 +4590,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
             "$simparam" => self.simparam(arguments, site),
             "$param_given" => self.param_given(arguments, site),
+            "$port_connected" => self.port_connected(arguments, site),
             _ => {
                 self.report(
                     DiagnosticKind::UnsupportedOperation,
@@ -4627,6 +4744,76 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 .graph
                 .input(Input::Given(index), Type::Integer, site.clone())
         };
+        Some(Number::from_node(&self.model.graph, node))
+    }
+
+    /// `$port_connected(p)` (LRM 9.19): whether the instance connects the
+    /// port `p` to a net, an input fixed at elaboration: 1 or 0.
+    fn port_connected(&mut self, arguments: &[Expr], site: &Site) -> Option<Number> {
+        if arguments.len() != 1 {
+            self.report(
+                DiagnosticKind::InvalidType,
+                site,
+                format!(
+                    "$port_connected takes 1 argument, a port, {} given (LRM 9.19)",
+                    arguments.len()
+                ),
+            );
+            return None;
+        }
+        let argument = &arguments[0];
+        let port = match &ungroup(argument).kind {
+            ExprKind::Ident(name) => match self.lookup(&name.text).cloned() {
+                Some(Binding::Net(net)) => {
+                    match self.model.ports.iter().position(|&port| port == net) {
+                        Some(position) => Some(position),
+                        None => {
+                            self.report(
+                                DiagnosticKind::InvalidType,
+                                &name.site,
+                                format!(
+                                    "'{}' is a net of the module, and $port_connected names a port (LRM 9.19)",
+                                    name.text
+                                ),
+                            );
+                            None
+                        }
+                    }
+                }
+                Some(_) => {
+                    self.report(
+                        DiagnosticKind::InvalidType,
+                        &name.site,
+                        format!(
+                            "'{}' is not a port: $port_connected takes a port identifier (LRM 9.19)",
+                            name.text
+                        ),
+                    );
+                    None
+                }
+                None => {
+                    self.report(
+                        DiagnosticKind::UnknownSymbol,
+                        &name.site,
+                        format!("'{}' is not declared", name.text),
+                    );
+                    None
+                }
+            },
+            _ => {
+                self.report(
+                    DiagnosticKind::InvalidType,
+                    &argument.site,
+                    "the argument of $port_connected is a port identifier, as $port_connected(dt) (LRM 9.19)",
+                );
+                None
+            }
+        };
+        let port = port?;
+        let node = self
+            .model
+            .graph
+            .input(Input::Connected(port), Type::Integer, site.clone());
         Some(Number::from_node(&self.model.graph, node))
     }
 

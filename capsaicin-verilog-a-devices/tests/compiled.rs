@@ -122,6 +122,8 @@ fn execute_freshly_emitted_devices() {
         ("charged_slope", "charged_slope"),
         ("slopes", "slopes"),
         ("scaled_slope", "scaled_slope"),
+        ("connected", "connected"),
+        ("controlled", "controlled"),
     ] {
         let mut command = cargo();
         command
