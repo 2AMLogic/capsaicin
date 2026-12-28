@@ -673,6 +673,39 @@ impl Graph {
         self.nodes.is_empty()
     }
 
+    /// Whether each node is one of `roots`, or, recursively, an operand
+    /// of one: the condition and both arms of a select included. Use an
+    /// explicit stack because a chain of assignments can be arbitrarily
+    /// deep.
+    pub(crate) fn reachable(&self, roots: impl IntoIterator<Item = NodeId>) -> Vec<bool> {
+        let mut reached = vec![false; self.len()];
+        let mut stack: Vec<NodeId> = roots.into_iter().collect();
+        while let Some(node) = stack.pop() {
+            if reached[node.index()] {
+                continue;
+            }
+            reached[node.index()] = true;
+            self.node(node)
+                .kind
+                .each_operand(|operand| stack.push(operand));
+        }
+        reached
+    }
+
+    /// Whether each node is a `ddt` or reads one, directly or through an
+    /// operand. Operands precede their users, so one pass in index order
+    /// settles it.
+    pub(crate) fn reads_ddt(&self) -> Vec<bool> {
+        let mut reads = Vec::with_capacity(self.len());
+        for node in &self.nodes {
+            let mut read = matches!(node.kind, NodeKind::Ddt(_));
+            node.kind
+                .each_operand(|operand| read |= reads[operand.index()]);
+            reads.push(read);
+        }
+        reads
+    }
+
     /// The value of every node at the operating point `inputs`, including
     /// inactive arms and unused defaults. For just the model outputs use
     /// [`Model::operating_point`](crate::lower::Model::operating_point).
@@ -1655,5 +1688,44 @@ mod tests {
         assert_eq!(Value::Real(f64::NAN).to_string(), "nan");
         assert_eq!(Value::String("a".into()).to_string(), "\"a\"");
         assert_eq!(Type::Integer.to_string(), "integer");
+    }
+
+    /// The two facts the flow splitter and the emitter share: the nodes a
+    /// root reaches through every operand, a select's condition and both
+    /// arms included, and the nodes that are a `ddt` or read one.
+    #[test]
+    fn reachability_and_ddt_readers_follow_every_operand() {
+        let mut graph = Graph::new();
+        let voltage = graph.input(Input::Voltage(0), Type::Real, site());
+        let parameter = graph.input(Input::Parameter(0), Type::Real, site());
+        let charge = graph.push(NodeKind::Ddt(voltage), Type::Real, site());
+        let scaled = graph.push(
+            NodeKind::Binary(BinaryOp::Multiply, parameter, charge),
+            Type::Real,
+            site(),
+        );
+        let select = graph.push(
+            NodeKind::Select {
+                condition: charge,
+                then: scaled,
+                otherwise: voltage,
+            },
+            Type::Real,
+            site(),
+        );
+        let _unused = graph.real(1.0, site());
+        assert_eq!(
+            graph.reachable([select]),
+            vec![true, true, true, true, true, false]
+        );
+        assert_eq!(
+            graph.reachable([voltage]),
+            vec![true, false, false, false, false, false]
+        );
+        assert_eq!(graph.reachable([]), vec![false; 6]);
+        assert_eq!(
+            graph.reads_ddt(),
+            vec![false, false, true, true, true, false]
+        );
     }
 }
