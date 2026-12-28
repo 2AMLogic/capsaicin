@@ -8,6 +8,8 @@ pub mod charged;
 pub mod charged_slope;
 pub mod charges;
 pub mod collide;
+pub mod connected;
+pub mod controlled;
 pub mod conditional;
 pub mod derivative;
 pub mod divided;
@@ -139,6 +141,7 @@ fn compare_to(
             .map(|values| Bound {
                 values: values.clone(),
                 given: vec![],
+                connected: vec![],
                 mfactor: 1.0,
             })
             .collect::<Vec<_>>(),
@@ -153,6 +156,8 @@ fn compare_to(
 struct Bound {
     values: Vec<Value>,
     given: Vec<bool>,
+    /// Whether each port is connected, as `$port_connected` reads it.
+    connected: Vec<bool>,
     mfactor: f64,
 }
 
@@ -202,6 +207,7 @@ fn compare_within(
         inputs.constants.boltzmann = constants.boltzmann;
         inputs.constants.charge = constants.charge;
         inputs.given = &bound[lane].given;
+        inputs.connected = &bound[lane].connected;
         inputs.mfactor = bound[lane].mfactor;
         inputs.simparams = simparams;
         let reference = model.jacobian(&inputs);
@@ -1715,6 +1721,7 @@ fn a_default_and_an_equal_override_differ_through_param_given() {
     let bound = |given: bool| Bound {
         values: values.clone(),
         given: vec![given],
+        connected: vec![],
         mfactor: 1.0,
     };
     compare_bound(
@@ -1753,6 +1760,7 @@ fn the_multiplier_scales_the_block_once() {
     let bound = |mfactor: f64| Bound {
         values: values.clone(),
         given: vec![],
+        connected: vec![],
         mfactor,
     };
     compare_bound(
@@ -1793,6 +1801,7 @@ fn the_multiplier_scales_the_block_once() {
     let bound = |mfactor: f64| Bound {
         values: values.clone(),
         given: vec![],
+        connected: vec![],
         mfactor,
     };
     compare_bound(
@@ -1858,11 +1867,13 @@ fn a_simparameter_comes_from_the_block_or_the_fallback() {
         Bound {
             values: values(false),
             given: vec![false, false],
+            connected: vec![],
             mfactor: 1.0,
         },
         Bound {
             values: values(true),
             given: vec![false, true],
+            connected: vec![],
             mfactor: 1.0,
         },
     ];
@@ -1949,6 +1960,7 @@ fn noise_sources_add_nothing_to_the_block() {
     let bound = |mfactor: f64| Bound {
         values: values.clone(),
         given: vec![],
+        connected: vec![],
         mfactor,
     };
     compare_bound(
@@ -2104,6 +2116,7 @@ fn simparameter_fallbacks_and_their_ddx_match_the_graph() {
     let bound = [Bound {
         values,
         given: vec![],
+        connected: vec![],
         mfactor: 1.0,
     }];
     let v: &[f64] = &[0.7, 0.0];
@@ -2172,6 +2185,7 @@ fn parameter_names_do_not_collide_with_the_blocks_fields() {
         Bound {
             values: reference.parameter_values(300.0, &[]).unwrap(),
             given: vec![false; 4],
+            connected: vec![],
             mfactor: 1.0,
         },
         Bound {
@@ -2179,6 +2193,7 @@ fn parameter_names_do_not_collide_with_the_blocks_fields() {
                 .parameter_values(300.0, &[Some(Value::Real(10.0)), None, None, tag("y")])
                 .unwrap(),
             given: vec![true, false, false, true],
+            connected: vec![],
             mfactor: 1.0,
         },
     ];
@@ -2226,6 +2241,7 @@ fn simulation_parameters_follow_the_iterations_each_lane_executes() {
         .map(|_| Bound {
             values: values.clone(),
             given: vec![false],
+            connected: vec![],
             mfactor: 1.0,
         })
         .collect();
@@ -2257,4 +2273,96 @@ fn simulation_parameters_follow_the_iterations_each_lane_executes() {
             assert_eq!(charges.capacitance(0, 0, 2), 4.0);
         }
     }
+}
+
+/// `$port_connected` is bound per instance (LRM 9.19): `bind` counts every
+/// port connected, a lane whose port is left open carries another current,
+/// and both agree with the graph. Tolerance: exact against the graph.
+#[test]
+fn a_port_connected_and_one_left_open_differ_through_port_connected() {
+    use connected::{Connected, ConnectedInstance};
+    let bound = ConnectedInstance::bind(300.0, &[]).unwrap();
+    assert!(bound.dt_connected, "bind counts every port connected");
+    let mut open = bound.clone();
+    open.dt_connected = false;
+    let mut reference = model("connected");
+    let values = reference.parameter_values(300.0, &[]).unwrap();
+    let lane = |dt: bool| Bound {
+        values: values.clone(),
+        given: vec![],
+        connected: vec![true, true, dt],
+        mfactor: 1.0,
+    };
+    for instance in [&bound, &open] {
+        let block = Connected::from_instances(std::slice::from_ref(instance)).unwrap();
+        let dt = instance.dt_connected;
+        compare_bound(
+            &mut reference,
+            &block,
+            &[&[0.7, 0.0, 0.0]],
+            &[lane(dt)],
+            &[],
+            Constants::LRM,
+        );
+        let out = evaluated(&block, &[0.7, 0.0, 0.0]);
+        let expected = if dt { 1.4e-3 } else { 0.7e-3 };
+        assert_eq!(out.current(0, 0), expected, "dt connected: {dt}");
+        assert_eq!(out.current(2, 0), 0.0, "the optional port carries no current");
+    }
+}
+
+/// The simulation control tasks (LRM 9.7) in a block: `$warning` and
+/// `$error` change nothing, under a true or a false condition, and a
+/// reached `$finish`, `$fatal` or `$stop` marks the lane invalid, as the
+/// graph's evaluation fails there with `EvalError::Control`; under a false
+/// condition the lane is finite. Tolerance: exact against the graph.
+#[test]
+fn a_reached_simulation_control_task_marks_the_lane_invalid() {
+    use capsaicin_verilog_a::ControlTask;
+    use controlled::{Controlled, ControlledInstance};
+    for (r, task) in [
+        (0.5, None),
+        (1.5, Some(ControlTask::Finish)),
+        (2.5, Some(ControlTask::Fatal)),
+        (3.5, Some(ControlTask::Stop)),
+    ] {
+        let instance = ControlledInstance::bind(300.0, &[("r", Argument::from(r))]).unwrap();
+        let block = Controlled::from_instances(std::slice::from_ref(&instance)).unwrap();
+        let mut reference = model("controlled");
+        let values = reference
+            .parameter_values(300.0, &[Some(Value::Real(r))])
+            .unwrap();
+        let bound = Bound {
+            values,
+            given: vec![true],
+            connected: vec![],
+            mfactor: 1.0,
+        };
+        let inputs = Inputs::new(&[0.7], &bound.values, 300.0);
+        assert_eq!(
+            reference.operating_point(&inputs).is_err(),
+            task.is_some(),
+            "{task:?} at r = {r}"
+        );
+        if let Some(task) = task {
+            assert!(matches!(
+                reference.operating_point(&inputs),
+                Err(capsaicin_verilog_a::EvalError::Control { task: found, .. }) if found == task
+            ));
+        }
+        compare_bound(
+            &mut reference,
+            &block,
+            &[&[0.7, 0.0]],
+            &[bound],
+            &[],
+            Constants::LRM,
+        );
+        let out = evaluated(&block, &[0.7, 0.0]);
+        assert_eq!(out.is_finite(0), task.is_none(), "{task:?} at r = {r}");
+    }
+    let instance = ControlledInstance::bind(300.0, &[]).unwrap();
+    let block = Controlled::from_instances(std::slice::from_ref(&instance)).unwrap();
+    let out = evaluated(&block, &[0.7, 0.0]);
+    assert_eq!(out.current(0, 0), 1.4, "the severity tasks change nothing");
 }
