@@ -1725,12 +1725,7 @@ impl<'a> Run<'a> {
                 None
             }
             Some(TokenKind::Keyword("function")) => {
-                self.error_here(
-                    DiagnosticKind::UnsupportedConstruct,
-                    "an analog function is not supported",
-                );
-                self.skip_block("function");
-                None
+                self.analog_function(first, attributes).map(Item::Function)
             }
             _ => {
                 let body = self.statement("a statement after 'analog'", false)?;
@@ -1741,6 +1736,90 @@ impl<'a> Run<'a> {
                 }))
             }
         }
+    }
+
+    /// `analog function [integer|real] name; declarations statement
+    /// endfunction` (LRM 4.7.1, Syntax 4-5). The cursor is on `function`,
+    /// and `first` is the site of the `analog` before it.
+    fn analog_function(
+        &mut self,
+        first: Site,
+        attributes: Vec<Attribute>,
+    ) -> Option<AnalogFunction> {
+        let opened = self.pos;
+        self.bump();
+        let r#type = if self.eat_keyword("real") {
+            Some(VariableType::Real)
+        } else if self.eat_keyword("integer") {
+            Some(VariableType::Integer)
+        } else {
+            None
+        };
+        let Some(name) = self.name() else {
+            self.expected("the name of the function");
+            self.pos = opened;
+            self.skip_block("function");
+            return None;
+        };
+        if !self.expect_punct(";", "';' after the name of the function") {
+            self.sync_declaration();
+        }
+        let mut inputs = Vec::new();
+        let mut input_attributes = Vec::new();
+        let mut declarations = Vec::new();
+        loop {
+            match self.kind_after_attributes() {
+                Some(TokenKind::Keyword("inout" | "input" | "output")) => {
+                    input_attributes.extend(self.attributes());
+                    if !self.at_keyword("input") {
+                        self.error_here(
+                            DiagnosticKind::UnsupportedConstruct,
+                            "an 'output' or 'inout' argument of an analog function is not supported",
+                        );
+                    }
+                    let (_, discipline, names) = self.direction_declaration(false);
+                    if let Some(discipline) = discipline {
+                        self.error_site(
+                            DiagnosticKind::UnexpectedToken,
+                            &discipline.site,
+                            "an argument of an analog function has no discipline",
+                        );
+                    }
+                    inputs.extend(names);
+                    if !self.expect_punct(";", "';' after the argument declaration") {
+                        self.sync_declaration();
+                    }
+                }
+                Some(TokenKind::Keyword(
+                    "parameter" | "localparam" | "integer" | "real" | "reg" | "time" | "realtime"
+                    | "string" | "genvar" | "event" | "aliasparam",
+                )) => declarations.extend(self.block_declarations()),
+                _ => break,
+            }
+        }
+        let body = self.statement("the statement of the function", false);
+        if !self.eat_keyword("endfunction") {
+            self.expected("'endfunction' to close the analog function");
+            // Read on to the end of the function, unless the module ends
+            // first.
+            while !matches!(
+                self.peek_kind(),
+                None | Some(TokenKind::Keyword("endfunction" | "endmodule"))
+            ) {
+                self.bump();
+            }
+            self.eat_keyword("endfunction");
+        }
+        Some(AnalogFunction {
+            attributes,
+            r#type,
+            name,
+            inputs,
+            input_attributes,
+            declarations,
+            body: body?,
+            site: self.site_from(&first),
+        })
     }
 
     // ---- statements ----

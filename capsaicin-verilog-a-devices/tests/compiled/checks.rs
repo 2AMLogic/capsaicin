@@ -33,6 +33,9 @@ pub mod count_check;
 pub mod carried_probe;
 pub mod discarded_sum;
 pub mod body_only;
+pub mod called;
+pub mod formal_initializer;
+pub mod local_lifetime;
 pub mod discarded_loop_read;
 pub mod discarded_read;
 pub mod loop_inputs;
@@ -44,7 +47,10 @@ pub mod noise_first;
 pub mod noisy;
 pub mod normalized;
 pub mod parallel;
+pub mod eager_check;
+pub mod local_check;
 pub mod powerlaw;
+pub mod predicate_check;
 pub mod product;
 pub mod radial;
 pub mod required;
@@ -359,6 +365,65 @@ fn only_errors_on_executed_paths_invalidate_the_lane() {
     }
     let block = guarded::Guarded::from_instances(&instances).unwrap();
     compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+}
+
+/// The lanes a function's statements invalidate are those the graph fails:
+/// in a loop predicate at the first or a later test, and in the unselected
+/// arm beside an analog operator.
+#[test]
+fn a_functions_errors_follow_the_evaluation_of_its_call() {
+    let lanes: [&[f64]; 4] = [&[3.0, 0.0], &[2.0, 0.0], &[-1.0, 0.0], &[-2.0, 0.0]];
+    let parameters = |name: &str| vec![model(name).parameter_values(300.0, &[]).unwrap(); 4];
+
+    let instances: Vec<_> = (0..4)
+        .map(|_| predicate_check::PredicateCheckInstance::bind(300.0, &[]).unwrap())
+        .collect();
+    let block = predicate_check::PredicateCheck::from_instances(&instances).unwrap();
+    compare(
+        &mut model("predicate_check"),
+        &block,
+        &lanes,
+        &parameters("predicate_check"),
+        Constants::LRM,
+    );
+    let mut out = Linearized::new(2, 4);
+    block.evaluate(&layout(&lanes), 0.0, &mut out);
+    let finite = [0, 1, 2, 3].map(|lane| out.is_finite(lane));
+    assert_eq!(finite, [true, false, true, false]);
+
+    let instances: Vec<_> = (0..4)
+        .map(|_| eager_check::EagerCheckInstance::bind(300.0, &[]).unwrap())
+        .collect();
+    let block = eager_check::EagerCheck::from_instances(&instances).unwrap();
+    compare(
+        &mut model("eager_check"),
+        &block,
+        &lanes,
+        &parameters("eager_check"),
+        Constants::LRM,
+    );
+    let mut out = Linearized::new(2, 4);
+    block.evaluate(&layout(&lanes), 0.0, &mut out);
+    let finite = [0, 1, 2, 3].map(|lane| out.is_finite(lane));
+    assert_eq!(finite, [true, true, false, false]);
+
+    // The call is skipped at a positive voltage and selected at a negative
+    // one, where the local's initialiser leaves its domain.
+    let instances: Vec<_> = (0..4)
+        .map(|_| local_check::LocalCheckInstance::bind(300.0, &[]).unwrap())
+        .collect();
+    let block = local_check::LocalCheck::from_instances(&instances).unwrap();
+    compare(
+        &mut model("local_check"),
+        &block,
+        &lanes,
+        &parameters("local_check"),
+        Constants::LRM,
+    );
+    let mut out = Linearized::new(2, 4);
+    block.evaluate(&layout(&lanes), 0.0, &mut out);
+    let finite = [0, 1, 2, 3].map(|lane| out.is_finite(lane));
+    assert_eq!(finite, [true, true, false, false]);
 }
 
 #[test]
@@ -2286,6 +2351,96 @@ fn simulation_parameters_follow_the_iterations_each_lane_executes() {
             assert_eq!(charges.charge(0, 2), 17.0);
             assert_eq!(charges.capacitance(0, 0, 2), 4.0);
         }
+    }
+}
+
+/// The three operating points in `function_initializers.sp`. An input uses
+/// the supplied voltage. Each call starts its local at 3, including the
+/// second call, where OpenVAF-r with ngspice instead gives 7 A in total.
+#[test]
+fn formal_inputs_and_initialized_locals_at_half_a_volt() {
+    use formal_initializer::{FormalInitializer, FormalInitializerInstance};
+    use local_lifetime::{LocalLifetime, LocalLifetimeInstance};
+
+    let bias: &[f64] = &[0.5, 0.0];
+    let mut identity = model("formal_initializer");
+    let parameters = identity.parameter_values(300.0, &[]).unwrap();
+    let instance = FormalInitializerInstance::bind(300.0, &[]).unwrap();
+    let block = FormalInitializer::from_instances(&[instance]).unwrap();
+    compare(&mut identity, &block, &[bias], &[parameters], Constants::LRM);
+    let mut out = Linearized::new(2, 1);
+    block.evaluate(bias, 0.0, &mut out);
+    assert_eq!(out.current(0, 0), 0.5);
+
+    let mut lifetime = model("local_lifetime");
+    let counts = [1, 2];
+    let parameters = counts.map(|n| {
+        lifetime.parameter_values(300.0, &[Some(Value::Integer(n))]).unwrap()
+    });
+    let instances = counts.map(|n| {
+        LocalLifetimeInstance::bind(300.0, &[("calls", n.into())]).unwrap()
+    });
+    let block = LocalLifetime::from_instances(&instances).unwrap();
+    let lanes = [bias, bias];
+    compare(&mut lifetime, &block, &lanes, &parameters, Constants::LRM);
+    let mut out = Linearized::new(2, 2);
+    block.evaluate(&layout(&lanes), 0.0, &mut out);
+    assert_eq!(out.current(0, 0), 2.0);
+    assert_eq!(out.current(0, 1), 6.0);
+}
+
+/// Currents from ngspice 47 and OpenVAF-r v24.0.2mob (functions.sp), and the block of
+/// a module that calls analog functions against the graph.
+#[test]
+fn analog_function_calls_match_the_oracle_and_the_graph() {
+    use called::{Called, CalledInstance};
+    let rows: Vec<[f64; 2]> = include_str!("../fixtures/functions.expected")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            line.split_whitespace()
+                .map(|value| value.parse().unwrap())
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(rows.len(), 5);
+    let instances: Vec<_> = rows
+        .iter()
+        .map(|_| CalledInstance::bind(300.15, &[]).unwrap())
+        .collect();
+    let block = Called::from_instances(&instances).unwrap();
+    let lanes: Vec<[f64; 2]> = rows.iter().map(|&[volts, _]| [volts, 0.0]).collect();
+    let lanes: Vec<&[f64]> = lanes.iter().map(|lane| lane.as_slice()).collect();
+    let source = Preprocessor::new(Config::default(), Box::new(FsProvider))
+        .preprocess_file("fixtures/functions.va")
+        .unwrap();
+    let tree = Parser::default().parse(source).unwrap();
+    let mut model = Lowerer::new().lower(&tree).unwrap().remove(0);
+    let parameters = model.parameter_values(300.15, &[]).unwrap();
+    // The product rule through the loop sums its terms in another order.
+    compare_to(
+        &mut model,
+        &block,
+        &lanes,
+        &vec![parameters; rows.len()],
+        Constants::LRM,
+        1e-14,
+    );
+    let voltages: Vec<f64> = rows
+        .iter()
+        .map(|row| row[0])
+        .chain(rows.iter().map(|_| 0.0))
+        .collect();
+    let mut out = Linearized::new(2, rows.len());
+    block.evaluate(&voltages, 0.0, &mut out);
+    for (lane, &[volts, expected]) in rows.iter().enumerate() {
+        let actual = out.current(0, lane);
+        assert!(
+            (actual - expected).abs() <= 1e-12 * expected.abs(),
+            "at {volts} V: {actual:e} against ngspice {expected:e}"
+        );
     }
 }
 

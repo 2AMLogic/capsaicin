@@ -1,0 +1,35 @@
+`include "disciplines.va"
+
+module formal_initializer(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real k = -1.0;
+  analog function real identity;
+    input x;
+    real x = sqrt(k);
+    identity = x;
+  endfunction
+  analog I(p, n) <+ identity(V(p, n));
+endmodule
+
+module local_lifetime(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter integer calls = 1;
+  analog function real scaled;
+    input x;
+    real x, k = 3.0;
+    begin
+      k = k + 1.0;
+      scaled = k * x;
+    end
+  endfunction
+  analog begin : evaluate
+    real first, second;
+    first = scaled(V(p, n));
+    second = 0.0;
+    if (calls == 2)
+      second = scaled(2.0 * V(p, n));
+    I(p, n) <+ first + second;
+  end
+endmodule

@@ -8,6 +8,8 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- Verilog-A user-defined analog functions with `input` arguments, which
+  compact models such as BSIM-CMG call throughout (#548).
 - The Verilog-A front end reads and lowers `case` statements, with the
   values, derivatives and refusals of the equivalent `if` chain. BSIM-CMG
   uses them to select on `GEOMOD` (#547).

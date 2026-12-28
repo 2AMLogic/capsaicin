@@ -413,8 +413,8 @@ fn a_construct_the_subset_does_not_read_is_diagnosed() {
         "an analog initial block is not supported",
     );
     construct(
-        "module m; analog function real f; input x; real x; f = x; endfunction endmodule\n",
-        "an analog function is not supported",
+        "module m; analog function real f; output x; real x; f = x; endfunction endmodule\n",
+        "an 'output' or 'inout' argument of an analog function is not supported",
     );
     construct(
         "module m #(parameter real w = 1.0) (a); endmodule\n",
