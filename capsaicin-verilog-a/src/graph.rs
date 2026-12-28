@@ -330,6 +330,12 @@ pub enum NodeKind {
         name: SimparamName,
         fallback: Option<NodeId>,
     },
+    /// 1 when the simulator supplies no simulation parameter `name`, else
+    /// 0: the derivative of a [`Simparam`](Self::Simparam) call selects the
+    /// fallback's on it. No source construct lowers to it.
+    SimparamAbsent {
+        name: SimparamName,
+    },
 }
 
 /// The simulation parameter a [`Simparam`](NodeKind::Simparam) call names.
@@ -346,7 +352,10 @@ impl NodeKind {
     /// its condition and both arms, whether or not the value selects them.
     pub fn each_operand(&self, mut operand: impl FnMut(NodeId)) {
         match self {
-            NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) => {}
+            NodeKind::Input(_)
+            | NodeKind::Integer(_)
+            | NodeKind::Real(_)
+            | NodeKind::SimparamAbsent { .. } => {}
             NodeKind::Unary(_, a)
             | NodeKind::ToReal(a)
             | NodeKind::ToInteger(a)
@@ -457,7 +466,7 @@ impl Graph {
             // A simulation parameter can change during an analysis, as
             // gmin does under gmin stepping and as the iteration number
             // does at every step (LRM 4.5.14).
-            NodeKind::Simparam { .. } => false,
+            NodeKind::Simparam { .. } | NodeKind::SimparamAbsent { .. } => false,
         };
         let short_circuit = matches!(
             kind,
@@ -610,6 +619,17 @@ impl Graph {
             NodeKind::Input(Input::Given(index)) => Value::Integer(i32::from(
                 inputs.given.get(*index).copied().unwrap_or(false),
             )),
+            NodeKind::SimparamAbsent { name } => {
+                let name = match name {
+                    SimparamName::Literal(name) => Ok(name.as_str()),
+                    SimparamName::Parameter(index) => match inputs.parameters.get(*index) {
+                        Some(Value::String(name)) => Ok(name.as_str()),
+                        _ => Err(EvalError::MissingInput(id)),
+                    },
+                }?;
+                let supplied = inputs.simparams.iter().any(|found| found.name == name);
+                Value::Integer(i32::from(!supplied))
+            }
             NodeKind::Simparam { name, fallback } => {
                 let name = match name {
                     SimparamName::Literal(name) => Ok(name.as_str()),
@@ -919,7 +939,10 @@ impl Evaluation<'_> {
                 // The fallback is evaluated whether or not the simulator
                 // supplies the parameter, so an error in it is reported.
                 NodeKind::Simparam { fallback, .. } => *fallback,
-                NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) => None,
+                NodeKind::Input(_)
+                | NodeKind::Integer(_)
+                | NodeKind::Real(_)
+                | NodeKind::SimparamAbsent { .. } => None,
             };
             if let Some(dependency) = next.filter(missing) {
                 stack.push(dependency);
@@ -982,6 +1005,10 @@ fn write_node(kind: &NodeKind, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             }
             f.write_str(")")
         }
+        NodeKind::SimparamAbsent { name } => match name {
+            SimparamName::Literal(name) => write!(f, "($simparam_absent {name:?})"),
+            SimparamName::Parameter(index) => write!(f, "($simparam_absent P{index})"),
+        },
         NodeKind::Integer(i) => write!(f, "{i}"),
         NodeKind::Real(x) => write!(f, "{x:?}"),
         NodeKind::Unary(op, a) => write!(f, "({} {a})", op.symbol()),

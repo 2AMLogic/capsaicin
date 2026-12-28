@@ -3,21 +3,29 @@ pub use capsaicin_verilog_a_devices::support;
 
 pub mod angle;
 pub mod binding;
+pub mod charged_slope;
 pub mod charges;
+pub mod collide;
 pub mod conditional;
+pub mod derivative;
 pub mod divided;
+pub mod fallbacks;
 pub mod given;
 pub mod guarded;
 pub mod junction;
-pub mod multiplied;
-pub mod noisy;
-pub mod parallel;
-pub mod simulated;
 pub mod logarithm;
+pub mod multiplied;
+pub mod noise_first;
+pub mod noisy;
 pub mod normalized;
+pub mod parallel;
 pub mod powerlaw;
 pub mod product;
 pub mod radial;
+pub mod required;
+pub mod simulated;
+pub mod slopes;
+pub mod transconductance;
 pub mod transfer;
 pub mod varactor;
 
@@ -47,7 +55,34 @@ fn compare(
     parameters: &[Vec<Value>],
     constants: Constants,
 ) {
-    compare_bound(
+    compare_to(model, block, lanes, parameters, constants, 0.0);
+}
+
+/// `actual` against `expected`, exactly at a zero tolerance, or within
+/// the relative `tolerance`.
+fn within(tolerance: f64, actual: f64, expected: f64, what: &str) {
+    if tolerance == 0.0 {
+        assert_eq!(actual, expected, "{what}");
+    } else {
+        assert!(
+            (actual - expected).abs() <= tolerance * expected.abs().max(f64::MIN_POSITIVE),
+            "{what}: {actual:e} here, {expected:e} in the graph"
+        );
+    }
+}
+
+/// [`compare`] with the currents exact and the conductances within the
+/// relative `tolerance`: a second derivative, as a `ddx` feeding a flow
+/// gives, is plain arithmetic over the graph's exact sums.
+fn compare_to(
+    model: &mut Model,
+    block: &dyn Block,
+    lanes: &[&[f64]],
+    parameters: &[Vec<Value>],
+    constants: Constants,
+    tolerance: f64,
+) {
+    compare_within(
         model,
         block,
         lanes,
@@ -61,6 +96,7 @@ fn compare(
             .collect::<Vec<_>>(),
         &[],
         constants,
+        tolerance,
     );
 }
 
@@ -72,10 +108,7 @@ struct Bound {
     mfactor: f64,
 }
 
-/// The graph of `model` against the block over the lanes, each with its
-/// `bound`: the currents, the conductances, the charges and the
-/// capacitances, and whether the lane is finite. `simparams` are the
-/// simulation parameters the block carries, which the caller sets on it.
+/// [`compare_within`] with the conductances exact.
 fn compare_bound(
     model: &mut Model,
     block: &dyn Block,
@@ -83,6 +116,22 @@ fn compare_bound(
     bound: &[Bound],
     simparams: &[Simparam],
     constants: Constants,
+) {
+    compare_within(model, block, lanes, bound, simparams, constants, 0.0);
+}
+
+/// The graph of `model` against the block over the lanes, each with its
+/// `bound`: the currents, the conductances, the charges and the
+/// capacitances, and whether the lane is finite. `simparams` are the
+/// simulation parameters the block carries, which the caller sets on it.
+fn compare_within(
+    model: &mut Model,
+    block: &dyn Block,
+    lanes: &[&[f64]],
+    bound: &[Bound],
+    simparams: &[Simparam],
+    constants: Constants,
+    tolerance: f64,
 ) {
     let terminals = block.terminals();
     let voltages: Vec<_> = (0..terminals)
@@ -127,11 +176,11 @@ fn compare_bound(
                     model.name
                 );
                 for (j, &other) in model.ports.iter().enumerate() {
-                    assert_eq!(
+                    within(
+                        tolerance,
                         out.conductance(i, j, lane),
                         reference.conductance[net][other],
-                        "{} slope {i},{j}, lane {lane}",
-                        model.name
+                        &format!("{} slope {i},{j}, lane {lane}", model.name),
                     );
                 }
                 // The charge and the capacitances, which the graph holds as
@@ -139,7 +188,9 @@ fn compare_bound(
                 let charge = |flow: &Option<capsaicin_verilog_a::diff::FlowJacobian>| {
                     flow.as_ref().map_or(0.0, |flow| flow.charge_value)
                 };
-                let scale = charge(&reference.currents[net]).abs().max(f64::MIN_POSITIVE);
+                let scale = charge(&reference.currents[net])
+                    .abs()
+                    .max(f64::MIN_POSITIVE);
                 assert!(
                     (charges.charge(i, lane) - charge(&reference.currents[net])).abs()
                         <= 1e-12 * scale,
@@ -150,13 +201,11 @@ fn compare_bound(
                 );
                 for (j, &other) in model.ports.iter().enumerate() {
                     let expected = reference.capacitance[net][other];
-                    assert!(
-                        (charges.capacitance(i, j, lane) - expected).abs()
-                            <= 1e-12 * expected.abs().max(f64::MIN_POSITIVE),
-                        "{} capacitance {i},{j}, lane {lane}: {} against {}",
-                        model.name,
+                    within(
+                        tolerance.max(1e-12),
                         charges.capacitance(i, j, lane),
-                        expected
+                        expected,
+                        &format!("{} capacitance {i},{j}, lane {lane}", model.name),
                     );
                 }
             }
@@ -330,8 +379,8 @@ fn a_varactor_lane_recovers_when_its_invalid_history_is_no_longer_needed() {
             assert_eq!(trial.current(0, 1), 1e-9);
             // At 3 s Gear-2 still needs the charge at 1 s. Trapezoidal
             // still needs the derivative at 2 s and propagates it.
-            let recovered = k == 0 || k >= 3 && rule == Rule::BackwardEuler
-                || k >= 4 && rule == Rule::Gear2;
+            let recovered =
+                k == 0 || k >= 3 && rule == Rule::BackwardEuler || k >= 4 && rule == Rule::Gear2;
             assert_eq!(trial.is_finite(0), recovered, "{rule:?} at {k} s");
             if recovered {
                 assert_eq!(trial.derivative(0, 0), 0.0);
@@ -385,13 +434,26 @@ fn a_nonlinear_charge_matches_the_graph_and_marks_its_failures() {
     let mut charges = Charges::new(2, 1);
     block.evaluate(&[0.0, 0.0], 0.0, &mut out);
     block.evaluate_charge(&[0.0, 0.0], &mut charges);
-    assert!(out.is_finite(0), "the direct current at zero volts is finite");
-    assert_eq!(charges.charge(0, 0), 0.0, "the charge at zero volts is zero");
+    assert!(
+        out.is_finite(0),
+        "the direct current at zero volts is finite"
+    );
+    assert_eq!(
+        charges.charge(0, 0),
+        0.0,
+        "the charge at zero volts is zero"
+    );
     assert!(charges.capacitance(0, 0, 0).is_infinite());
-    assert!(!charges.is_finite(0), "the capacitance at zero volts is not");
+    assert!(
+        !charges.is_finite(0),
+        "the capacitance at zero volts is not"
+    );
     block.evaluate(&[-1.0, 0.0], 0.0, &mut out);
     block.evaluate_charge(&[-1.0, 0.0], &mut charges);
-    assert!(!out.is_finite(0), "the charge's domain is read at the operating point");
+    assert!(
+        !out.is_finite(0),
+        "the charge's domain is read at the operating point"
+    );
     assert!(!charges.is_finite(0));
 }
 
@@ -404,8 +466,7 @@ fn splitting_a_flow_keeps_its_operating_point_errors() {
 
     let mut reference = model("conditional");
     for enabled in [0, 1] {
-        let instance =
-            ConditionalInstance::bind(300.0, &[("enabled", enabled.into())]).unwrap();
+        let instance = ConditionalInstance::bind(300.0, &[("enabled", enabled.into())]).unwrap();
         let block = Conditional::from_instances(&vec![instance; 3]).unwrap();
         let parameters = vec![
             reference
@@ -625,8 +686,6 @@ fn logarithmic_charge_keeps_a_finite_total_derivative() {
     );
 }
 
-
-
 /// The block of one instance at the voltages `v`, evaluated.
 fn evaluated(block: &dyn Block, v: &[f64]) -> Linearized {
     let mut out = Linearized::new(block.terminals(), 1);
@@ -652,7 +711,10 @@ fn differences(block: &dyn Block, v: f64) -> (f64, f64) {
         )
     };
     let (plus, minus) = (parts(v + h), parts(v - h));
-    ((plus.0 - minus.0) / (2.0 * h), (plus.1 - minus.1) / (2.0 * h))
+    (
+        (plus.0 - minus.0) / (2.0 * h),
+        (plus.1 - minus.1) / (2.0 * h),
+    )
 }
 
 /// Within one part in a million, the error a central difference of that
@@ -725,7 +787,10 @@ fn the_multiplier_scales_the_block_once() {
     let one = MultipliedInstance::bind(300.0, &[]).unwrap();
     let four = MultipliedInstance::bind(300.0, &[("$mfactor", Argument::from(4.0))]).unwrap();
     let aliased = MultipliedInstance::bind(300.0, &[("par", Argument::from(4.0))]).unwrap();
-    assert_eq!((one.mfactor, four.mfactor, aliased.mfactor), (1.0, 4.0, 4.0));
+    assert_eq!(
+        (one.mfactor, four.mfactor, aliased.mfactor),
+        (1.0, 4.0, 4.0)
+    );
     let block = Multiplied::from_instances(&[one, four.clone(), aliased]).unwrap();
     let values = reference.parameter_values(300.0, &[]).unwrap();
     let bound = |mfactor: f64| Bound {
@@ -744,12 +809,24 @@ fn the_multiplier_scales_the_block_once() {
     let four = Multiplied::from_instances(std::slice::from_ref(&four)).unwrap();
     let out = evaluated(&four, &[0.7, 0.0]);
     let charges = evaluated_charges(&four, &[0.7, 0.0]);
-    assert_eq!(out.current(0, 0), 4.0 * 0.7e-3, "the arm's current, scaled once");
+    assert_eq!(
+        out.current(0, 0),
+        4.0 * 0.7e-3,
+        "the arm's current, scaled once"
+    );
     assert_eq!(out.conductance(0, 0, 0), 4.0e-3);
     assert!((charges.charge(0, 0) - 4.0 * 1.0e-12 * 0.49).abs() <= 1e-12 * 4.0 * 1.0e-12 * 0.49);
     let (current, charge) = differences(&four, 0.7);
-    near(current, out.conductance(0, 0, 0), "the current's difference");
-    near(charge, charges.capacitance(0, 0, 0), "the charge's difference");
+    near(
+        current,
+        out.conductance(0, 0, 0),
+        "the current's difference",
+    );
+    near(
+        charge,
+        charges.capacitance(0, 0, 0),
+        "the charge's difference",
+    );
     // A model that does not read $mfactor, at the multiplier three.
     let mut reference = model("parallel");
     let one = ParallelInstance::bind(300.0, &[]).unwrap();
@@ -772,11 +849,27 @@ fn the_multiplier_scales_the_block_once() {
     let three = Parallel::from_instances(std::slice::from_ref(&three)).unwrap();
     let out = evaluated(&three, &[0.7, 0.0]);
     let charges = evaluated_charges(&three, &[0.7, 0.0]);
-    near(out.conductance(0, 0, 0), 3.0 * 2.0 * 0.7e-3, "three times the slope");
-    near(charges.capacitance(0, 0, 0), 3.0 * 2.0e-12 * 0.7, "three times the capacitance");
+    near(
+        out.conductance(0, 0, 0),
+        3.0 * 2.0 * 0.7e-3,
+        "three times the slope",
+    );
+    near(
+        charges.capacitance(0, 0, 0),
+        3.0 * 2.0e-12 * 0.7,
+        "three times the capacitance",
+    );
     let (current, charge) = differences(&three, 0.7);
-    near(current, out.conductance(0, 0, 0), "the current's difference");
-    near(charge, charges.capacitance(0, 0, 0), "the charge's difference");
+    near(
+        current,
+        out.conductance(0, 0, 0),
+        "the current's difference",
+    );
+    near(
+        charge,
+        charges.capacitance(0, 0, 0),
+        "the charge's difference",
+    );
 }
 
 /// A `$simparam` call reads the block's simulation parameters or its
@@ -795,24 +888,55 @@ fn a_simparameter_comes_from_the_block_or_the_fallback() {
         reference
             .parameter_values(
                 300.0,
-                &[None, Some(Value::String(if renamed { "other" } else { "gain" }.to_owned()))],
+                &[
+                    None,
+                    Some(Value::String(
+                        if renamed { "other" } else { "gain" }.to_owned(),
+                    )),
+                ],
             )
             .unwrap()
     };
     let bound = [
-        Bound { values: values(false), given: vec![false, false], mfactor: 1.0 },
-        Bound { values: values(true), given: vec![false, true], mfactor: 1.0 },
+        Bound {
+            values: values(false),
+            given: vec![false, false],
+            mfactor: 1.0,
+        },
+        Bound {
+            values: values(true),
+            given: vec![false, true],
+            mfactor: 1.0,
+        },
     ];
     let lanes: &[&[f64]] = &[&[0.7, 0.0], &[0.7, 0.0]];
     // Without "offset" neither lane is valid: the call has no fallback.
     let supplied = simparams(&mut block.simparams, &[]);
-    compare_bound(&mut reference, &block, &lanes, &bound, &supplied, Constants::LRM);
+    compare_bound(
+        &mut reference,
+        &block,
+        &lanes,
+        &bound,
+        &supplied,
+        Constants::LRM,
+    );
     assert!(!evaluated(&block, &[0.7, 0.0]).is_finite(0));
     // "offset" alone: the fallbacks, the last one varying with the voltage.
     let supplied = simparams(&mut block.simparams, &[("offset", 7.0)]);
-    compare_bound(&mut reference, &block, &lanes, &bound, &supplied, Constants::LRM);
+    compare_bound(
+        &mut reference,
+        &block,
+        &lanes,
+        &bound,
+        &supplied,
+        Constants::LRM,
+    );
     let out = evaluated(&block, &[0.7, 0.0]);
-    near(out.current(0, 0), 0.7e-3 + 5.0e-3 + 7.0 + 0.7e-3, "the fallbacks");
+    near(
+        out.current(0, 0),
+        0.7e-3 + 5.0e-3 + 7.0 + 0.7e-3,
+        "the fallbacks",
+    );
     near(out.conductance(0, 0, 0), 2.0e-3, "two terms vary");
     let (current, _) = differences(&block, 0.7);
     near(current, 2.0e-3, "the current's difference");
@@ -820,15 +944,35 @@ fn a_simparameter_comes_from_the_block_or_the_fallback() {
     // read the simulator, and nothing varies.
     let supplied = simparams(
         &mut block.simparams,
-        &[("offset", 7.0), ("gain", 2.0), ("other", 3.0), ("absent", 1.0e-6)],
+        &[
+            ("offset", 7.0),
+            ("gain", 2.0),
+            ("other", 3.0),
+            ("absent", 1.0e-6),
+        ],
     );
-    compare_bound(&mut reference, &block, &lanes, &bound, &supplied, Constants::LRM);
+    compare_bound(
+        &mut reference,
+        &block,
+        &lanes,
+        &bound,
+        &supplied,
+        Constants::LRM,
+    );
     let out = evaluated(&block, &[0.7, 0.0]);
     // The first lane's `name` is still "gain", so both calls read 2.0; the
     // second lane's reads "other", which the comparison with the graph
     // covered at 3.0.
-    near(out.current(0, 0), 2.0 * 0.7e-3 + 2.0 + 7.0 + 1.0e-6, "the supplied values");
-    near(out.conductance(0, 0, 0), 2.0e-3, "the gain's term alone varies");
+    near(
+        out.current(0, 0),
+        2.0 * 0.7e-3 + 2.0 + 7.0 + 1.0e-6,
+        "the supplied values",
+    );
+    near(
+        out.conductance(0, 0, 0),
+        2.0e-3,
+        "the gain's term alone varies",
+    );
     let (current, _) = differences(&block, 0.7);
     near(current, 2.0e-3, "the current's difference");
 }
@@ -863,8 +1007,228 @@ fn noise_sources_add_nothing_to_the_block() {
     let charges = evaluated_charges(&four, &[0.7, 0.0]);
     near(out.current(0, 0), 4.0 * (0.7e-3), "the resistor alone");
     near(out.conductance(0, 0, 0), 4.0e-3, "the resistor's slope");
-    near(charges.capacitance(0, 0, 0), 4.0 * 2.0e-12 * 0.7, "the charge's slope");
+    near(
+        charges.capacitance(0, 0, 0),
+        4.0 * 2.0e-12 * 0.7,
+        "the charge's slope",
+    );
     let (current, charge) = differences(&four, 0.7);
-    near(current, out.conductance(0, 0, 0), "the current's difference");
-    near(charge, charges.capacitance(0, 0, 0), "the charge's difference");
+    near(
+        current,
+        out.conductance(0, 0, 0),
+        "the current's difference",
+    );
+    near(
+        charge,
+        charges.capacitance(0, 0, 0),
+        "the charge's difference",
+    );
+}
+
+/// The relative tolerance of a conductance or a capacitance that is a
+/// second derivative: the block's plain arithmetic over the graph's exact
+/// sums differs by rounding only.
+const TOLERANCE: f64 = 1e-12;
+
+/// A `ddx` feeding a contribution (LRM 4.5.6): the current is the
+/// derivative and the conductance a second derivative, each the graph's;
+/// a ddx of a ddt gives the charge its derivative; and the functions of
+/// LRM 4.3 under a ddx, with the ties of min, max and abs, agree too.
+#[test]
+fn a_ddx_feeding_a_contribution_has_the_graphs_values_and_jacobian() {
+    use charged_slope::{ChargedSlope, ChargedSlopeInstance};
+    use derivative::{Derivative, DerivativeInstance};
+    use slopes::{Slopes, SlopesInstance};
+    use transconductance::{Transconductance, TransconductanceInstance};
+
+    let mut reference = model("derivative");
+    let biases: [[f64; 2]; 4] = [[1.0, 0.0], [-0.5, 0.2], [0.0, 0.0], [3.0, -1.0]];
+    let lanes: Vec<&[f64]> = biases.iter().map(|b| &b[..]).collect();
+    let instance = DerivativeInstance::bind(300.0, &[]).unwrap();
+    let block = Derivative::from_instances(&vec![instance; 4]).unwrap();
+    let parameters = vec![reference.parameter_values(300.0, &[]).unwrap(); 4];
+    compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+    let mut out = Linearized::new(2, 1);
+    block.evaluate(&[1.0, 0.0], 0.0, &mut out);
+    assert_eq!(out.current(0, 0), 3.0, "3 v^2 at 1 V");
+    assert_eq!(out.conductance(0, 0, 0), 6.0, "6 v at 1 V");
+
+    let mut reference = model("transconductance");
+    let biases: [[f64; 2]; 3] = [[0.0, 0.0], [0.025, 0.0], [-0.4, 0.1]];
+    let lanes: Vec<&[f64]> = biases.iter().map(|b| &b[..]).collect();
+    let instance = TransconductanceInstance::bind(300.0, &[]).unwrap();
+    let mut block = Transconductance::from_instances(&vec![instance; 3]).unwrap();
+    let parameters = vec![reference.parameter_values(300.0, &[]).unwrap(); 3];
+    for constants in [Constants::LRM, Constants::CODATA_2018] {
+        block.constants = constants;
+        compare_to(
+            &mut reference,
+            &block,
+            &lanes,
+            &parameters,
+            constants,
+            TOLERANCE,
+        );
+    }
+
+    let mut reference = model("charged_slope");
+    let biases: [[f64; 2]; 3] = [[1.0, 0.0], [-2.0, 0.5], [0.0, 0.0]];
+    let lanes: Vec<&[f64]> = biases.iter().map(|b| &b[..]).collect();
+    let instance = ChargedSlopeInstance::bind(300.0, &[]).unwrap();
+    let block = ChargedSlope::from_instances(&vec![instance; 3]).unwrap();
+    assert!(block.has_charge());
+    let parameters = vec![reference.parameter_values(300.0, &[]).unwrap(); 3];
+    compare_to(
+        &mut reference,
+        &block,
+        &lanes,
+        &parameters,
+        Constants::LRM,
+        TOLERANCE,
+    );
+    // ddx(v^3, V(n)) is -3 v^2, the resistive part at 1 V; the charge
+    // 2 c v, with capacitance 2 c.
+    let mut out = Linearized::new(2, 1);
+    let mut charges = Charges::new(2, 1);
+    block.evaluate(&[1.0, 0.0], 0.0, &mut out);
+    block.evaluate_charge(&[1.0, 0.0], &mut charges);
+    assert_eq!(out.current(0, 0), -3.0);
+    assert_eq!(charges.charge(0, 0), 2.0e-12);
+    assert_eq!(charges.capacitance(0, 0, 0), 2.0e-12);
+
+    let mut reference = model("slopes");
+    // v is 1.5, 2.5 and 3.5: the tie of abs at 2.5, and of min and max at
+    // 3.0 beside it.
+    let biases: [[f64; 2]; 5] = [
+        [-1.0, 0.0],
+        [0.0, 0.0],
+        [0.5, 0.0],
+        [0.75, 0.0],
+        [1.0, -0.25],
+    ];
+    let lanes: Vec<&[f64]> = biases.iter().map(|b| &b[..]).collect();
+    let instance = SlopesInstance::bind(300.0, &[]).unwrap();
+    let block = Slopes::from_instances(&vec![instance; 5]).unwrap();
+    let parameters = vec![reference.parameter_values(300.0, &[]).unwrap(); 5];
+    compare_to(
+        &mut reference,
+        &block,
+        &lanes,
+        &parameters,
+        Constants::LRM,
+        TOLERANCE,
+    );
+}
+
+/// A voltage that a noise argument reads first still drives the signal that
+/// reads it later: 2 A at 2 V, with a transconductance of one.
+#[test]
+fn a_noise_argument_leaves_no_voltage_behind() {
+    use noise_first::{NoiseFirst, NoiseFirstInstance};
+    let mut reference = model("noise_first");
+    let block =
+        NoiseFirst::from_instances(&[NoiseFirstInstance::bind(300.0, &[]).unwrap()]).unwrap();
+    let v: &[f64] = &[0.0, 0.0, 2.0];
+    compare(&mut reference, &block, &[v], &[vec![]], Constants::LRM);
+    let out = evaluated(&block, v);
+    assert_eq!(out.current(0, 0), 2.0);
+    assert_eq!(out.conductance(0, 2, 0), 1.0);
+}
+
+/// Integer fallbacks are real, a string `localparam` names a parameter, and
+/// the derivative of a `$simparam` is its fallback's or zero.
+#[test]
+fn simparameter_fallbacks_and_their_ddx_match_the_graph() {
+    use fallbacks::{Fallbacks, FallbacksInstance};
+    let mut reference = model("fallbacks");
+    let mut block =
+        Fallbacks::from_instances(&[FallbacksInstance::bind(300.0, &[]).unwrap()]).unwrap();
+    let values = reference.parameter_values(300.0, &[]).unwrap();
+    let bound = [Bound {
+        values,
+        given: vec![],
+        mfactor: 1.0,
+    }];
+    let v: &[f64] = &[0.7, 0.0];
+    // No parameter, then each of them: current and slope by hand.
+    let cases: [(&[(&str, f64)], f64, f64); 2] = [
+        (&[], 0.7 + 0.7 + 1.4, 4.0),
+        (
+            &[("g", 3.0), ("gain", 2.0), ("rhs", 5.0), ("h", 9.0)],
+            3.0 * 0.7 + 2.0 * 0.7 + 5.0,
+            5.0,
+        ),
+    ];
+    for (found, current, slope) in cases {
+        let supplied = simparams(&mut block.simparams, found);
+        compare_within(
+            &mut reference,
+            &block,
+            &[v],
+            &bound,
+            &supplied,
+            Constants::LRM,
+            TOLERANCE,
+        );
+        let out = evaluated(&block, v);
+        near(out.current(0, 0), current, "the current");
+        near(out.conductance(0, 0, 0), slope, "the slope");
+    }
+}
+
+/// A lane without a simulation parameter it needs is invalid, and the block
+/// names the parameter, by a literal or by the lane's string parameter.
+#[test]
+fn a_block_names_the_simulation_parameter_a_lane_lacks() {
+    use required::{Required, RequiredInstance};
+    let plain = RequiredInstance::bind(300.0, &[]).unwrap();
+    let other = RequiredInstance::bind(300.0, &[("label", Argument::from("other"))]).unwrap();
+    let mut block = Required::from_instances(&[plain, other]).unwrap();
+    let forward = [0.7, 0.7, 0.0, 0.0];
+    let reverse = [-0.7, -0.7, 0.0, 0.0];
+    assert_eq!(block.missing_simparameter(&forward, 0), Some("rhs"));
+    assert_eq!(block.missing_simparameter(&forward, 1), Some("other"));
+    assert_eq!(block.missing_simparameter(&reverse, 1), Some("lit"));
+    simparams(&mut block.simparams, &[("rhs", 1.0)]);
+    assert_eq!(block.missing_simparameter(&forward, 0), None);
+    assert_eq!(block.missing_simparameter(&forward, 1), Some("other"));
+}
+
+/// Parameters named as the fields the block adds keep their own values and
+/// flags, and `$param_given` reads each, a string parameter's included.
+#[test]
+fn parameter_names_do_not_collide_with_the_blocks_fields() {
+    use collide::{Collide, CollideInstance};
+    let kept = CollideInstance::bind(300.0, &[]).unwrap();
+    let set = CollideInstance::bind(
+        300.0,
+        &[
+            ("mfactor", Argument::from(10.0)),
+            ("tag", Argument::from("y")),
+        ],
+    )
+    .unwrap();
+    let block = Collide::from_instances(&[kept, set]).unwrap();
+    let mut reference = model("collide");
+    let tag = |text: &str| Some(Value::String(text.to_owned()));
+    let bound = [
+        Bound {
+            values: reference.parameter_values(300.0, &[]).unwrap(),
+            given: vec![false; 4],
+            mfactor: 1.0,
+        },
+        Bound {
+            values: reference
+                .parameter_values(300.0, &[Some(Value::Real(10.0)), None, None, tag("y")])
+                .unwrap(),
+            given: vec![true, false, false, true],
+            mfactor: 1.0,
+        },
+    ];
+    let lanes: &[&[f64]] = &[&[1.0, 0.0], &[1.0, 0.0]];
+    compare_bound(&mut reference, &block, lanes, &bound, &[], Constants::LRM);
+    let mut out = Linearized::new(2, 2);
+    block.evaluate(&[1.0, 1.0, 0.0, 0.0], 0.0, &mut out);
+    assert_eq!(out.current(0, 0), 6.0);
+    assert_eq!(out.current(0, 1), 20.0);
 }

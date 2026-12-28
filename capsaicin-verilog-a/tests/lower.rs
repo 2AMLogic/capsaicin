@@ -168,6 +168,7 @@ fn write_shape(model: &Model, node: NodeId, text: &mut String) {
             }
             text.push(')');
         }
+        NodeKind::SimparamAbsent { name } => text.push_str(&format!("($simparam_absent {name:?})")),
         NodeKind::ToReal(a) => {
             text.push_str("(to_real ");
             write_shape(model, *a, text);
@@ -1768,7 +1769,7 @@ fn param_given_reads_whether_the_instance_overrides_a_parameter() {
     let contribution = unscaled(&model, model.contributions[0].value);
     assert_eq!(
         shape(&model, contribution),
-        "(* (to_real (+ (+ (given r) (given l)) (given s))) V0)"
+        "(* (to_real (+ (+ (given r) 0) (given s))) V0)"
     );
     let parameters = model.parameter_values(300.0, &[]).unwrap();
     let flow = model.flows[0].unwrap();
@@ -1790,7 +1791,11 @@ fn param_given_reads_whether_the_instance_overrides_a_parameter() {
     );
     // The override equals the default: still given.
     assert_eq!(at(&[true, false, false]), 0.5);
-    assert_eq!(at(&[true, true, true]), 1.5);
+    assert_eq!(
+        at(&[true, true, true]),
+        1.0,
+        "a localparam is never overridden"
+    );
     // An override equal to the default reaches the parameter's value and
     // the flag alike.
     let overrides = vec![
@@ -1848,5 +1853,193 @@ fn a_noise_source_is_zero_and_leaves_no_node() {
                 .map(NodeId::from_index)
                 .unwrap()
         )
+    );
+}
+
+/// The voltage inputs of `model` in their order, from the potentials of
+/// its four nets `a, c, p, n`.
+fn probes(model: &Model, potentials: [f64; 4]) -> Vec<f64> {
+    model
+        .voltages
+        .iter()
+        .map(|v| potentials[v.plus] - v.minus.map_or(0.0, |minus| potentials[minus]))
+        .collect()
+}
+
+/// The flow of `I(p, n) <+ ddx(expression, probe)` at the potentials of
+/// `a, c, p, n`, through `Model::operating_point`.
+fn ddx_flow(expression: &str, probe: &str, potentials: [f64; 4]) -> f64 {
+    let model = four_nets(&format!("analog I(p, n) <+ ddx({expression}, {probe});"));
+    let voltages = probes(&model, potentials);
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    let point = model
+        .operating_point(&Inputs::new(&voltages, &parameters, 300.0))
+        .unwrap();
+    real(point.flows[0].as_ref().unwrap())
+}
+
+/// `ddx(expr, V(a))` is the partial derivative of `expr` with respect to
+/// the potential of `a`, every other net held fixed (LRM 4.5.6), as
+/// ordinary nodes of the graph. Tolerance: exact for the linear cases,
+/// one part in a million for the functions.
+#[test]
+fn ddx_lowers_to_the_symbolic_derivative_of_its_expression() {
+    // A branch voltage rises with its first terminal and falls with its
+    // second; a net it does not read leaves it alone.
+    for potentials in [
+        [1.0, -2.0, 0.5, -0.75],
+        [0.25, -3.0, 1.5, 0.5],
+        [2.0, 1.0, 7.0, -2.0],
+    ] {
+        let (a, c, p, n) = (potentials[0], potentials[1], potentials[2], potentials[3]);
+        assert_eq!(ddx_flow("V(p, n)", "V(p)", potentials), 1.0);
+        assert_eq!(ddx_flow("V(p, n)", "V(n)", potentials), -1.0);
+        assert_eq!(ddx_flow("V(p, n)", "V(a)", potentials), 0.0);
+        assert_eq!(ddx_flow("V(a, c) + 7.0", "V(p)", potentials), 0.0);
+        assert_eq!(ddx_flow("2.0 * 3.0", "V(p)", potentials), 0.0);
+        // A scale, a sum and a product of the branches the probe touches.
+        assert_eq!(ddx_flow("3.0 * V(p, n)", "V(p)", potentials), 3.0);
+        assert_eq!(ddx_flow("V(p, n) - V(n, p)", "V(p)", potentials), 2.0);
+        // d/dVp [V(a, p) V(p, c) + V(p, n)] is -V(p, c) + V(a, p) + 1.
+        let expected = -(p - c) + (a - p) + 1.0;
+        assert_eq!(
+            ddx_flow("V(a, p) * V(p, c) + V(p, n)", "V(p)", potentials),
+            expected
+        );
+        // The nonlinear functions, by their hand-derived derivatives, to
+        // rounding.
+        let v = p - n;
+        close(
+            ddx_flow("sqrt(V(p, n))", "V(p)", potentials),
+            1.0 / (2.0 * v.sqrt()),
+        );
+        close(
+            ddx_flow("exp(2.0 * V(p, n))", "V(n)", potentials),
+            -2.0 * (2.0 * v).exp(),
+        );
+        close(
+            ddx_flow("ln(V(p, n) * V(p, n) + 1.0)", "V(p)", potentials),
+            2.0 * v / (v * v + 1.0),
+        );
+        close(ddx_flow("sin(V(p, n))", "V(p)", potentials), v.cos());
+        close(
+            ddx_flow("pow(V(p, n), 3.0)", "V(n)", potentials),
+            -3.0 * v * v,
+        );
+        close(ddx_flow("V(p, n) ** 2", "V(p)", potentials), 2.0 * v);
+        close(ddx_flow("abs(V(p, n))", "V(p)", potentials), v.signum());
+        close(ddx_flow("min(V(p, n), V(n, p))", "V(p)", potentials), -1.0);
+        close(ddx_flow("max(V(p, n), V(n, p))", "V(p)", potentials), 1.0);
+        close(
+            ddx_flow("hypot(V(p, n), 3.0)", "V(p)", potentials),
+            v / v.hypot(3.0),
+        );
+        close(
+            ddx_flow("atan2(V(p, n), 2.0)", "V(n)", potentials),
+            -2.0 / (v * v + 4.0),
+        );
+        close(
+            ddx_flow("tanh(V(p, n))", "V(p)", potentials),
+            1.0 - v.tanh() * v.tanh(),
+        );
+    }
+    // The graph holds ordinary nodes: a literal, folded, where the
+    // derivative is a constant, and the product rule where it is not.
+    let model = four_nets("analog I(p, n) <+ ddx(V(a, c) * 2.0, V(a));");
+    let node = contributed(&model);
+    assert_eq!(shape(&model, node), "2.0");
+    assert!(model.graph.node(node).constant);
+    // The contribution's branch is the first voltage, V0 = V(p, n).
+    let model = four_nets("analog I(p, n) <+ ddx(V(a, c) * V(a, p), V(a));");
+    assert_eq!(
+        shape(&model, contributed(&model)),
+        "(+ (* 1.0 V2) (* 1.0 V1))"
+    );
+    let model = four_nets("analog I(p, n) <+ ddx(abs(V(a, c)), V(a));");
+    assert_eq!(
+        shape(&model, contributed(&model)),
+        "(?: (> V1 0.0) 1.0 -1.0)"
+    );
+    let model = four_nets("analog I(p, n) <+ ddx(sqrt(V(a, c)), V(c));");
+    assert_eq!(
+        shape(&model, contributed(&model)),
+        "(/ -1.0 (* 2.0 (sqrt V1)))"
+    );
+    // A derivative that is identically zero keeps it under a square root,
+    // as the forward mode does: 1.0 - 1.0 is folded to no node.
+    let model = four_nets("analog I(p, n) <+ ddx(sqrt(V(a, c) - V(a, c)), V(a));");
+    assert_eq!(shape(&model, contributed(&model)), "0.0");
+    let point = model
+        .operating_point(&Inputs::new(&[0.0, 0.0], &[], 300.0))
+        .unwrap();
+    assert_eq!(point.flows[0], Some(Value::Real(0.0)));
+    // The probe names a net to ground without giving it a voltage input:
+    // the graph reads two branches, and the emitter's check on branches to
+    // ground has nothing to refuse.
+    let to_ground = |model: &Model| {
+        model
+            .branches
+            .iter()
+            .position(|b| {
+                b.name.is_none() && b.plus == model.net("a").unwrap() && b.minus.is_none()
+            })
+            .unwrap()
+    };
+    let model = four_nets("analog I(p, n) <+ ddx(V(a, c), V(a));");
+    assert_eq!(
+        model.voltages.len(),
+        2,
+        "V(p, n) of the contribution and V(a, c) alone"
+    );
+    assert!(model.voltages.iter().all(|v| v.minus.is_some()));
+    assert_eq!(model.branches[to_ground(&model)].voltage, None);
+    // The first read of that branch's potential gives it one, after the
+    // voltages that came before.
+    let model = four_nets(
+        "analog begin : evaluate real g; g = ddx(V(a, c), V(a)); I(p, n) <+ g + V(a); end",
+    );
+    assert_eq!(model.voltages.len(), 3);
+    assert_eq!(
+        (model.voltages[2].plus, model.voltages[2].minus),
+        (model.net("a").unwrap(), None)
+    );
+    assert_eq!(model.branches[to_ground(&model)].voltage, Some(2));
+    let point = model
+        .operating_point(&Inputs::new(&[0.0, 0.5, 1.25], &[], 300.0))
+        .unwrap();
+    // The current out of p is the flow of its only branch: 1 + 1.25.
+    let p = model.net("p").unwrap();
+    assert_eq!(point.currents[p], Some(Value::Real(2.25)));
+    // A named branch to ground is a probe too. Its declaration, not the
+    // ddx, gives it a voltage input, which the derivative does not read:
+    // d/dVa [V(p, n) V(a, c)] is V(p, n).
+    let model =
+        four_nets("branch (a) source; analog I(p, n) <+ ddx(V(p, n) * V(a, c), V(source));");
+    assert_eq!(model.voltages.len(), 3);
+    assert_eq!(
+        (model.voltages[0].plus, model.voltages[0].minus),
+        (model.net("a").unwrap(), None)
+    );
+    let point = model
+        .operating_point(&Inputs::new(&[2.0, 0.75, 2.0], &[], 300.0))
+        .unwrap();
+    let p = model.net("p").unwrap();
+    assert_eq!(point.currents[p], Some(Value::Real(0.75)));
+    // A ddx is an analog operator for the evaluation of a conditional
+    // expression around it: both arms are evaluated (LRM 4.2.3), so the
+    // error a short-circuit would skip is reported; without it, the
+    // selected arm alone is read.
+    let skipped = "ln(-abs(V(p, n)))";
+    let model = module(&format!(
+        "analog I(p, n) <+ V(p, n) > 0.5 ? 1.0 : {skipped} + ddx(V(p, n), V(p));"
+    ));
+    let inputs = Inputs::new(&[1.0], &[], 300.0);
+    assert!(model.operating_point(&inputs).is_err());
+    let model = module(&format!(
+        "analog I(p, n) <+ V(p, n) > 0.5 ? 1.0 : {skipped} + V(p, n);"
+    ));
+    assert_eq!(
+        model.operating_point(&inputs).unwrap().flows,
+        [Some(Value::Real(1.0))]
     );
 }

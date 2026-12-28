@@ -63,6 +63,10 @@ fn execute_freshly_emitted_devices() {
         ("parallel", "parallel"),
         ("simulated", "simulated"),
         ("noisy", "noisy"),
+        ("noise_first", "noise_first"),
+        ("fallbacks", "fallbacks"),
+        ("required", "required"),
+        ("collide", "collide"),
         ("guarded", "guarded"),
         ("binding", "binding"),
         ("varactor", "varactor"),
@@ -75,6 +79,10 @@ fn execute_freshly_emitted_devices() {
         ("product", "product"),
         ("powerlaw", "powerlaw"),
         ("logarithm", "logarithm"),
+        ("derivative", "derivative"),
+        ("transconductance", "transconductance"),
+        ("charged_slope", "charged_slope"),
+        ("slopes", "slopes"),
     ] {
         let mut command = cargo();
         command

@@ -17,13 +17,16 @@
 //! reference manual, version 2.4.0 ([`docs/sources.md`]): clause 3.4 for
 //! parameters and their aliases, 3.6 for natures, disciplines and access
 //! functions, 3.12 for branches, 4.2 for the operators and their types, 4.3
-//! for the functions, 4.4 and 5.5 for signal access, 5.6 for contributions,
-//! 5.8 for the conditional statement and 5.9 for the loops, 4.6.4 for the
-//! noise functions and 9.15, 9.18 and 9.19 for `$simparam`, `$mfactor` and
-//! `$param_given`. What it does not lower is a diagnostic, so nothing the
-//! parser accepted is dropped without one: the constructs it resolves but
-//! does not evaluate, such as [`ddx`](Self::ddx) and
-//! [`while`](Self::while_statement) loops, are each named where they stand.
+//! for the functions, 4.4 and 5.5 for signal access, 4.5.6 for the
+//! derivative operator, 5.6 for contributions, 5.8 for the conditional
+//! statement and 5.9 for the loops, 4.6.4 for the noise functions and
+//! 9.15, 9.18 and 9.19 for `$simparam`, `$mfactor` and `$param_given`. A
+//! [`ddx`](Self::ddx) lowers to the symbolic derivative of its expression,
+//! a subgraph of ordinary nodes ([`derivative`](crate::derivative)). What
+//! it does not lower is a diagnostic, so nothing the parser accepted is
+//! dropped without one: the constructs it resolves but does not evaluate,
+//! such as [`while`](Self::while_statement) loops, are each named where
+//! they stand.
 //!
 //! A model is evaluated at an operating point by
 //! [`Model::operating_point`] and differentiated by
@@ -44,6 +47,7 @@ use crate::ast::{
     ParameterType, Parent, PortDeclaration, RangeKeyword, Site, Statement, StatementKind,
     SyntaxTree, Terminal, UnaryOp, ValueRange, VariableType,
 };
+use crate::derivative::Derivatives;
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
 use crate::diff::FlowParts;
 use crate::graph::{
@@ -1214,6 +1218,9 @@ struct Access {
     aspect: Aspect,
 }
 
+/// Why the second argument of a `ddx` is no probe (LRM 4.5.6).
+const DDX_PROBE: &str = "the second argument of ddx must be a scalar node potential or a branch flow, such as V(a) or I(a, b) (LRM 4.5.6)";
+
 /// One module being lowered.
 struct ModelRun<'a, 'b> {
     run: &'b mut Run<'a>,
@@ -1249,31 +1256,30 @@ struct ModelRun<'a, 'b> {
     /// The aliases declared so far, waiting for every module-level
     /// declaration to be read before their targets resolve.
     pending_aliases: Vec<(Name, AliasTarget)>,
+    /// The symbolic derivatives built for the `ddx` calls so far.
+    derivatives: Derivatives,
 }
 
 /// What lowering an expression changes, for [`ModelRun::discard_to`].
-#[derive(Clone, Copy)]
 struct ExpressionMark {
     len: usize,
     temperature: Option<NodeId>,
     mfactor: Option<NodeId>,
     operators: usize,
+    branches: usize,
+    voltages: usize,
+    checks: usize,
+    derivatives: Derivatives,
 }
 
 /// State to restore when a loop iteration is resolved without lowering it.
 struct Checkpoint {
+    expression: ExpressionMark,
     names: Vec<(String, Binding)>,
     variables: Vec<VariableUsage>,
-    graph: usize,
-    temperature: Option<NodeId>,
-    mfactor: Option<NodeId>,
-    branches: usize,
-    voltages: usize,
     parameters: usize,
     flows: Vec<Option<NodeId>>,
-    checks: usize,
     frame: usize,
-    analog_operators: usize,
 }
 
 impl<'a, 'b> ModelRun<'a, 'b> {
@@ -1313,6 +1319,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             temperature: None,
             mfactor: None,
             pending_aliases: Vec::new(),
+            derivatives: Derivatives::new(),
         }
     }
 
@@ -1980,13 +1987,16 @@ impl<'a, 'b> ModelRun<'a, 'b> {
 
     /// The unnamed branch between `plus` and `minus`, created at its first
     /// reference in the direction written there (LRM 5.4.1: one unnamed
-    /// branch between any two nets).
+    /// branch between any two nets). A new branch gets a voltage input
+    /// unless `voltage` is false: a `ddx` probe to ground names the branch
+    /// without one, and the first read of its potential gives it one.
     fn unnamed_branch(
         &mut self,
         plus: usize,
         minus: Option<usize>,
         site: &Site,
         access_site: &Site,
+        voltage: bool,
     ) -> Option<usize> {
         let reversed = minus.map(|minus| (minus, Some(plus)));
         if let Some(index) = self.model.branches.iter().position(|b| {
@@ -1996,7 +2006,11 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             return Some(index);
         }
         let bindings = self.resolve_terminals(plus, minus, access_site)?;
-        let voltage = self.branch_voltage(plus, minus, bindings, site);
+        let voltage = if voltage {
+            self.branch_voltage(plus, minus, bindings, site)
+        } else {
+            None
+        };
         self.branch_bindings.push(Some(bindings));
         let index = self.model.branches.len();
         self.model.branches.push(Branch {
@@ -2087,8 +2101,16 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// Resolves a signal access `callee(arguments)`: the branch it names
     /// and the aspect its access function is bound to in the discipline of
     /// the branch (LRM 4.4, 5.5.1). The generic `potential` and `flow`
-    /// name an aspect whatever the natures declare.
-    fn access(&mut self, callee: &Callee, arguments: &[Expr], site: &Site) -> Option<Access> {
+    /// name an aspect whatever the natures declare. A `ddx` probe resolves
+    /// the same way, but a net it names to ground gets no voltage input:
+    /// the probe is the identity of an unknown, not a read of it.
+    fn access(
+        &mut self,
+        callee: &Callee,
+        arguments: &[Expr],
+        site: &Site,
+        probe: bool,
+    ) -> Option<Access> {
         let generic = match callee {
             Callee::Keyword("potential") => Some(Aspect::Potential),
             Callee::Keyword("flow") => Some(Aspect::Flow),
@@ -2180,7 +2202,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 let index = match binding {
                     Some(Binding::Branch(index)) => index,
                     Some(Binding::Net(index)) => {
-                        self.unnamed_branch(index, None, &name.site, site)?
+                        self.unnamed_branch(index, None, &name.site, site, !probe)?
                     }
                     _ => {
                         self.report(
@@ -2223,7 +2245,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     return None;
                 }
                 (
-                    self.unnamed_branch(plus, Some(minus), &first.site, site)?,
+                    self.unnamed_branch(plus, Some(minus), &first.site, site, true)?,
                     Some(plus),
                     Some(minus),
                 )
@@ -2759,7 +2781,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             return None;
         };
         let access = self
-            .access(&call.callee, &call.arguments, &target.site)
+            .access(&call.callee, &call.arguments, &target.site, false)
             .filter(|access| !self.reject_port_branch(access, &target.site));
         if self.loops > 0 {
             self.report(
@@ -3039,38 +3061,25 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// [`restore`](Self::restore) can undo it.
     fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
+            expression: self.expression_mark(),
             names: self.names.clone(),
             variables: self.variables.clone(),
-            graph: self.model.graph.len(),
-            temperature: self.temperature,
-            mfactor: self.mfactor,
-            branches: self.model.branches.len(),
-            voltages: self.model.voltages.len(),
             parameters: self.model.parameters.len(),
             flows: self.model.flows.clone(),
-            checks: self.model.statement_checks.len(),
             frame: self.frames.last().map_or(0, Vec::len),
-            analog_operators: self.analog_operators,
         }
     }
 
     /// Restores the saved graph and resolution state.
     fn restore(&mut self, saved: Checkpoint) {
+        self.discard_to(saved.expression);
         self.names = saved.names;
         self.variables = saved.variables;
-        self.model.graph.truncate(saved.graph);
-        self.temperature = saved.temperature;
-        self.mfactor = saved.mfactor;
-        self.model.branches.truncate(saved.branches);
-        self.branch_bindings.truncate(saved.branches);
-        self.model.voltages.truncate(saved.voltages);
         self.model.parameters.truncate(saved.parameters);
         self.model.flows = saved.flows;
-        self.model.statement_checks.truncate(saved.checks);
         if let Some(frame) = self.frames.last_mut() {
             frame.truncate(saved.frame);
         }
-        self.analog_operators = saved.analog_operators;
     }
 
     /// Resolve a loop's condition and body without keeping its graph nodes.
@@ -3417,7 +3426,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     fn call(&mut self, call: &crate::ast::Call, site: &Site) -> Option<Number> {
         match &call.callee {
             Callee::Identifier(_) | Callee::Keyword("potential" | "flow") => {
-                let access = self.access(&call.callee, &call.arguments, site)?;
+                let access = self.access(&call.callee, &call.arguments, site, false)?;
                 self.signal(&access, site)
             }
             Callee::Keyword(word) => match function_of(word) {
@@ -3459,6 +3468,17 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
         match access.aspect {
             Aspect::Potential => {
+                // A ddx probe named a branch to ground without giving it a
+                // voltage input; the first read of its potential gives it one.
+                let bindings = self.branch_bindings[access.branch];
+                if self.model.branches[access.branch].voltage.is_none() {
+                    if let Some(bindings) = bindings {
+                        let branch = &self.model.branches[access.branch];
+                        let (plus, minus) = (branch.plus, branch.minus);
+                        let voltage = self.branch_voltage(plus, minus, bindings, site);
+                        self.model.branches[access.branch].voltage = voltage;
+                    }
+                }
                 let (node, plus, minus) = {
                     let voltage =
                         &self.model.voltages[self.model.branches[access.branch].voltage?];
@@ -3573,9 +3593,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     /// `ddx(expr, probe)`: the derivative of `expr` with respect to the
-    /// branch probe (LRM 4.5.6). Both arguments are resolved, so that a
-    /// name in either is diagnosed and the probe names a branch; the
-    /// derivative itself is not lowered.
+    /// potential of the net the probe names, held fixed for every other
+    /// net (LRM 4.5.6). The probe is resolved as any signal access is, so
+    /// its names and disciplines are checked, but a net it names to ground
+    /// gets no voltage input: the derivative is taken along the inputs the
+    /// expression already reads, as a subgraph of ordinary nodes
+    /// ([`derivative`](crate::derivative)). A branch flow is a probe the
+    /// LRM allows and the graph has no input for, and the derivative of a
+    /// real remainder has no symbolic form: each is a diagnostic here.
     fn ddx(&mut self, arguments: &[Expr], site: &Site) -> Option<Number> {
         let [value, probe] = arguments else {
             self.report(
@@ -3595,48 +3620,80 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
             return None;
         }
-        // Whether ddx may stand in a conditional or a loop is left to the
-        // stage that lowers it: the LRM exempts it from the state that
-        // motivates those restrictions (4.5.15).
-        // A string or an unknown name in the expression is diagnosed where
-        // it stands.
+        // The LRM exempts ddx from the restrictions on analog operators in
+        // conditionals and loops, as it keeps no state (4.5.15). A string
+        // or an unknown name in the expression is diagnosed where it stands.
         let value = self.resolve(value, None);
-        // Inspect the resolved branch without reading its flow.
-        let valid_probe = match &ungroup(probe).kind {
+        let access = self.probe(probe)?;
+        if access.aspect == Aspect::Flow {
+            self.report(
+                DiagnosticKind::UnsupportedOperation,
+                &probe.site,
+                format!(
+                    "ddx with respect to the branch flow {probe} is not supported: a flow is not an input of the graph, so there is no derivative with respect to one; differentiate with respect to the potential of a net, as V(a) (LRM 4.5.6)"
+                ),
+            );
+            return None;
+        }
+        if access.minus.is_some() {
+            self.report(DiagnosticKind::InvalidType, &probe.site, DDX_PROBE);
+            return None;
+        }
+        let node = value?.node?;
+        self.analog_operators += 1;
+        let node = match self
+            .derivatives
+            .of(&mut self.model, node, access.plus, site)
+        {
+            Ok(Some(derivative)) => derivative,
+            Ok(None) => self.model.graph.real(0.0, site.clone()),
+            Err(at) => {
+                let at = self.model.graph.node(at).site.clone();
+                self.report(
+                    DiagnosticKind::UnsupportedOperation,
+                    &at,
+                    "the real remainder '%' has no derivative inside ddx: at a wrap it is not a chain-rule expression, which is all a symbolic derivative carries",
+                );
+                return Some(Number::unlowered(Type::Real, false));
+            }
+        };
+        Some(Number::from_node(&self.model.graph, node))
+    }
+
+    /// The branch probe of a `ddx`: a scalar node potential or a branch
+    /// flow, by its access function (LRM 4.5.6, Syntax 4-3). Anything
+    /// else is `invalid_type` at the probe.
+    fn probe(&mut self, probe: &Expr) -> Option<Access> {
+        match &ungroup(probe).kind {
             ExprKind::Call(call)
                 if matches!(
                     &call.callee,
                     Callee::Identifier(_) | Callee::Keyword("potential" | "flow")
                 ) =>
             {
-                let access = self.access(&call.callee, &call.arguments, &probe.site)?;
-                access.aspect == Aspect::Flow || access.minus.is_none()
+                self.access(&call.callee, &call.arguments, &probe.site, true)
             }
-            _ => false,
-        };
-        if !valid_probe {
-            self.report(DiagnosticKind::InvalidType, &probe.site,
-                "the second argument of ddx must be a scalar node potential or a branch flow, such as V(a) or I(a, b) (LRM 4.5.6)");
-            return None;
+            _ => {
+                self.report(DiagnosticKind::InvalidType, &probe.site, DDX_PROBE);
+                None
+            }
         }
-        value?;
-        self.report(
-            DiagnosticKind::UnsupportedOperation,
-            site,
-            "ddx is not lowered: a derivative with respect to a branch probe is not in the graph",
-        );
-        Some(Number::unlowered(Type::Real, false))
     }
 
     /// What lowering an expression changes besides the names it resolves:
-    /// the graph length, the single input nodes it may have created and its
-    /// count of analog operators.
+    /// the graph length and everything that holds one of its nodes (the
+    /// single input nodes, branches, voltages, checks and derivatives it
+    /// may have created) and its count of analog operators.
     fn expression_mark(&self) -> ExpressionMark {
         ExpressionMark {
             len: self.model.graph.len(),
             temperature: self.temperature,
             mfactor: self.mfactor,
             operators: self.analog_operators,
+            branches: self.model.branches.len(),
+            voltages: self.model.voltages.len(),
+            checks: self.model.statement_checks.len(),
+            derivatives: self.derivatives.clone(),
         }
     }
 
@@ -3648,6 +3705,19 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         self.temperature = mark.temperature;
         self.mfactor = mark.mfactor;
         self.analog_operators = mark.operators;
+        self.model.branches.truncate(mark.branches);
+        self.branch_bindings.truncate(mark.branches);
+        self.model.voltages.truncate(mark.voltages);
+        // A branch to ground that was named before the mark, and whose
+        // potential was first read after it, loses that voltage; a later
+        // read gives it one again.
+        for branch in &mut self.model.branches {
+            if branch.voltage.is_some_and(|index| index >= mark.voltages) {
+                branch.voltage = None;
+            }
+        }
+        self.model.statement_checks.truncate(mark.checks);
+        self.derivatives = mark.derivatives;
     }
 
     /// `white_noise(pwr [, name])` or `flicker_noise(pwr, exp [, name])`
@@ -3850,7 +3920,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             Some(Some(fallback)) if fallback.node.is_none() => {
                 return Some(Number::unlowered(Type::Real, fallback.constant))
             }
-            Some(Some(fallback)) => fallback.node,
+            Some(Some(fallback)) => fallback.node.map(|node| self.as_real(node, site)),
         };
         let node = self.model.graph.push(
             NodeKind::Simparam {
@@ -3936,10 +4006,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
         };
         let index = named?;
-        let node = self
-            .model
-            .graph
-            .input(Input::Given(index), Type::Integer, site.clone());
+        // A localparam is never overridden, whatever the inputs carry.
+        let node = if self.model.parameters[index].keyword == ParameterKeyword::Localparam {
+            self.model.graph.integer(0, site.clone())
+        } else {
+            self.model
+                .graph
+                .input(Input::Given(index), Type::Integer, site.clone())
+        };
         Some(Number::from_node(&self.model.graph, node))
     }
 

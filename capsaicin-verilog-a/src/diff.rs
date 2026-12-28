@@ -51,6 +51,12 @@
 //!   be the time derivative of the derivative of its argument.
 //!   Differentiating a node that reads `ddt` is [`EvalError::Ddt`]; a flow
 //!   is split first.
+//! - A `ddx` is lowered to the derivative of its expression as a subgraph
+//!   of ordinary nodes ([`derivative`](crate::derivative)), and these
+//!   rules differentiate that subgraph again: the derivative of a flow
+//!   that reads a `ddx` is the second derivative of the expression, with
+//!   the same conventions one order up, and a `ddt` the subgraph carries
+//!   is refused as any `ddt` is.
 //!
 //! # The split of a flow
 //!
@@ -288,9 +294,10 @@ pub(crate) fn slope_node<'a, 's>(
                 (false, Some(fallback)) => exact(*fallback).clone(),
             });
         }
-        NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) => {
-            return Ok(Slope::default())
-        }
+        NodeKind::Input(_)
+        | NodeKind::Integer(_)
+        | NodeKind::Real(_)
+        | NodeKind::SimparamAbsent { .. } => return Ok(Slope::default()),
         _ => {}
     }
     // The derivative of an operand, rounded: what a nonlinear rule reads.
@@ -383,7 +390,9 @@ pub(crate) fn slope_node<'a, 's>(
         NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) | NodeKind::ToInteger(_) => {
             unreachable!("a constant or an integer")
         }
-        NodeKind::Simparam { .. } => unreachable!("a simulation parameter is read above"),
+        NodeKind::Simparam { .. } | NodeKind::SimparamAbsent { .. } => {
+            unreachable!("a simulation parameter is read above")
+        }
         NodeKind::ToReal(_)
         | NodeKind::Unary(UnaryOp::Plus | UnaryOp::Minus, _)
         | NodeKind::Select { .. }
@@ -1549,6 +1558,7 @@ mod tests {
                     .map(|fallback| format!(" {}", shape(model, fallback)))
                     .unwrap_or_default()
             ),
+            NodeKind::SimparamAbsent { name } => format!("($simparam_absent {name:?})"),
             NodeKind::Integer(i) => i.to_string(),
             NodeKind::Real(x) => format!("{x:?}"),
             NodeKind::Unary(op, a) => format!("({} {})", op.symbol(), shape(model, *a)),
