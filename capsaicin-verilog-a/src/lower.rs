@@ -1214,6 +1214,15 @@ struct Access {
     aspect: Aspect,
 }
 
+/// A branch identity shared by source discovery and statement lowering.
+/// Named branches are declared before either pass. Unnamed branches are
+/// created on first access, so only their unordered endpoints are stable.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum BranchKey {
+    Named(usize),
+    Unnamed(usize, Option<usize>),
+}
+
 /// One module being lowered.
 struct ModelRun<'a, 'b> {
     run: &'b mut Run<'a>,
@@ -1249,11 +1258,11 @@ struct ModelRun<'a, 'b> {
     /// For each branch, whether a contribution anywhere in the module
     /// assigns its flow (LRM 5.4.2.2: a flow source), which a read of the
     /// flow then finds retained where it stands.
-    flow_sources: Vec<bool>,
+    flow_sources: HashSet<BranchKey>,
     /// For each branch, whether a contribution anywhere in the module
     /// assigns its potential (LRM 5.4.2.2: a potential source), whose flow
     /// the circuit determines.
-    potential_sources: Vec<bool>,
+    potential_sources: HashSet<BranchKey>,
     /// Set while the source branches are found: their targets are resolved
     /// without keeping what resolving creates or says.
     quiet: bool,
@@ -1309,8 +1318,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             constant: None,
             temperature: None,
             pending_aliases: Vec::new(),
-            flow_sources: Vec::new(),
-            potential_sources: Vec::new(),
+            flow_sources: HashSet::new(),
+            potential_sources: HashSet::new(),
             quiet: false,
         }
     }
@@ -1505,6 +1514,17 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         self.restore(saved);
     }
 
+    fn branch_key(&self, index: usize) -> BranchKey {
+        let branch = &self.model.branches[index];
+        if branch.name.is_some() {
+            return BranchKey::Named(index);
+        }
+        match branch.minus {
+            Some(minus) => BranchKey::Unnamed(branch.plus.min(minus), Some(branch.plus.max(minus))),
+            None => BranchKey::Unnamed(branch.plus, None),
+        }
+    }
+
     fn sources_in(&mut self, statement: &Statement) {
         match &statement.kind {
             StatementKind::Contribution { target, .. } => {
@@ -1517,12 +1537,12 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 if self.model.branches[access.branch].port {
                     return;
                 }
+                let key = self.branch_key(access.branch);
                 let sources = match access.aspect {
                     Aspect::Flow => &mut self.flow_sources,
                     Aspect::Potential => &mut self.potential_sources,
                 };
-                sources.resize(self.model.branches.len(), false);
-                sources[access.branch] = true;
+                sources.insert(key);
             }
             StatementKind::Block(block) => {
                 for statement in &block.statements {
@@ -2819,8 +2839,6 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 return None;
             }
         }
-        self.flow_sources.resize(self.model.branches.len(), false);
-        self.flow_sources[access.branch] = true;
         Some(access)
     }
 
@@ -2830,9 +2848,6 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// simulation: one that could would redraw the circuit as it solves.
     /// A short to ground has no second net to merge and is refused.
     fn collapse(&mut self, access: Access, target: &Expr) -> Option<Access> {
-        self.potential_sources
-            .resize(self.model.branches.len(), false);
-        self.potential_sources[access.branch] = true;
         let branch = &self.model.branches[access.branch];
         if branch.minus.is_none() {
             self.report(
@@ -3507,7 +3522,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
 
     /// The value of a resolved signal access in an expression: a potential
     /// is an input of the graph, negated when the access runs against the
-    /// direction of its nets; a flow would need an implicit equation.
+    /// direction of its nets. A flow source reads its retained value.
     fn signal(&mut self, access: &Access, site: &Site) -> Option<Number> {
         if self.reject_port_branch(access, site) {
             return Some(Number::unlowered(Type::Real, false));
@@ -3559,21 +3574,12 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 }
                 // A flow source that nothing has contributed to yet on this
                 // path has retained nothing, which is zero (LRM 5.6.1.3).
-                if self
-                    .flow_sources
-                    .get(access.branch)
-                    .copied()
-                    .unwrap_or(false)
-                {
+                let key = self.branch_key(access.branch);
+                if self.flow_sources.contains(&key) {
                     let zero = self.zero(Type::Real, site);
                     return Some(Number::from_node(&self.model.graph, zero));
                 }
-                let message = if self
-                    .potential_sources
-                    .get(access.branch)
-                    .copied()
-                    .unwrap_or(false)
-                {
+                let message = if self.potential_sources.contains(&key) {
                     "this flow cannot be read in an expression: a contribution fixes the potential of its branch, so the circuit determines the flow, which needs an implicit equation"
                 } else {
                     "a flow such as I(a, b) cannot be read in an expression: nothing contributes to the branch anywhere in the module, so it is a probe whose flow the circuit determines, and that needs an implicit equation"

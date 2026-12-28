@@ -19,7 +19,7 @@ pub mod transfer;
 pub mod varactor;
 
 use capsaicin::mna::Circuit;
-use capsaicin::newton::{Block, Charges, Linearized, OperatingPoint, Options};
+use capsaicin::newton::{Block, Charges, Linearized, OperatingPoint, Options, SetupError};
 use capsaicin::transient::{ChargeHistory, Rule, Trial};
 use capsaicin_verilog_a::graph::{Inputs, Value};
 use capsaicin_verilog_a::{Config, FsProvider, Lowerer, Model, Parser, Preprocessor};
@@ -667,6 +667,15 @@ fn a_collapse_solves_as_a_short_and_as_a_resistance() {
         assembly.node_unknown("in").unwrap()
     );
     let mut op = OperatingPoint::new(&assembly, &options);
+    // Lane 0 requires a short. Giving it the resistive instance, with a
+    // separate node for m, must fail before the block is placed.
+    assert_eq!(
+        op.block(&block, &[x2, x1]),
+        Err(SetupError::UnmergedShort {
+            instance: x2,
+            terminals: (2, 0),
+        })
+    );
     op.block(&block, &[x1, x2]).unwrap();
     op.solve().unwrap();
     let (a, b, c) = (
@@ -732,26 +741,6 @@ fn a_collapse_solves_as_a_short_and_as_a_resistance() {
     for lane in 0..2 {
         assert_eq!(out.current(2, lane), -out.current(0, lane) - out.current(1, lane));
     }
-
-    // Given an unknown of its own, the shorted node is not a short: the
-    // block writes no current through a collapsed branch, so the node hangs
-    // from the 2 ohm branch alone and the whole 5 V drops across the short.
-    let mut circuit = Circuit::new();
-    circuit
-        .voltage_source("v1", "in", "0", 5.0)
-        .nonlinear("x1", ["in", "a", "orphan"])
-        .resistor("r1", "a", "0", 1.0e3);
-    let assembly = circuit.assemble().unwrap();
-    let x1 = assembly.nonlinear.find("x1").unwrap();
-    let mut op = OperatingPoint::new(&assembly, &options);
-    op.block(&block, &[x1]).unwrap();
-    op.solve().unwrap();
-    let (orphan, a) = (
-        op.node_voltage("orphan").unwrap(),
-        op.node_voltage("a").unwrap(),
-    );
-    assert!((orphan - a).abs() < 1e-12);
-    assert!((5.0 - orphan).abs() > 1.0, "the short is gone");
 }
 
 /// The read of a branch's flow is that branch's flow alone, at an operating

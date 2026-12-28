@@ -190,19 +190,6 @@ pub fn emit_with_options(
     for (index, &net) in terminals.iter().enumerate() {
         terminal[net] = Some(index);
     }
-    // The lowering refuses a short to ground and a condition that can
-    // change during a simulation; what decides a collapse here is bound
-    // per instance, before any voltage is known, so its condition can
-    // read none.
-    for collapse in &model.collapses {
-        if let Some(site) = reads_voltage(model, collapse.guard) {
-            return Err(unsupported(
-                "a zero potential contribution is decided by a branch voltage, and the collapse of its nodes is bound per instance, before any voltage is known"
-                    .to_owned(),
-                &site,
-            ));
-        }
-    }
     let mut emitter = Emitter {
         fields: parameter_fields(&model.parameters),
         model,
@@ -216,20 +203,6 @@ pub fn emit_with_options(
         slopes: Vec::new(),
     };
     emitter.write(source, options)
-}
-
-/// The site of the first voltage input that `root` and its operands read,
-/// when there is one.
-fn reads_voltage(model: &Model, root: Option<NodeId>) -> Option<Site> {
-    let mut stack: Vec<NodeId> = root.into_iter().collect();
-    while let Some(id) = stack.pop() {
-        let node = model.graph.node(id);
-        if let NodeKind::Input(Input::Voltage(_)) = node.kind {
-            return Some(node.site.clone());
-        }
-        node.kind.each_operand(|operand| stack.push(operand));
-    }
-    None
 }
 
 /// Why a model has no Rust device.
@@ -304,11 +277,17 @@ struct Emitter<'a> {
 
 /// Where an expression stands: in `evaluate`, over the columns of a lane,
 /// or in `bind`, over the values `p0, p1, ...` of the parameters bound so
-/// far. `parameter` names the parameter being bound, for its errors.
+/// far.
 #[derive(Clone, Copy)]
 enum Context {
     Evaluate,
-    Bind { parameter: usize },
+    Bind(BindTarget),
+}
+
+#[derive(Clone, Copy)]
+enum BindTarget {
+    Parameter(usize),
+    Collapse,
 }
 
 impl Emitter<'_> {
@@ -741,7 +720,7 @@ impl Emitter<'_> {
         let node = self.model.graph.node(id);
         let ty = node.ty;
         let text = match &node.kind {
-            NodeKind::Input(input) => self.input(*input, context)?,
+            NodeKind::Input(input) => self.input(*input, context, &node.site)?,
             NodeKind::Integer(i) => i.to_string(),
             NodeKind::Real(x) => format!("{x:?}"),
             NodeKind::Unary(UnaryOp::Plus, a) => a.to_string(),
@@ -892,7 +871,7 @@ impl Emitter<'_> {
             NodeKind::Binary(BinaryOp::Power, x, y) => errors.push(format!(
                 "f64::from({y}) != 0.0 && support::Domain::Power.excludes(f64::from({x}), f64::from({y}))"
             )),
-            NodeKind::ToInteger(x) if matches!(context, Context::Bind { .. }) => errors.push(format!(
+            NodeKind::ToInteger(x) if matches!(context, Context::Bind(_)) => errors.push(format!(
                 "!(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&{x}.round())"
             )),
             _ => {}
@@ -906,7 +885,7 @@ impl Emitter<'_> {
 
     /// The expression of one input: a branch voltage, a parameter or the
     /// temperature, as `evaluate` or `bind` reads it.
-    fn input(&self, input: Input, context: Context) -> Result<String, EmitError> {
+    fn input(&self, input: Input, context: Context, site: &Site) -> Result<String, EmitError> {
         Ok(match (input, context) {
             (Input::Voltage(k), Context::Evaluate) => {
                 let voltage = &self.model.voltages[k];
@@ -927,9 +906,9 @@ impl Emitter<'_> {
                     format!("self.columns.{field}[lane]")
                 }
             }
-            (Input::Parameter(k), Context::Bind { .. }) => format!("p{k}"),
-            (Input::Temperature, Context::Bind { .. }) => "temperature".to_owned(),
-            (Input::Voltage(_), Context::Bind { parameter }) => {
+            (Input::Parameter(k), Context::Bind(_)) => format!("p{k}"),
+            (Input::Temperature, Context::Bind(_)) => "temperature".to_owned(),
+            (Input::Voltage(_), Context::Bind(BindTarget::Parameter(parameter))) => {
                 let parameter = &self.model.parameters[parameter];
                 return Err(self.unsupported(
                     format!(
@@ -937,6 +916,13 @@ impl Emitter<'_> {
                         parameter.name
                     ),
                     &parameter.site,
+                ));
+            }
+            (Input::Voltage(_), Context::Bind(BindTarget::Collapse)) => {
+                return Err(self.unsupported(
+                    "a zero potential contribution is decided by a branch voltage, and the collapse of its nodes is bound per instance, before any voltage is known"
+                        .to_owned(),
+                    site,
                 ));
             }
         })
@@ -950,7 +936,7 @@ impl Emitter<'_> {
         match context {
             // The domain flag carries a failed conversion through the selected
             // path; an unused default or unselected arm cannot fail binding.
-            Context::Bind { .. } => Ok(format!("{}.round() as i32", Self::var(a))),
+            Context::Bind(_) => Ok(format!("{}.round() as i32", Self::var(a))),
             Context::Evaluate => match self.model.graph.node(a).kind {
                 NodeKind::Real(x)
                     if x.round() >= f64::from(i32::MIN) && x.round() <= f64::from(i32::MAX) =>
@@ -1099,7 +1085,7 @@ impl Emitter<'_> {
                 Context::Evaluate => {
                     format!("self.constants.boltzmann * {x} / self.constants.charge")
                 }
-                Context::Bind { .. } => {
+                Context::Bind(_) => {
                     return Err(self.unsupported(
                         "`$vt` in a constant expression: the emitter binds parameters without constants"
                             .to_owned(),
@@ -1203,11 +1189,8 @@ impl Emitter<'_> {
         }
         if !collapses.is_empty() {
             lines.push(
-                "    /// For each lane, the internal terminals its zero potential contributions"
+                "    /// For each lane, the pairs of terminals that share a circuit node."
                     .to_owned(),
-            );
-            lines.push(
-                "    /// short to another terminal, as `(terminal, same potential as)`.".to_owned(),
             );
             lines.push("    shorts: Vec<Vec<(usize, usize)>>,".to_owned());
         }
@@ -1456,8 +1439,7 @@ impl Emitter<'_> {
             }
             let default = match &parameter.default {
                 ParameterDefault::Number(node) => {
-                    lines.extend(self.bind_lets(*node, k, &self.model.parameters[k].name, 16)?);
-                    self.bind_text(*node, k)?
+                    self.bind_value(*node, BindTarget::Parameter(k), 16, &mut lines)?
                 }
                 ParameterDefault::Unlowered => {
                     return Err(EmitError::Unsupported {
@@ -1486,13 +1468,7 @@ impl Emitter<'_> {
             for (k, collapse) in self.model.collapses.iter().enumerate() {
                 match collapse.guard {
                     Some(guard) => {
-                        lines.extend(self.bind_lets(
-                            guard,
-                            0,
-                            "the condition of a zero potential contribution",
-                            8,
-                        )?);
-                        let text = self.bind_text(guard, 0)?;
+                        let text = self.bind_value(guard, BindTarget::Collapse, 8, &mut lines)?;
                         let zero = zero_of(self.model.graph.node(guard).ty);
                         lines.push(format!("        let collapsed_{k} = {text} != {zero};"));
                     }
@@ -1508,7 +1484,6 @@ impl Emitter<'_> {
                 };
                 let plus = self.terminal[branch.plus].expect("the net of a collapse is a terminal");
                 let minus = self.terminal[minus_net].expect("the net of a collapse is a terminal");
-                // The second net of the access is at the potential of the first.
                 short_terms.push(format!("(({minus}, {plus}), collapsed_{k})"));
             }
             lines.push(format!(
@@ -1532,59 +1507,39 @@ impl Emitter<'_> {
         Ok(lines)
     }
 
-    /// The typed operands of a compound expression, in index order, as
-    /// `bind` evaluates it for parameter `k`, and the check that it has a
-    /// value, whose error names `label`.
-    fn bind_lets(
+    /// Emits each operand of a bound value once and returns its Rust expression.
+    fn bind_value(
         &self,
         root: NodeId,
-        k: usize,
-        label: &str,
+        target: BindTarget,
         indent: usize,
-    ) -> Result<Vec<String>, EmitError> {
+        lines: &mut Vec<String>,
+    ) -> Result<String, EmitError> {
         if is_leaf(self.model.graph.node(root)) {
-            return Ok(Vec::new());
+            return self.expression(root, Context::Bind(target));
         }
-        let mut needed = vec![false; self.model.graph.len()];
-        let mut stack = vec![root];
-        while let Some(id) = stack.pop() {
-            if needed[id.index()] {
-                continue;
-            }
-            needed[id.index()] = true;
-            self.model
-                .graph
-                .node(id)
-                .kind
-                .each_operand(|operand| stack.push(operand));
-        }
+        let needed = self.reach(vec![root]);
         let pad = " ".repeat(indent);
-        let mut lines = Vec::new();
         let mut fallible = vec![false; needed.len()];
         for (index, needed) in needed.into_iter().enumerate() {
             if needed {
                 self.write_value(
                     NodeId::from_index(index),
-                    Context::Bind { parameter: k },
+                    Context::Bind(target),
                     &pad,
                     &mut fallible,
-                    &mut lines,
+                    lines,
                 )?;
             }
         }
         if fallible[root.index()] {
+            let label = match target {
+                BindTarget::Parameter(k) => &self.model.parameters[k].name,
+                BindTarget::Collapse => "the condition of a zero potential contribution",
+            };
             lines.push(format!("{pad}if bad_{root} {{ return Err(support::BindError::no_default(module, {label:?})); }}"));
         }
-        Ok(lines)
-    }
-
-    /// The text of `root` in `bind`: a leaf stands for itself.
-    fn bind_text(&self, root: NodeId, k: usize) -> Result<String, EmitError> {
-        if is_leaf(self.model.graph.node(root)) {
-            self.expression(root, Context::Bind { parameter: k })
-        } else {
-            Ok(Self::var(root))
-        }
+        Ok(Self::var(root))
     }
 
     /// One end of an interval as `bind` reads it, with the lets of the nodes
@@ -1606,8 +1561,7 @@ impl Emitter<'_> {
                     NodeKind::Integer(i) => Some(f64::from(i)),
                     _ => None,
                 };
-                lines.extend(self.bind_lets(*node, k, &self.model.parameters[k].name, indent)?);
-                let text = self.bind_text(*node, k)?;
+                let text = self.bind_value(*node, BindTarget::Parameter(k), indent, lines)?;
                 match &self.model.graph.node(*node).kind {
                     // The reference converts a bound to a real (3.4.2).
                     NodeKind::Integer(i) => (format!("{:?}", f64::from(*i)), literal),

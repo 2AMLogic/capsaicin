@@ -208,6 +208,20 @@ pub enum SetupError {
         /// The block's number of terminals.
         block: usize,
     },
+    /// A short names a terminal outside the instance.
+    ShortTerminal {
+        /// The instance.
+        instance: usize,
+        /// The out-of-range terminal.
+        terminal: usize,
+    },
+    /// Two terminals shorted by the block have distinct circuit nodes.
+    UnmergedShort {
+        /// The instance.
+        instance: usize,
+        /// The shorted terminals, in the order the block reports them.
+        terminals: (usize, usize),
+    },
     /// A limiter has parameters for a different number of instances than
     /// the block was given.
     LimiterLength {
@@ -256,6 +270,14 @@ impl fmt::Display for SetupError {
             Self::TerminalCount { instance, block } => write!(
                 f,
                 "nonlinear instance {instance} does not have the {block} terminals its block reads"
+            ),
+            Self::ShortTerminal { instance, terminal } => write!(
+                f,
+                "a short in nonlinear instance {instance} names missing terminal {terminal}"
+            ),
+            Self::UnmergedShort { instance, terminals: (a, b) } => write!(
+                f,
+                "shorted terminals {a} and {b} of nonlinear instance {instance} must share a circuit node"
             ),
             Self::LimiterLength {
                 limiter,
@@ -459,7 +481,8 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
     ///
     /// [`SetupError`] when an instance does not exist or is already in a
     /// block, when the block does not have the instance's number of
-    /// terminals, or when a limiter does not fit the instances.
+    /// terminals, when a short names a missing terminal or connects distinct
+    /// circuit nodes, or when a limiter does not fit the instances.
     pub fn block(&mut self, block: &'a dyn Block, instances: &[usize]) -> Result<(), SetupError> {
         let nonlinear = &self.assembly.nonlinear;
         let terminals = block.terminals();
@@ -473,11 +496,25 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             if self.placed[instance].is_some() {
                 return Err(SetupError::InstancePlacedTwice(instance));
             }
-            if nonlinear.terminals(instance).len() != terminals {
+            let nodes = nonlinear.terminals(instance);
+            if nodes.len() != terminals {
                 return Err(SetupError::TerminalCount {
                     instance,
                     block: terminals,
                 });
+            }
+            for &(a, b) in block.shorts(index) {
+                for terminal in [a, b] {
+                    if terminal >= terminals {
+                        return Err(SetupError::ShortTerminal { instance, terminal });
+                    }
+                }
+                if nodes[a] != nodes[b] {
+                    return Err(SetupError::UnmergedShort {
+                        instance,
+                        terminals: (a, b),
+                    });
+                }
             }
         }
         for (index, limiter) in block.limiters().iter().enumerate() {

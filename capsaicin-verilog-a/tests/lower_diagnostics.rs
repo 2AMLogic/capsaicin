@@ -711,6 +711,33 @@ fn a_construct_the_lowering_does_not_read_is_an_unsupported_operation() {
 }
 
 #[test]
+fn a_voltage_read_before_other_contributions_keeps_its_branch_identity() {
+    let statements = "r = V(c, d); I(a, b) <+ r; I(p, n) <+ I(c, d);";
+    for (later, diagnostic) in [("", PROBE), ("V(d, c) <+ 0.0;", FIXED_POTENTIAL)] {
+        let source = module(
+            "electrical a, b, c, d; real r; ",
+            &format!("begin {statements} {later} end"),
+        );
+        one_at(&source, "I(c, d)", diagnostic);
+    }
+}
+
+#[test]
+fn parallel_named_and_unnamed_branches_remain_distinct_probes() {
+    for (probe, source) in [
+        ("I(sense)", "I(p)"),
+        ("I(p)", "I(sense)"),
+        ("I(par)", "I(sense)"),
+    ] {
+        let source = module(
+            "branch (p) sense, par; ",
+            &format!("begin I(p, n) <+ {probe}; {source} <+ 1.0; end"),
+        );
+        one_at(&source, probe, PROBE);
+    }
+}
+
+#[test]
 fn a_current_probe_or_a_potential_contribution_needs_an_implicit_equation() {
     let source = module("real x; ", "x = I(p, n);");
     one_at(&source, "I(p, n);", PROBE);

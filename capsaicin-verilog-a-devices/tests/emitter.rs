@@ -195,6 +195,33 @@ fn a_zero_potential_contribution_is_bound_per_instance() {
 }
 
 #[test]
+fn a_collapse_guard_can_share_operands_at_every_level() {
+    // Each assignment adds one node with two edges to the previous value.
+    let analog = format!(
+        "x = r; {} if (x > 1.0) V(p, n) <+ 0.0;",
+        "x = x + x; ".repeat(32)
+    );
+    let mut model = lowered("parameter real r = 0.0; real x;", &analog);
+    let text = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap();
+    assert!(text.contains("let collapsed_0 = "), "{text}");
+}
+
+#[test]
+fn a_voltage_in_a_collapse_guard_is_reported_at_its_input() {
+    for value in ["V(p, n)", "V(p, n) + V(p, n)"] {
+        let mut model = lowered("", &format!("I(p, n) <+ {value}; V(p, n) <+ 0.0;"));
+        // Exercise emission of an edited model. Lowering rejects this guard in source.
+        model.collapses[0].guard = model.flows[0];
+        let error = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap_err();
+        assert_eq!(error.site().unwrap(), model.voltages[0].site);
+        assert!(
+            error.to_string().contains("decided by a branch voltage"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn the_flow_of_a_source_branch_is_read_as_its_own() {
     // Three named branches share their terminals; the read of one gives
     // the flow contributed to it alone, and no gmin enters a charge.

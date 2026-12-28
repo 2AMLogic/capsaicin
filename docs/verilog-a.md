@@ -998,14 +998,14 @@ the branch's own contributions, signed as the branch is directed, and none
 of the branches parallel to it, named or unnamed; a read before any
 contribution on its path finds nothing retained, which is zero (5.6.1.3).
 Before any statement lowers, the target of every contribution is resolved
-once to find the source branches, so a read knows its branch wherever it
-stands. A probe, to which nothing contributes anywhere, needs an implicit
-equation and is `implicit_equation` as before, as is the flow of a
-potential source, which the circuit settles (5.4.2.1), and a port
-branch's.
+once to find the source branches. Named sources are identified by their
+declarations and unnamed sources by their pair of nets in either order,
+including a net paired with ground. The circuit determines the flow of a
+probe, a potential source or a port branch (5.4.2.1). Reading that flow
+produces an `implicit_equation` diagnostic.
 
 **Shorts.** `V(a, b) <+ 0.0` is a zero potential contribution: a short
-across the branch whose second net takes the potential of its first. The
+across the branch that gives both nets the same potential. The
 lowerer keeps each in `Model::collapses` with the condition that must hold
 for the statement to execute, the conjunction of the `if` conditions around
 it, and requires that it cannot change during a simulation, as the
@@ -1343,16 +1343,12 @@ by `PORTS` alone. The conductance `dI_i/dV_j` is
 
 **Shorts.** A zero potential contribution holds in the instances whose
 bound parameters make its condition true, and in those alone. The block
-decides this as it binds each instance, and `Block::shorts(lane)` gives
-the terminals each short holds for as `(terminal, same potential as)`:
-the second net of the access, at the potential of the first. A circuit
-gives the two terminals one node. The short then has no voltage drop and
-the shorted net no unknown of its own. The block writes no current
-through a collapsed branch, so an internal node given a node of its own
-would hang from whatever else touches it, and the short would be gone:
-`tests/compiled.rs` builds two instances of one model, one shorted and
-one resistive, beside the circuit of resistors they are ("Internal
-nodes, shorts and the flow read" below).
+decides this as it binds each instance. Each pair in `Block::shorts(lane)`
+identifies two terminals that must share a circuit node. The pair is
+symmetric and the circuit chooses the shared node before assembly. The
+short then has zero voltage drop and needs no additional unknown.
+`OperatingPoint::block` returns a setup error if either terminal is
+missing or the terminals connect to distinct nodes.
 
 **The charge.** When any port current of the module has a charge, as the
 capacitor's has `c * V(p, n)`, the block implements the charge interface of
@@ -1655,8 +1651,9 @@ built by hand or to the graph.
   five resistors and with the closed form, `v(a) = 5 * 1000 / 1002`,
   `v(b) = 5 * 1002 / 2002` and `v(c) = 5 * 1000 / 2002`, within 1e-12
   relative; the two circuits have as many unknowns, so the short leaves
-  none. Given a node of its own, the shorted node hangs from the 2 ohms
-  and the whole 5 V drops across the short.
+  none. Placing the shorted lane on the instance with distinct nodes for
+  `p` and `m` produces a setup error that identifies the instance and both
+  terminals.
 - `sense`: three named branches from an internal node `x` to the ground, a
   flow source `I(src) <+ 1u * V(src)`, a conductance and a charge
   `ddt(c * V(cap))`, and a read `I(p, x) <+ gain * I(src)`. The block is

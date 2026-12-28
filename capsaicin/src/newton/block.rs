@@ -457,14 +457,15 @@ pub trait Block {
         self.terminals()
     }
 
-    /// The terminals of `lane` that a zero potential contribution, a short
-    /// inside the device, holds at the potential of another terminal of the
-    /// same instance, as `(terminal, same potential as)`. None by default.
+    /// Pairs of terminals shorted together in `lane`. Either terminal can
+    /// supply the shared circuit node. Both orders describe the same connection.
+    /// The default is an empty slice.
     ///
-    /// A circuit gives the two terminals one node, and the short then has
-    /// no voltage drop and leaves no unknown of its own. A block decides
-    /// which shorts hold when it binds its instances, from what cannot
-    /// change during a simulation, and never from a voltage.
+    /// A block decides which shorts hold when it binds its instances.
+    /// The circuit assigns each pair one node before assembly, so the
+    /// short has zero voltage drop and needs no additional unknown.
+    /// [`OperatingPoint::block`](super::OperatingPoint::block) checks the
+    /// connections when placing the instances.
     fn shorts(&self, _lane: usize) -> &[(usize, usize)] {
         &[]
     }

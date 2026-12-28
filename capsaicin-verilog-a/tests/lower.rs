@@ -1767,3 +1767,26 @@ fn a_flow_read_finds_its_branchs_retained_flow_alone() {
     close(out_of_p.resistive[0], 3.0);
     close(out_of_p.charge[0], 3.0 * 1.0e-12);
 }
+
+#[test]
+fn an_unnamed_flow_source_can_be_read_before_its_contribution() {
+    let model = module(
+        "electrical a, b;
+         analog begin
+           I(p, n) <+ I(a, b);
+           I(b, a) <+ 1.0;
+           I(p) <+ I(a, b);
+         end",
+    );
+    let point = model
+        .operating_point(&Inputs::new(&[0.0; 3], &[], 300.0))
+        .unwrap();
+    // The first reference directs each unnamed branch. The read from a to b
+    // sees zero before the contribution from b to a and -1 afterwards.
+    let flows: Vec<_> = point
+        .flows
+        .iter()
+        .map(|f| real(f.as_ref().unwrap()))
+        .collect();
+    assert_eq!(flows, [0.0, -1.0, -1.0]);
+}
