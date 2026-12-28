@@ -564,8 +564,9 @@ diode under `tests/fixtures/smoke/` need:
 | Parameters | `parameter` and `localparam`, with an optional type (`integer`, `real`, `realtime`, `time`, `string`), defaults, and `from` and `exclude` ranges: `(lo:hi)`, `[lo:hi]` and the mixed forms, `exclude value`, and `-inf` and `inf` as interval bounds only | 3.4 |
 | Variables | `real` and `integer` declarations with initialisers, at module level and at the head of a named block | 3.2, 5.3 |
 | Attributes | `(* name = value, flag *)` before a module, a module item, a declaration or a statement; a reserved word can be an attribute name, as `units` is one of the standard attributes (crate's rule) | 2.9 |
-| Analog block | `analog` and one statement: a block, an assignment, a contribution, an `if` or a system task | 5.2 |
+| Analog block | `analog` and one statement: a block, an assignment, a contribution, an `if`, a `case` or a system task | 5.2 |
 | Statements | `x = v;`, `V(a, b) <+ v;` (the left side an identifier, `potential` or `flow` of one branch or net, or of two nets), `begin ... end`, `begin : name ... end` with optional local declarations, `if (...) s else if (...) s else s`, `$strobe("...", x);`, `$warning("...", x);`, `$error("...", x);`, `$fatal(n, "...", x);`, `$finish(n);`, `$stop(n);`, and a `;` that stands for no statement | A.6.4, 9.7 |
+| Case | `case (e) item {item} endcase`, at least one item, each `e {, e}: s` or `default: s`, the colon after `default` optional, and at most one `default` | 5.8.3, A.6.7 |
 | Loops | `while (c) s`, the statement `s` any statement, loops included; an `else` after a loop binds to the nearest `if` | 5.9.1, A.6.8 |
 | Aliases | `aliasparam name = parameter;` at module level, one alias per declaration, with attributes; `aliasparam name = $mfactor;` names a hierarchical parameter system function | 3.4.7, 9.18, A.2.1.1 |
 | Expressions | numbers as written (a size before a based constant is part of it), strings, identifiers, every operator of Table 4-1 with the precedence of Table 4-3, parentheses, and `?:` | 4.2 |
@@ -590,10 +591,12 @@ Rules a reader of the tree meets:
   ports `a` and `b` with no discipline (crate's reading of A.2.1.2).
 - A statement of the tree is one `if` for an `if`, `else if`, `else` chain:
   the arms are listed in order and the `else` is kept apart.
+- A `case` statement keeps its items in source order and its `default`
+  apart, so where the `default` was written is not kept: it has no effect.
 
 Everything else in the language is a diagnostic (`unsupported_statement`
 or `unsupported_construct`) and is skipped whole, so that one run reports
-every problem it can find: `case`, the `for`, `repeat` and `forever`
+every problem it can find: `casex` and `casez`, the `for`, `repeat` and `forever`
 loops, event and delay control, the
 indirect contribution `V(a) : I(a) == v;`, `analog initial`, analog
 functions, arrays and vector nets, hierarchical names, concatenations,
@@ -644,7 +647,7 @@ The diagnostics of the parser:
 |---|---|---|
 | `unexpected_token` | a token that cannot stand where it is, or a closing delimiter that does not match its opener | `` expected ')' to close the argument list opened at t.va:3:14, found ']' `` |
 | `unexpected_eof` | the input ends inside a construct the parser has not finished | `` expected an expression, found the end of the input ``; `` expected 'end' to close the block opened at t.va:2:18 `` |
-| `unsupported_statement` | a statement of the language the subset does not accept; the statement is skipped whole | `` the 'case' statement is not supported `` |
+| `unsupported_statement` | a statement of the language the subset does not accept; the statement is skipped whole | `` the 'casex' statement is not supported `` |
 | `unsupported_construct` | a construct of the language the subset does not accept | `` arrays are not supported `` |
 | `nesting_too_deep` | deeper than `max_nesting_depth`, or an expression higher than `max_expression_depth` | `` nested deeper than the limit of 200 ``; `` expression deeper than the limit of 500 `` |
 
@@ -745,6 +748,12 @@ compact model the oracle compiles.
   against a central difference and the slope of a voltage-dependent
   carried value, a loop that reads `ddt`, the inspection of every node,
   and an `if` inside the body.
+- `tests/case.rs` lowers `case` statements written in the test beside the
+  `if` chains they stand for, and requires equal values and derivatives, or
+  equal diagnostics: parameter and bias-dependent selectors, several
+  expressions in an item, overlapping items, a missing `default`, definite
+  assignment, and `ddt` and zero potential contributions under each kind of
+  selector.
 - `tests/parser.rs` is the tree of short inputs written in the test:
   ordered ports, the ANSI header, branches and their endpoints, parameter
   and variable declarations, every form of range with `inf`, statement
@@ -1031,6 +1040,43 @@ of the parameter. Now that the `ddx` calls lower, each capacitance is a
 node of the graph, and the pinned diagnostic list contains no
 retained-value errors either way.
 
+#### The constructs of BSIM-CMG 107.0.0
+
+**Status, 2026-12-28 (#547).** The input is `cmc_models/bsimcmg107/bsimcmg.va`
+of `CedarEDA/CMC.jl` at `548cc7aec3fabcc6765b38eaa8ecef1b2630607a`, read
+with stand-ins, not committed, for `disciplines.vams` and `constants.vams`
+(the latter defining `M_PI` and `P_CELSIUS0`), through the `resolve`
+example:
+
+```sh
+cargo run -p capsaicin-verilog-a --example resolve -- \
+  -I <dir of the stand-ins> <CMC.jl>/cmc_models/bsimcmg107/bsimcmg.va
+```
+
+The model does not lower yet. The four `case` statements on `GEOMOD` parse,
+and the run reports exactly four diagnostics, all `unsupported_construct`:
+its four analog functions (#548).
+
+The parser's diagnostics stop the run before lowering. To see what lies
+behind them, a scratch copy was read with the four function definitions
+removed and their calls replaced by `exp`, `ln` and `max` expressions. That
+copy is not the model, so this shows which reads are refused and nothing
+about values. It reported 28 diagnostics, all `unsupported_operation`, "may
+read a value retained from a previous analog evaluation":
+
+- `Tcen0`, which one of the `case` statements assigns in all four items and
+  no `default`, with no assignment before it. The equivalent `if` chain with
+  no final `else` is refused too.
+- `LeffCV_acc`, `T3`, `nVtm`, `beta`, `PTWGR_t`, `cdop`, `dvth_all`,
+  `veseff`, `UC_t`, `RSDRR_t`, `RDDRR_t`, `Vdsat`, `VSAT1R_t`, `MEXPR_t`,
+  `sid`, `CDSCDR_i`, `PHIBE_i`, `K1_i`, `K11_i`, `K1SAT_i`, `K1SAT1_i`,
+  `VSAT1R_i`, `PTWGR_i`, `PDIBL1R_i`, `MEXPR_i`, `UC_i` and `UC1_i`.
+
+The model's three zero potential contributions
+(`bsimcmg_body.include` lines 3914, 3924 and 3932) stand under
+`` `ifdef __NQSMOD1__ ``, `__NQSMOD2__` and `__RGATEMOD__`, which this
+command does not define, so this run says nothing about them.
+
 #### What R3_CMC and MOSVAR are still refused for
 
 **Status, 2026-12-28 (#549).** The same front end reads `r3_cmc.va` and
@@ -1175,6 +1221,19 @@ can change during a simulation, and the `Site` of the construct it lowers.
   with each `if` grouped into one entry per branch.
   An `else if` is reached only when the earlier conditions are zero
   (5.8.1).
+- A `case` (5.8.3) lowers as the `if` chain it stands for: one arm per item,
+  in source order, whose condition is `selector == e` for each of the item's
+  expressions joined by short-circuiting `||`, and the `default` as the final
+  `else`. The selector is lowered once. The search stops at the first match
+  even when an expression contains an analog operator. Within each expression
+  the evaluation rules of 4.2.3 apply. If no item matches, only the `default`
+  runs, if present. Every rule of an
+  `if` follows: a selector and expressions made of literals and parameters
+  admit `ddt` and zero potential contributions in the arms, one that can
+  change does not, and without a `default` a variable assigned only in the
+  items is not definitely assigned, even where the items list every value
+  the selector's range allows. A truth value compared with an integer is
+  refused, as for `==`.
 - `ddt` takes one operand, a real. It cannot stand in an `if` or a `?:`
   whose condition can change during the simulation (4.5.15, 5.8.1); with a
   condition made of literals and parameters it lowers to a `Select` over
@@ -1826,7 +1885,7 @@ and `Unsupported` for the rest:
 
 #### Against the oracle
 
-Four operating-point decks built on the generated devices are compared
+Five operating-point decks built on the generated devices are compared
 with the pinned oracle in `tests/oracle_decks/` of
 `capsaicin-verilog-a-devices`, on the pattern of
 `capsaicin/tests/newton_decks`: the deck, its `.expected` file as
@@ -1842,6 +1901,7 @@ solves it at the default tolerances and again at 1e-12, and compares.
 | `smoke_diode_forward` | a diode through 1 kOhm from 5 V at 27 °C | the built-in diode, `is = 1e-14`, `n = 1` | one, at 300.15 K |
 | `smoke_diode_reverse` | a diode of `is = 1n` through 1 kOhm from −1 V | a behavioural source with the fixture's equation | one, at 300.15 K |
 | `smoke_diode_hot` | a diode through 1 kOhm from 5 V at 77 °C | a behavioural source with the fixture's equation at 350.15 K | one, at 350.15 K |
+| `smoke_selector_case` | four selectors, one per item of the fixture's two `case` statements, three in forward and one in reverse bias, at 27 °C | behavioural sources with the fixture's equations as ternaries | four, at 300.15 K |
 
 The freshly compiled `flow_reads` fixture in
 `capsaicin-verilog-a-devices/tests/compiled/` compares three output

@@ -478,6 +478,8 @@ pub enum StatementKind {
     Block(Block),
     /// `if (c) s`, the `else if` arms that follow it and the `else`.
     If(IfStatement),
+    /// `case (e) ... endcase` (LRM 5.8.3).
+    Case(CaseStatement),
     /// `while (c) s` (LRM 5.9.1).
     While {
         condition: Expr,
@@ -510,6 +512,25 @@ pub struct IfStatement {
     pub arms: Vec<(Expr, Box<Statement>)>,
     /// The statement of the `else`, when there is one.
     pub otherwise: Option<Box<Statement>>,
+}
+
+/// A `case` statement (LRM 5.8.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaseStatement {
+    pub selector: Expr,
+    /// The items other than `default`, in source order.
+    pub items: Vec<CaseItem>,
+    /// The statement of the `default` item, when there is one. It runs when
+    /// no item matches, so where it was written is not kept.
+    pub default: Option<Box<Statement>>,
+}
+
+/// One `e {, e}: s` of a `case` statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaseItem {
+    /// The expressions compared with the selector; at least one.
+    pub values: Vec<Expr>,
+    pub body: Box<Statement>,
 }
 
 /// One `name = value` of an attribute instance (LRM 2.9).

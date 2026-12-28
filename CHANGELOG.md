@@ -8,6 +8,9 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- The Verilog-A front end reads and lowers `case` statements, with the
+  values, derivatives and refusals of the equivalent `if` chain. BSIM-CMG
+  uses them to select on `GEOMOD` (#547).
 - `TransientAnalysis::with_blocks` integrates nonlinear device currents and
   charges alongside linear elements, starting from the time-zero operating
   point or caller-supplied initial conditions (#546).

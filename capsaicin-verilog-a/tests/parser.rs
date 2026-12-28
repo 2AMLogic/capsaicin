@@ -472,6 +472,7 @@ fn the_analog_block_keeps_its_statements_in_order() {
             StatementKind::Contribution { .. } => "contribution",
             StatementKind::Block(_) => "block",
             StatementKind::If(_) => "if",
+            StatementKind::Case(_) => "case",
             StatementKind::While { .. } => "while",
             StatementKind::SystemTask { .. } => "task",
             StatementKind::Empty => "empty",
@@ -1372,7 +1373,7 @@ fn a_tree_at_the_limit_can_be_walked_printed_cloned_compared_and_dropped() {
 fn any_number_of_controls_before_an_unread_statement_takes_no_stack() {
     for control in ["for (;;) ", "@(x) ", "#1 ", "forever "] {
         let text = format!(
-            "module m; analog case (x) endcase analog @(y) {}x = 1; endmodule",
+            "module m; analog casex (x) endcase analog @(y) {}x = 1; endmodule",
             control.repeat(100_000)
         );
         parse_with(Config::default(), &[], &text).expect_err("unsupported");

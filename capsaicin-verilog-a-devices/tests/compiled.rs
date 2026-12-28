@@ -77,6 +77,7 @@ fn execute_freshly_emitted_devices() {
         ("noise_first", "noise_first"),
         ("fallbacks", "fallbacks"),
         ("required", "required"),
+        ("case_search", "case_search"),
         ("collide", "collide"),
         ("guarded", "guarded"),
         ("binding", "binding"),

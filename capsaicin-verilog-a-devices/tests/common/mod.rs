@@ -17,6 +17,9 @@ pub const DIODE: &str = "capsaicin-verilog-a/tests/fixtures/smoke/diode.va";
 /// The capacitor fixture, from the repository root.
 pub const CAPACITOR: &str = "capsaicin-verilog-a/tests/fixtures/smoke/capacitor.va";
 
+/// The fixture whose two `case` statements select its conductance.
+pub const SELECTOR: &str = "capsaicin-verilog-a/tests/fixtures/smoke/selector.va";
+
 pub fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
