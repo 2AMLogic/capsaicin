@@ -518,12 +518,16 @@ impl Emitter<'_> {
         }
     }
 
-    /// The simulation parameter a `$simparam` call names, as `evaluate`
-    /// reads it: a literal, or a string parameter of the lane.
-    fn simparam_name(&self, name: &SimparamName) -> String {
+    /// The simulation parameter a `$simparam` call names, as `context`
+    /// reads it: a literal, or a string parameter of the lane or of the
+    /// instance being bound.
+    fn simparam_name(&self, name: &SimparamName, context: Context) -> String {
         let column = |k: usize| format!("&self.columns.{}[lane]", self.fields[k]);
         match name {
             SimparamName::Literal(name) => format!("{name:?}"),
+            SimparamName::Parameter(k) if matches!(context, Context::Bind(_)) => {
+                format!("&p{k}")
+            }
             SimparamName::Parameter(k) => match self.name_source(*k) {
                 Some(NameSource::Literal(text)) => format!("{text:?}"),
                 Some(NameSource::Column(k)) => column(k),
@@ -1453,7 +1457,7 @@ impl Emitter<'_> {
                 let slope = fallback.and_then(d)?;
                 Some(format!(
                     "support::simparameter_slope(&self.simparams, {}, {slope})",
-                    self.simparam_name(name)
+                    self.simparam_name(name, Context::Evaluate)
                 ))
             }
             // At an operating point `ddt` has zero voltage derivative.
@@ -1555,37 +1559,30 @@ impl Emitter<'_> {
             NodeKind::Call(function, args) => {
                 self.call(*function, args, ty, context, &node.site)?
             }
-            NodeKind::Simparam { name, fallback } => match context {
-                Context::Evaluate => {
-                    let fallback = match fallback {
-                        Some(fallback) => format!("Some({fallback})"),
-                        None => "None".to_owned(),
-                    };
-                    format!(
-                        "support::simparameter(&self.simparams, {}, {fallback})",
-                        self.simparam_name(name)
-                    )
-                }
-                Context::Bind(BindTarget::Collapse) => {
-                    return Err(self.unsupported(
-                        "a collapse cannot depend on a simulation parameter".to_owned(),
-                        &node.site,
-                    ));
-                }
-                Context::Bind(BindTarget::Parameter(parameter)) => {
-                    return Err(self.unsupported(
-                        format!(
-                            "the default or a range of parameter '{}' reads $simparam, which binds no simulation parameter: the emitter binds parameters without them",
-                            self.model.parameters[parameter].name
-                        ),
-                        &node.site,
-                    ))
-                }
-            },
+            NodeKind::Simparam { name, fallback } => {
+                let simparams = match context {
+                    Context::Evaluate => "&self.simparams",
+                    Context::Bind(BindTarget::Parameter(_)) => "simparams",
+                    Context::Bind(BindTarget::Collapse) => {
+                        return Err(self.unsupported(
+                            "a collapse cannot depend on a simulation parameter".to_owned(),
+                            &node.site,
+                        ));
+                    }
+                };
+                let fallback = match fallback {
+                    Some(fallback) => format!("Some({fallback})"),
+                    None => "None".to_owned(),
+                };
+                format!(
+                    "support::simparameter({simparams}, {}, {fallback})",
+                    self.simparam_name(name, context)
+                )
+            }
             NodeKind::SimparamAbsent { name } => match context {
                 Context::Evaluate => format!(
                     "i32::from(!support::has_simparameter(&self.simparams, {}))",
-                    self.simparam_name(name)
+                    self.simparam_name(name, context)
                 ),
                 Context::Bind(_) => {
                     return Err(self.unsupported(
@@ -1755,8 +1752,9 @@ impl Emitter<'_> {
                 name,
                 fallback: None,
             } => errors.push(format!(
-                "!support::has_simparameter(&self.simparams, {})",
-                self.simparam_name(name)
+                "!support::has_simparameter({}, {})",
+                simparams_of(context),
+                self.simparam_name(name, context)
             )),
             _ => {}
         }
@@ -2434,6 +2432,45 @@ impl<'a> Emitter<'a> {
             .filter(|(_, p)| Self::is_fixed(p) && p.ty != Type::String)
     }
 
+    /// Whether the default of each parameter reads a simulation parameter,
+    /// itself or through a `localparam`, which is evaluated again from the
+    /// default wherever the values bound before it are.
+    fn simulated(&self) -> Vec<bool> {
+        let graph = &self.model.graph;
+        let mut simulated: Vec<bool> = Vec::with_capacity(self.model.parameters.len());
+        for parameter in &self.model.parameters {
+            let reads = match parameter.default {
+                ParameterDefault::Number(root) => graph
+                    .reachable([root])
+                    .into_iter()
+                    .zip(graph.nodes())
+                    .any(|(reached, node)| {
+                        reached
+                            && match node.kind {
+                                NodeKind::Simparam { .. } => true,
+                                NodeKind::Input(Input::Parameter(j)) => {
+                                    // A default names earlier parameters only.
+                                    Self::is_fixed(&self.model.parameters[j]) && simulated[j]
+                                }
+                                _ => false,
+                            }
+                    }),
+                _ => false,
+            };
+            simulated.push(reads);
+        }
+        simulated
+    }
+
+    /// The `localparam`s whose value depends on the simulation parameters,
+    /// which the columns do not carry: a block takes them from its instances.
+    fn simulated_fixed(&self) -> Vec<(usize, &Parameter)> {
+        let simulated = self.simulated();
+        self.fixed_numbers()
+            .filter(|&(k, _)| simulated[k])
+            .collect()
+    }
+
     /// The `bind` of the instance type: defaults in declaration order,
     /// overrides by name, then the ranges.
     fn bind_body(&self, struct_name: &str) -> Result<Vec<String>, EmitError> {
@@ -2471,10 +2508,31 @@ impl<'a> Emitter<'a> {
             );
             lines.push("    /// open sets its flag to `false` after binding.".to_owned());
         }
+        let simulated = self.simulated().contains(&true);
+        let kept = self.simulated_fixed();
         lines.push("    pub fn bind(".to_owned());
         lines.push("        temperature: f64,".to_owned());
         lines.push("        overrides: &[(&str, support::Argument)],".to_owned());
         lines.push("    ) -> Result<Self, support::BindError> {".to_owned());
+        if simulated {
+            lines.push("        Self::bind_with(temperature, overrides, &[])".to_owned());
+            lines.push("    }".to_owned());
+            lines.push(String::new());
+            lines.extend(
+                [
+                    "    /// [`bind`](Self::bind) with the simulation parameters that a `$simparam`",
+                    "    /// in a default reads (LRM 9.15). The values bound here do not change with",
+                    "    /// the `simparams` of a block: set those to the same ones, so that binding",
+                    "    /// and evaluation agree.",
+                    "    pub fn bind_with(",
+                    "        temperature: f64,",
+                    "        overrides: &[(&str, support::Argument)],",
+                    "        simparams: &[support::Simparam],",
+                    "    ) -> Result<Self, support::BindError> {",
+                ]
+                .map(str::to_owned),
+            );
+        }
         lines.push(format!("        let module = {module:?};"));
         lines.push(format!(
             "        support::check_names(module, overrides, &{struct_name}::PARAMETERS, &{struct_name}::NOT_OVERRIDABLE, &{struct_name}::MULTIPLIER_NAMES)?;"
@@ -2520,6 +2578,10 @@ impl<'a> Emitter<'a> {
             args.push(field.clone());
             lines.push(format!("        let {field} = true;"));
         }
+        if simulated {
+            args.push("simparams".to_owned());
+            args.extend(kept.iter().map(|_| "None".to_owned()));
+        }
         lines.push(format!("        Self::resolve({})", args.join(", ")));
         lines.push("    }".into());
         lines.push(String::new());
@@ -2539,6 +2601,13 @@ impl<'a> Emitter<'a> {
                 .flatten()
                 .map(|field| format!("{field}: bool")),
         );
+        if simulated {
+            parameters.push("simparams: &[support::Simparam]".to_owned());
+            parameters.extend(
+                kept.iter()
+                    .map(|&(k, p)| format!("p{k}: Option<{}>", rust_type(p.ty))),
+            );
+        }
         lines.push("    #[allow(unused_variables)]".into());
         lines.push(format!(
             "    fn resolve({}) -> Result<Self, support::BindError> {{",
@@ -2565,7 +2634,9 @@ impl<'a> Emitter<'a> {
         for (k, parameter) in self.model.parameters.iter().enumerate() {
             let fixed = Self::is_fixed(parameter);
             let rust_ty = rust_type(parameter.ty);
-            if fixed {
+            // A kept value is the instance's, else the default's.
+            let kept = kept.iter().any(|&(j, _)| j == k);
+            if fixed && !kept {
                 lines.push(format!("        let p{k}: {rust_ty} = {{"));
             } else {
                 lines.push(format!("        let p{k}: {rust_ty} = match p{k} {{"));
@@ -2590,7 +2661,7 @@ impl<'a> Emitter<'a> {
                 ParameterDefault::TextParameter(source) => format!("p{source}.clone()"),
             };
             lines.push(format!("                {default}"));
-            if !fixed {
+            if !fixed || kept {
                 lines.push("            }".into());
             }
             lines.push("        };".into());
@@ -2693,17 +2764,26 @@ impl<'a> Emitter<'a> {
         let needed = self.model.graph.reachable([root]);
         let pad = " ".repeat(indent);
         let mut fallible = vec![false; needed.len()];
+        // Which nodes can be lost to a missing simulation parameter, in a
+        // default: the name is read along the path the error takes.
+        let mut naming = vec![false; needed.len()];
+        let context = Context::Bind(target);
         for (index, needed) in needed.into_iter().enumerate() {
             if needed {
-                self.write_value(
-                    NodeId::from_index(index),
-                    Demand::Value,
-                    Context::Bind(target),
-                    &pad,
-                    &mut fallible,
-                    lines,
-                )?;
+                let id = NodeId::from_index(index);
+                self.write_value(id, Demand::Value, context, &pad, &mut fallible, lines)?;
+                let node = &self.model.graph.node(id).kind;
+                let mut names = matches!(node, NodeKind::Simparam { fallback: None, .. });
+                node.each_operand(|arg| names |= naming[arg.index()]);
+                if names && matches!(target, BindTarget::Parameter(_)) {
+                    naming[index] = true;
+                    self.write_missing_name(id, &naming, context, &pad, lines);
+                }
             }
+        }
+        if let (true, BindTarget::Parameter(k)) = (naming[root.index()], target) {
+            let label = &self.model.parameters[k].name;
+            lines.push(format!("{pad}if let Some(name) = lost_{root} {{ return Err(support::BindError::missing_simparam(module, {label:?}, name)); }}"));
         }
         if fallible[root.index()] {
             let label = match target {
@@ -2843,9 +2923,42 @@ impl<'a> Emitter<'a> {
             "    /// column has the length of `temperature` and every value is in range."
                 .to_owned(),
         );
+        let simulated = self.simulated().contains(&true);
+        let kept = self.simulated_fixed();
         lines.push(format!(
             "    pub fn new(columns: {struct_name}Columns) -> Result<Self, support::BindError> {{"
         ));
+        if !kept.is_empty() {
+            lines.push("        Self::assemble(columns, &[], &[])".to_owned());
+            lines.push("    }".to_owned());
+            lines.push(String::new());
+            lines.push(
+                "    /// [`new`](Self::new) with the simulation parameters that a `localparam`"
+                    .to_owned(),
+            );
+            lines.push(
+                "    /// reads through `$simparam` (LRM 9.15); the block's `simparams` are them."
+                    .to_owned(),
+            );
+            lines.push("    pub fn new_with(".to_owned());
+            lines.push(format!("        columns: {struct_name}Columns,"));
+            lines.push("        simparams: Vec<support::Simparam>,".to_owned());
+            lines.push("    ) -> Result<Self, support::BindError> {".to_owned());
+            lines.push("        let mut block = Self::assemble(columns, &simparams, &[])?;".into());
+            lines.push("        block.simparams = simparams;".to_owned());
+            lines.push("        Ok(block)".to_owned());
+            lines.push("    }".to_owned());
+            lines.push(String::new());
+            lines.push(
+                "    /// The block of `columns`; a lane with an instance keeps the values it bound."
+                    .to_owned(),
+            );
+            lines.push("    fn assemble(".to_owned());
+            lines.push(format!("        columns: {struct_name}Columns,"));
+            lines.push("        simparams: &[support::Simparam],".to_owned());
+            lines.push(format!("        instances: &[{struct_name}Instance],"));
+            lines.push("    ) -> Result<Self, support::BindError> {".to_owned());
+        }
         lines.push(format!("        let module = {module:?};"));
         lines.push("        let lanes = columns.temperature.len();".to_owned());
         let mut lengths: Vec<(String, String)> =
@@ -2885,7 +2998,13 @@ impl<'a> Emitter<'a> {
         ];
         for (k, p) in self.free_parameters() {
             arguments.push(if p.ty == Type::String {
-                "None".into()
+                // A `localparam` computed here can read the simulation
+                // parameter a string parameter of the lane names.
+                if !kept.is_empty() && self.named[k] {
+                    format!("Some(columns.{}[lane].clone())", self.fields[k])
+                } else {
+                    "None".into()
+                }
             } else {
                 format!("Some(columns.{}[lane])", self.fields[k])
             });
@@ -2900,6 +3019,21 @@ impl<'a> Emitter<'a> {
             self.connected_ports()
                 .map(|(field, _)| format!("columns.{field}[lane]")),
         );
+        if simulated {
+            // Every column gives its value, so only a `localparam` reads the
+            // simulation parameters here.
+            arguments.push(if kept.is_empty() {
+                "&[]".to_owned()
+            } else {
+                "simparams".to_owned()
+            });
+            arguments.extend(kept.iter().map(|&(k, _)| {
+                format!(
+                    "instances.get(lane).map(|instance| instance.{})",
+                    self.fields[k]
+                )
+            }));
+        }
         lines.push("        for lane in 0..lanes {".to_owned());
         let shorts = self.has_shorts();
         let bind = if self.fixed_numbers().next().is_some() || shorts {
@@ -2974,7 +3108,11 @@ impl<'a> Emitter<'a> {
         lines.push("            columns.temperature.push(instance.temperature);".to_owned());
         lines.push("            columns.mfactor.push(instance.mfactor);".to_owned());
         lines.push("        }".to_owned());
-        lines.push("        Self::new(columns)".to_owned());
+        lines.push(if kept.is_empty() {
+            "        Self::new(columns)".to_owned()
+        } else {
+            "        Self::assemble(columns, &[], instances)".to_owned()
+        });
         lines.push("    }".to_owned());
         lines
     }
@@ -3122,7 +3260,7 @@ impl<'a> Emitter<'a> {
             lines,
         )?;
         if flags.names(id) {
-            self.write_missing_name(id, &flags.naming, pad, lines);
+            self.write_missing_name(id, &flags.naming, Context::Evaluate, pad, lines);
         }
         for (net, kept) in kept[id.index()].iter().enumerate() {
             if *kept {
@@ -3486,7 +3624,14 @@ impl<'a> Emitter<'a> {
     }
 
     /// The name carried by an ordinary node, respecting short-circuit evaluation.
-    fn write_missing_name(&self, id: NodeId, naming: &[bool], pad: &str, lines: &mut Vec<String>) {
+    fn write_missing_name(
+        &self,
+        id: NodeId,
+        naming: &[bool],
+        context: Context,
+        pad: &str,
+        lines: &mut Vec<String>,
+    ) {
         let graph = &self.model.graph;
         let node = graph.node(id);
         let lost = |arg: NodeId| format!("lost_{arg}");
@@ -3504,9 +3649,10 @@ impl<'a> Emitter<'a> {
                 name,
                 fallback: None,
             } => {
-                let name = self.simparam_name(name);
+                let name = self.simparam_name(name, context);
                 parts.push(format!(
-                    "(!support::has_simparameter(&self.simparams, {name})).then(|| -> &str {{ {name} }})"
+                    "(!support::has_simparameter({}, {name})).then(|| -> &str {{ {name} }})",
+                    simparams_of(context)
                 ));
             }
             NodeKind::Select {
@@ -3803,6 +3949,15 @@ fn is_leaf(node: &crate::graph::Node) -> bool {
         node.kind,
         NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_)
     )
+}
+
+/// The simulation parameters an expression in `context` reads: the block's,
+/// or those given to `bind_with`.
+fn simparams_of(context: Context) -> &'static str {
+    match context {
+        Context::Evaluate => "&self.simparams",
+        Context::Bind(_) => "simparams",
+    }
 }
 
 /// The literal that is zero for a value of `ty`.
