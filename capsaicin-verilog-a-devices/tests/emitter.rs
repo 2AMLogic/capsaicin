@@ -154,6 +154,16 @@ fn an_internal_net_is_a_terminal_after_the_ports() {
 }
 
 #[test]
+fn a_ground_branch_first_named_by_ddx_still_stamps_gmin() {
+    let mut model = lowered("real g;", "g = ddx(V(p, n), V(p)); I(p) <+ g;");
+    let text = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap();
+    assert!(
+        text.contains("out.set_conductance(0, 0, lane, 0.0 + gmin);"),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_zero_potential_contribution_is_bound_per_instance() {
     // A short whose condition is a parameter's is decided when the
     // instance binds, and the block states it for each lane.

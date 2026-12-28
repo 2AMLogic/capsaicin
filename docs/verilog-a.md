@@ -916,18 +916,24 @@ and `tests/pinned_models.rs` holds its output to the committed list.
   (`DTEMP` for `TRISE`, `TREF` for `TR`), the names of the loop's
   condition and body bind, and no diagnostic of the run is an unresolved
   name, a type error or a range problem.
-- **65 diagnostics cover 104 construct occurrences for #283.** Repeated
+- **15 diagnostics cover 54 construct occurrences for #283.** Repeated
   calls from the same macro definition share one diagnostic, with an
-  invocation note for each call site. There are 50 `ddx` calls, 14
-  `white_noise` calls, two `flicker_noise` calls, two `$mfactor` reads,
-  one `$simparam` call and 34 `$param_given` calls. The remaining site
-  is the `while` loop; the seven zero potential contributions from the
-  collapsible-resistance macro and the flow read `I(NOII)` lower since
-  #525 (below). The other
+  invocation note for each call site. There are 14 `white_noise` calls,
+  two `flicker_noise` calls, two `$mfactor` reads, one `$simparam` call,
+  34 `$param_given` calls and one `while` loop. The 50 `ddx` calls lower
+  since #523. The seven zero potential contributions and the flow read
+  `I(NOII)` lower since #525. The other
   three top files (NQS, the self-heating module and JUNCAP) also parse
   cleanly. The same command reports only `unsupported_operation` and
   `implicit_equation` across those inputs. The pinned lowerer test covers
   the quasi-static module.
+- **The 50 `ddx` calls lower (#523).** Each is the derivative of a
+  variable assigned earlier, as `ddx(ids_i, V(GP))`, with respect to the
+  potential of one of six nets, `BD`, `BP`, `BS`, `DI`, `GP` and `SI`: the
+  probes are all node potentials to ground, read through the access
+  function `V`, and none is a branch flow. Each becomes a subgraph of
+  ordinary nodes ("Derivatives" below). Naming the net to differentiate
+  with respect to needs no additional voltage input.
 
 What each construct does:
 
@@ -937,7 +943,7 @@ What each construct does:
 | an alias in the equations | as written | `invalid_type`: the LRM asks the equations to name a parameter by its original name, not by its alias, so an alias has no value, cannot be assigned, and hides an access function of the same name as a parameter does. The message names the parameter |
 | `aliasparam name = $mfactor;` | a hierarchical parameter system function is a legal target (3.4.7, 9.18); another system function is `invalid_declaration` | `unsupported_operation`: the function is not lowered, so neither is its alias |
 | `while (c) s` | a statement (5.9.1, A.6.8) | `unsupported_operation` at `while`: the graph has no loop and evaluates each statement once. The resolver checks the condition and body and tracks how writes can affect later iterations and statements after the loop. A variable is definitely assigned after the loop only if it was assigned on entry or the first iteration is known to execute and assigns it on every path. A contribution in the body or `ddt` in the condition or body is `unsupported_operation` (5.9, 4.5.15) |
-| `ddx(expr, probe)` | a call to a reserved word | exactly two arguments; the first a numeric expression and the second a scalar node potential (a branch to ground) or a branch flow, including the flow of a named port branch. The resolver identifies the probe without reading a flow (4.5.6). Then `unsupported_operation`: the derivative is not in the graph. Whether `ddx` may stand in a conditional or a loop is not judged yet: the LRM names it the exception among analog operators, as it keeps no state (4.5.15) |
+| `ddx(expr, probe)` | a call to a reserved word | exactly two arguments; the first a numeric expression and the second a scalar node potential, a branch to ground such as `V(a)` or `potential(a)` (4.5.6, Syntax 4-3). The probe is resolved as any signal access is, but a net it names to ground gets no voltage input. The derivative lowers to a subgraph of ordinary nodes ("Derivatives" below). A branch flow is a probe the LRM allows and the graph has no input for: `unsupported_operation` at the probe. `V(a, b)` and a named branch over two nets are `invalid_type`. A `ddx` may stand in a conditional or a loop, as it keeps no state (4.5.15); as an analog operator it makes a `&&`, `\|\|` or `?:` around it evaluate every operand (4.2.3). A real remainder under a `ddx` is `unsupported_operation` at the remainder |
 | `white_noise(pwr [, name])`, `flicker_noise(pwr, exp [, name])` | calls to a reserved word | one or two, two or three arguments, whose names resolve; the optional name is a string literal (4.6.4). Then `unsupported_operation`: a noise source is not in the graph |
 | `$mfactor` | a system function | takes no argument. Then `unsupported_operation`: the multiplier of the instance is not an input of the graph |
 | `$simparam(name [, fallback])` | a system function | one or two arguments; the first a string literal or a string parameter, the fallback a number (9.15). Then `unsupported_operation`: a simulation parameter is not an input of the graph |
@@ -945,17 +951,18 @@ What each construct does:
 | `V(a, b) <+ 0.0` | a contribution | a collapse: the lowerer keeps it in `Model::collapses` with the condition that must hold for the statement to execute, which cannot change during a simulation, and the emitter binds it per instance ("The interface" below). A condition that can change, a short to the ground and a nonzero contribution to a potential are `implicit_equation` |
 | `I(NOII)` in an expression | a signal access | the retained flow of the branch, here with no graph node as the contribution that gives it is the noise source above; no diagnostic of its own. A probe, or the flow of a branch whose potential a contribution fixes, is `implicit_equation` ("Branches, voltages and contributions") |
 
-The eight "may read a value retained from a previous analog evaluation"
-diagnostics that the module produced before (`css`, `csd`, `cgs`, `cgd`,
-`cds`, `cdd`, `cbs`, `cbd`) were not retention. Each capacitance is
-assigned from a `ddx` that the lowering refused, so its assignment bound
-nothing, and the read of it that followed in the same evaluation looked
-unassigned. The resolver now records the assignment even when the
-expression has no graph node. A conditional on that value considers both
-paths.
-A numeric parameter default without a graph node likewise retains its resolved
-type so that later expressions can check uses of the parameter. The pinned
-diagnostic list contains no retained-value errors.
+Before #523 lowered `ddx`, the module produced eight "may read a value
+retained from a previous analog evaluation" diagnostics (`css`, `csd`,
+`cgs`, `cgd`, `cds`, `cdd`, `cbs`, `cbd`) that were not retention: each
+capacitance was assigned from a `ddx` that the lowering refused, so its
+assignment bound nothing, and the read of it that followed in the same
+evaluation looked unassigned. The resolver records the assignment even
+when the expression has no graph node, and a conditional on that value
+considers both paths; a numeric parameter default without a graph node
+likewise retains its resolved type so that later expressions can check uses
+of the parameter. Now that the `ddx` calls lower, each capacitance is a
+node of the graph, and the pinned diagnostic list contains no
+retained-value errors either way.
 
 #### Branches, voltages and contributions
 
@@ -1026,7 +1033,9 @@ over the `UnaryOp` and `BinaryOp` of the tree, with parentheses gone;
 `ToReal` or `ToInteger`, the conversions of 4.2.1; a call to a
 mathematical `Function` of 4.3 (Tables 4-14 and 4-15, with `log` the
 decimal logarithm) or to `$vt`; a `Select`, the conditional operator of
-4.2.12; or `Ddt`, the time derivative of 4.5.3. For a net with three or
+4.2.12; or `Ddt`, the time derivative of 4.5.3. A `ddx` is no kind of its
+own: it lowers to the derivative of its expression as ordinary nodes of
+these kinds, appended after it ("Derivatives" below). For a net with three or
 more signed branch terms, lowering emits a `NetSum` that rounds their sum
 once. The same operation combines the resistive and charge terms after
 the split. Source additions follow their written expression order.
@@ -1230,6 +1239,48 @@ below is the crate's own except where it cites the LRM.
   would be the time derivative of the derivative of its argument.
   Differentiating a node that reads `ddt` is `EvalError::Ddt`, which
   `Graph::tangents` returns wherever a `ddt` stands in the graph.
+- **`ddx`.** `ddx(expr, V(a))` is "the partial derivative of its first
+  argument with respect to the unknown indicated by the second argument,
+  holding all other unknowns fixed" (4.5.6), computed symbolically: the
+  lowering applies the chain rule to the nodes of `expr` once, as a
+  subgraph of ordinary nodes (`src/derivative.rs`). A voltage input
+  changes along the direction that raises the potential of `a` by `+1`,
+  `-1` or nothing as `a` is its first terminal, its second terminal or
+  neither, and each operation combines the derivatives of its operands by
+  the rules above wherever they are structural. An integer node has
+  derivative zero. A node whose derivative is zero by construction
+  contributes no node, so `ddx(V(a, b), V(c))` and `ddx(sqrt(c), V(a))`
+  are the literal `0.0` ("If the expression does not depend explicitly on
+  the unknown, then ddx() returns zero (0)", 4.5.6), and derivative nodes
+  over literals alone are folded, so `V(a) - V(a)` keeps no derivative
+  under a `sqrt`, as the forward mode keeps none. `abs`, `min` and `max`
+  are a `Select` on the comparison of 4.3.1. `pow(x, y)` is
+  `y * x ** (y - 1)` in `x` and `x ** y * ln(x)` in `y`, each under a
+  `Select` that gives zero where the term vanishes by Table 4-14, at
+  `x ** 0` and at `x == 0` with `y > 0`. `ddt(x)` has the derivative
+  `ddt(dx/da)`: `ddx(ddt(q), V(a))` is a flow whose charge is `dq/dV(a)`,
+  and the forward mode refuses it as it refuses any `ddt`. The real
+  remainder has no derivative here: a `%` over reals under a `ddx` is
+  `unsupported_operation` at the remainder. A `Select` in the expression
+  keeps its condition and takes the derivative of each arm, so a `ddx`
+  inside an `if` is the derivative of the arm selected. The probe is
+  resolved as any access is, its checks included, but a net it names to
+  ground gets no voltage input: the derivative reads the inputs the
+  expression already reads, and a later read of `V(a)` as a value gives
+  the branch its input. A subexpression that two `ddx` calls with one
+  probe read is differentiated once. The derivative is then a value like
+  any other, and the rules of this section apply to it again: the Jacobian
+  of a flow that reads a `ddx` is the second derivative of the expression,
+  so `I(p, n) <+ ddx(V(p, n) ** 2, V(p))` has flow `2 * V(p, n)` and
+  conductance 2; a nested `ddx` is one order further; a derivative that is
+  not finite is reported as any non-finite flow or Jacobian entry is; and
+  the emitter writes the subgraph without a rule of its own. The tests
+  hold hand-derived values exactly for the linear cases and to one part
+  in a million for the functions, the Jacobians to one part in a million
+  against central differences, and the generated blocks to the graph,
+  exactly in their currents and within a relative `1e-12` in their
+  conductances (`tests/lower.rs`, `tests/derivatives.rs`, and
+  `tests/compiled.rs` of the generated crate).
 - **Conservation.** The currents out of a model sum to zero, so each column
   of the terminal Jacobian sums to zero over the nets; and when no branch
   goes to ground, a common shift of every potential changes no branch
@@ -1261,7 +1312,7 @@ below.
 | `invalid_declaration` | a nonconstant parameter default, range bound or variable initialiser; numeric range syntax on a string parameter; a derived nature that declares `access` or `units`; a discipline that binds one nature to both aspects or overrides an unbound one; an `abstol` that is not a numeric constant or cannot be evaluated, or a `ddt_nature` or `idt_nature` that is not a name; a nature that derives from itself | `a parameter default must be a constant expression: 'v' is a variable (LRM 3.4)` |
 | `invalid_branch` | a terminal or a branch reference that names no branch; terminals of incompatible disciplines; a net with no discipline; a generic access to an absent aspect; a contribution touching an `input` port | `'x' is not a net or a branch` |
 | `invalid_type` | a string in arithmetic or as the default of a numeric parameter; a bitwise operator over a real; a parameter that is assigned; a wrong number of arguments; a based constant with an unknown digit or an unsupported width or signedness | `the operator '&' needs integer operands (LRM Table 4-2)` |
-| `unsupported_operation` | an analog operator other than `ddt` (`limexp`, `transition`, the noise functions, `idt`); a system task other than `$strobe`; a system function other than `$temperature` and `$vt`; a reduction operator, an arithmetic shift or a case equality in an analog expression; a `time` or `realtime` parameter; `ddt` in a conditional whose condition can change; a net of a discrete discipline | `'limexp' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt` |
+| `unsupported_operation` | an analog operator other than `ddt` and `ddx` (`limexp`, `transition`, the noise functions, `idt`); a system task other than `$strobe`; a system function other than `$temperature` and `$vt`; a reduction operator, an arithmetic shift or a case equality in an analog expression; a `time` or `realtime` parameter; `ddt` in a conditional whose condition can change; a `ddx` with respect to a branch flow, or of a real remainder; a net of a discrete discipline | `'limexp' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt`; `ddx with respect to the branch flow I(a, b) is not supported: a flow is not an input of the graph, so there is no derivative with respect to one; differentiate with respect to the potential of a net, as V(a) (LRM 4.5.6)` |
 | `implicit_equation` | a flow read in an expression (`I(a, b)`, `flow(a, b)`) where nothing contributes to the branch anywhere, a probe, or where a contribution fixes its potential; a port probe `I(<p>)` and a port branch's flow; a nonzero contribution to a potential, which would fix a branch voltage; a zero one under a condition that can change during the simulation, or to the ground | `a flow such as I(a, b) cannot be read in an expression: nothing contributes to the branch anywhere in the module, so it is a probe whose flow the circuit determines, and that needs an implicit equation`; `a contribution to the potential V(p, n) fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'` |
 
 A probe's flow cannot be read because the circuit around the module
@@ -1452,6 +1503,16 @@ rounding after cancellation. Across the
 biases, parameters, temperatures and constant selections in `tests/agreement.rs`
 (2026-12-27), the largest difference from the graph was one unit in the last
 place. The test uses a relative tolerance of 1e-12.
+
+A `ddx` needs no rule of its own: the lowering has written it as ordinary
+nodes (`src/derivative.rs`), whose values the block computes like any
+other and whose derivatives the rules above give, one order up. The probe
+of a `ddx` identifies the net for differentiation without adding a voltage
+input to the block. The same
+`tests/compiled.rs` compiles four modules with a `ddx`, one of them a
+`ddx` of a `ddt`, and compares their currents, conductances, charges and
+capacitances with the graph: the currents exactly, and the conductances and
+capacitances, which are second derivatives, within a relative `1e-12`.
 
 The block tracks domain errors separately from floating-point values.
 A reached assignment or condition carries its operand errors even when the

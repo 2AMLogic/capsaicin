@@ -35,7 +35,11 @@
 //! derivative zero, a select takes the selected arm's derivative, and
 //! `pow` and `atan2` keep their special cases. The generated device is
 //! therefore expected to agree with [`Model::jacobian`] to rounding, and
-//! the generated crate's tests hold it to that.
+//! the generated crate's tests hold it to that. A `ddx` is ordinary
+//! nodes by the time the emitter reads the model
+//! ([`derivative`](crate::derivative)): its derivative is the second
+//! derivative of the expression, by the same rules, and its probe names a
+//! net to ground without adding a voltage input.
 //!
 //! The terminals of the block are the ports of the module, then each
 //! internal net the equations touch, which the circuit solves for as for

@@ -72,6 +72,10 @@ fn execute_freshly_emitted_devices() {
         ("logarithm", "logarithm"),
         ("series", "series"),
         ("sense", "sense"),
+        ("derivative", "derivative"),
+        ("transconductance", "transconductance"),
+        ("charged_slope", "charged_slope"),
+        ("slopes", "slopes"),
     ] {
         let mut command = cargo();
         command

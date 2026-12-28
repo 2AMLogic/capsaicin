@@ -14,8 +14,9 @@ against its natures, disciplines, nets, branches, parameters and
 variables, and lowers its analog block to a typed expression graph whose
 inputs are explicit: the branch voltages, the parameters and the
 temperature behind `$temperature` and `$vt`. The quasi-static PSP 103.8.2
-parses and resolves; each construct it uses that the lowering does not
-evaluate, as `ddx`, a noise source or a loop, is a diagnostic that names
+parses and resolves, and its `ddx` calls lower to symbolic derivatives;
+each construct it uses that the lowering does not
+evaluate, as a noise source or a loop, is a diagnostic that names
 it. Every node
 of the tree and of the graph carries its first and last token, so a
 construct that an include or a macro expansion split across files is still
@@ -158,11 +159,11 @@ assert!(matches!(resistor.graph.node(resistor.contributions[0].value).kind, Node
 # }
 ```
 
-Every construct the parser accepts is lowered or diagnosed: a flow read in
-an expression, a contribution to a potential, an analog operator other
-than `ddt`, a name that is no access function and a parameter default that
-is not a constant expression each have their own kind, with the position of
-the token and the notes of the macro invocations that led there.
+A read of a flow source gives the flow retained by its contributions.
+A zero potential contribution shorts its two nodes when its condition is
+fixed for the instance. A probe whose flow the circuit determines, a
+nonzero potential contribution and an unsupported analog operator each
+produce a diagnostic at the token with its macro invocation notes.
 
 The model is then differentiated. Each branch flow and each net current is
 split into a resistive part and a charge, `g + ddt(q)`, and the Jacobian
