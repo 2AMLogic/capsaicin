@@ -235,9 +235,11 @@ pub(super) fn write(
         imports.push(read);
     }
     let mut lane_loop = Vec::new();
+    // By path: a module's device type can be named `Box`.
     for ((array, ty, zero), count) in ARRAYS.iter().zip(counts) {
         lane_loop.push(format!(
-            "        let mut {array}: Box<[{ty}; {count}]> = Box::new([{zero}; {count}]);"
+            "        let mut {array}: ::std::boxed::Box<[{ty}; {count}]> = \
+             ::std::boxed::Box::new([{zero}; {count}]);"
         ));
     }
     lane_loop.push("        for lane in 0..lanes {".to_owned());

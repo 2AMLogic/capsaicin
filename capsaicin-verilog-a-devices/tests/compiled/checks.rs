@@ -33,6 +33,7 @@ pub mod count_check;
 pub mod carried_probe;
 pub mod discarded_sum;
 pub mod body_only;
+pub mod boxed;
 pub mod called;
 pub mod formal_initializer;
 pub mod local_lifetime;
@@ -326,6 +327,15 @@ fn signed_terminal_currents_and_conductances_keep_the_residual() {
         &parameters,
         Constants::LRM,
     );
+}
+
+#[test]
+fn a_split_device_named_box_evaluates() {
+    let instance = boxed::BoxInstance::bind(300.0, &[]).unwrap();
+    let block = boxed::Box::from_instances(&[instance]).unwrap();
+    let mut out = Linearized::new(2, 1);
+    block.evaluate(&[1.0, 0.0], 0.0, &mut out);
+    assert_eq!(out.current(0, 0), 2049.0);
 }
 
 #[test]

@@ -59,11 +59,30 @@ fn execute_freshly_emitted_devices() {
     ] {
         fs::write(fixtures.join(name), contents).unwrap();
     }
+    // A module long enough to be split, whose device type is named `Box` as
+    // the standard library's is.
+    fs::write(
+        fixtures.join("box.va"),
+        format!(
+            "module box(p, n);
+               inout p, n;
+               electrical p, n;
+               analog begin : evaluate
+                 real x;
+                 x = V(p, n);
+                 {}
+                 I(p, n) <+ x;
+               end
+             endmodule\n",
+            "x = x + 1.0;\n".repeat(2048)
+        ),
+    )
+    .unwrap();
     // Both the include path and define are required to read these modules.
     let source = "test's\nmodels.va";
     fs::write(
         project.join(source),
-        "`ifdef TEST_MODELS\n`include \"models.va\"\n`endif\n",
+        "`ifdef TEST_MODELS\n`include \"models.va\"\n`include \"box.va\"\n`endif\n",
     )
     .unwrap();
 
@@ -139,6 +158,7 @@ fn execute_freshly_emitted_devices() {
         ("scaled_slope", "scaled_slope"),
         ("connected", "connected"),
         ("controlled", "controlled"),
+        ("box", "boxed"),
     ] {
         let mut command = cargo();
         command
