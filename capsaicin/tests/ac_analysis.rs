@@ -469,6 +469,15 @@ fn an_operating_point_that_never_converged_is_refused() {
     op.solve().unwrap();
     assert!(op.is_converged());
     assert!(AcAnalysis::around(&op).is_ok());
+
+    // A new initial guess replaces the solution, so it is refused again
+    // until the next solve.
+    let guess = vec![0.0; assembly.dimension()];
+    let mut op = op.with_initial_guess(guess).unwrap();
+    assert!(!op.is_converged());
+    assert_eq!(refused(&op), AcError::NotConverged);
+    op.solve().unwrap();
+    assert!(AcAnalysis::around(&op).is_ok());
 }
 
 #[test]

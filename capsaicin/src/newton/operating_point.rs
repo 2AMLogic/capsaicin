@@ -506,6 +506,8 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         }
         self.x.copy_from_slice(&guess);
         self.initial = guess;
+        // The guess replaced the solution, so there is none any more.
+        self.converged = false;
         Ok(self)
     }
 
