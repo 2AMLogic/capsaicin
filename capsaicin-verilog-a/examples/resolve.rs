@@ -11,8 +11,8 @@
 //! diagnostic prints every diagnostic it collected, and the run fails there.
 //! A run with none prints how many tokens and files the preprocessor read,
 //! and for the module its nets, branches, parameters, aliases and
-//! contributions: what the semantic resolution bound. With `--module` one
-//! module of several is reported; without it the file must hold exactly one.
+//! contributions: what the semantic resolution bound. With `--module` only
+//! the named module is lowered; without it the file must hold exactly one.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -62,23 +62,46 @@ fn main() -> ExitCode {
         }
     };
     let tokens = stream.tokens().len();
-    let tree = match Parser::default().parse(stream) {
+    let mut tree = match Parser::default().parse(stream) {
         Ok(tree) => tree,
         Err(diagnostics) => {
             eprintln!("{diagnostics}");
             return ExitCode::FAILURE;
         }
     };
+    let mut modules = tree
+        .descriptions
+        .iter()
+        .filter_map(|description| match description {
+            Description::Module(module) => Some(&module.name.text),
+            _ => None,
+        });
+    let module_count = modules.clone().count();
     println!(
         "{}: {} tokens from {} files; {} modules",
         file.display(),
         tokens,
         tree.sources.files().len(),
-        tree.descriptions
-            .iter()
-            .filter(|description| matches!(description, Description::Module(_)))
-            .count()
+        module_count
     );
+
+    if let Some(name) = module {
+        if !modules.any(|candidate| *candidate == name) {
+            eprintln!("{}: no module named {}", file.display(), name);
+            return ExitCode::FAILURE;
+        }
+        tree.descriptions.retain(|description| match description {
+            Description::Module(module) => module.name.text == name,
+            _ => true,
+        });
+    } else if module_count != 1 {
+        eprintln!(
+            "{}: {module_count} modules; name one with --module",
+            file.display()
+        );
+        return ExitCode::FAILURE;
+    }
+
     let models = match Lowerer::new().lower(&tree) {
         Ok(models) => models,
         Err(diagnostics) => {
@@ -86,28 +109,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let selected = match &module {
-        Some(name) => models.iter().find(|model| &model.name == name),
-        None => {
-            if models.len() != 1 {
-                eprintln!(
-                    "{}: {} modules; name one with --module",
-                    file.display(),
-                    models.len()
-                );
-                return ExitCode::FAILURE;
-            }
-            models.first()
-        }
-    };
-    let Some(model) = selected else {
-        eprintln!(
-            "{}: no module named {}",
-            file.display(),
-            module.clone().unwrap_or_default()
-        );
-        return ExitCode::FAILURE;
-    };
+    let model = &models[0];
     println!(
         "module {} at {}: {} ports, {} nets, {} branches, {} parameters, {} aliases, {} contributions",
         model.name,

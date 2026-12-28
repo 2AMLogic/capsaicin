@@ -1830,7 +1830,7 @@ fn simparam_takes_a_string_and_a_number_and_is_not_lowered() {
 
 #[test]
 fn ddx_takes_an_expression_and_a_branch_probe_and_is_not_lowered() {
-    let items = "real g; branch (p, n) b; branch (p) to_ground; ";
+    let items = "real g; branch (p, n) b; branch (p) to_ground; branch (<p>) port_flow; ";
     // A scalar node potential or a branch flow (LRM 4.5.6).
     for probe in [
         "V(p)",
@@ -1839,6 +1839,8 @@ fn ddx_takes_an_expression_and_a_branch_probe_and_is_not_lowered() {
         "I(n, p)",
         "I(b)",
         "flow(b)",
+        "I(port_flow)",
+        "flow(port_flow)",
     ] {
         let source = module(items, &format!("g = ddx(V(p, n) * 2.0, {probe});"));
         one_at(&source, "ddx(", DDX);
@@ -1864,7 +1866,7 @@ fn ddx_takes_an_expression_and_a_branch_probe_and_is_not_lowered() {
         );
     }
     // The second argument is a probe, not a name or a number or a function.
-    for probe in ["p", "1.0", "exp(1.0)", "V"] {
+    for probe in ["p", "1.0", "exp(1.0)", "V", "I(<p>)"] {
         let source = module(items, &format!("g = ddx(V(p, n), {probe});"));
         assert_eq!(
             one(&source),
@@ -1872,6 +1874,12 @@ fn ddx_takes_an_expression_and_a_branch_probe_and_is_not_lowered() {
             "{probe}"
         );
     }
+    let source = module(items, "g = ddx(1.0, potential(port_flow));");
+    one_at(
+        &source,
+        "potential(port_flow)",
+        "error[invalid_branch]: the port branch 'port_flow' binds no potential nature, so it has no potential access function",
+    );
     // The names of the probe resolve: an unknown net or branch is named.
     let source = module(items, "g = ddx(V(p, n), V(nope));");
     one_at(
@@ -1907,7 +1915,10 @@ fn ddx_takes_an_expression_and_a_branch_probe_and_is_not_lowered() {
     // the LRM exempts it from the state those restrictions protect.
     let source = module(items, "if (V(p, n) > 0.5) g = ddx(V(p, n), V(p));");
     one_at(&source, "ddx(", DDX);
-    let source = module(items, "while (g > 0.0) g = ddx(V(p, n), V(p));");
+    let source = module(
+        items,
+        "begin g = 1.0; while (g > 0.0) g = ddx(V(p, n), V(p)); end",
+    );
     assert_eq!(
         failures(&source),
         [
@@ -2042,7 +2053,10 @@ fn a_while_loop_is_not_lowered_but_its_names_resolve() {
         ]
     );
     // A loop in a loop is one diagnostic each.
-    let source = module(items, "while (x > 0.0) while (y > 0.0) x = 1.0;");
+    let source = module(
+        items,
+        "begin x = 1.0; while (x > 0.0) while (y > 0.0) x = 1.0; end",
+    );
     assert_eq!(
         failures(&source),
         [
@@ -2072,7 +2086,7 @@ fn a_while_loop_allows_no_contribution_and_no_analog_operator() {
             "error[unsupported_operation]: a contribution cannot stand in a 'while' loop (LRM 5.9)",
         ),
     ] {
-        let source = module(items, &format!("while (x > 0.0) {body}"));
+        let source = module(items, &format!("begin x = 1.0; while (x > 0.0) {body} end"));
         assert_eq!(
             failures(&source),
             [
@@ -2085,18 +2099,18 @@ fn a_while_loop_allows_no_contribution_and_no_analog_operator() {
 }
 
 #[test]
-fn a_while_loop_leaves_nothing_behind_but_its_diagnostic() {
-    // What the body lowers is undone, so nothing after the loop reports a
-    // second problem about it: a variable the loop assigns is as it was.
+fn a_while_loop_preserves_definite_assignment() {
+    // A loop may leave a previously assigned variable unchanged or assign
+    // it again. Either way, the read after it is defined.
     let source = module(
         "real x, y; ",
-        "begin x = 1.0; while (x > 0.0) begin x = x - 1.0; y = 1.0; end I(p, n) <+ x + y; end",
+        "begin x = 1.0; y = 0.0; while (x > 0.0) begin x = x - 1.0; y = 1.0; end I(p, n) <+ x + y; end",
     );
     assert_eq!(
         failures(&source),
         [format!("{}: {WHILE}", at(&source, "while"))]
     );
-    // Inside the loop the names resolve as if it ran once.
+    // The body can read and update an enclosing variable.
     let source = module(
         "real x; ",
         "begin x = 1.0; while (x > 0.0) x = x + 1.0; end",
@@ -2105,7 +2119,7 @@ fn a_while_loop_leaves_nothing_behind_but_its_diagnostic() {
         failures(&source),
         [format!("{}: {WHILE}", at(&source, "while"))]
     );
-    let source = module("real x; ", "begin begin : outer real t = 0.0; while (t < x) begin t = t + 1.0; end end I(p, n) <+ V(p, n); end");
+    let source = module("real x; ", "begin begin : outer real t; t = 0.0; while (t < x) begin t = t + 1.0; end end I(p, n) <+ V(p, n); end");
     assert_eq!(
         failures(&source),
         [format!("{}: {WHILE}", at(&source, "while"))]
@@ -2234,6 +2248,68 @@ fn a_deferred_value_keeps_its_type_and_control_dependencies() {
             format!("{}: {DDT_IN_CONDITIONAL}", at(&source, "ddt(")),
         ]
     );
+}
+
+#[test]
+fn a_deferred_parameter_default_keeps_its_inferred_type() {
+    let source = module(
+        "parameter k = ($mfactor > 0) ? 1 : 2; parameter shifted = k << 1; ",
+        "I(p,n) <+ (shifted << 1) * V(p,n);",
+    );
+    one_at(&source, "$mfactor", MFACTOR);
+}
+
+#[test]
+fn a_while_loop_carries_control_and_data_dependencies_out_of_the_body() {
+    for body in [
+        "while (V(p) > 0 && flag == 0) flag = 1;",
+        "while (flag == 0) flag = V(p) > 0;",
+        "while (flag == 0) begin flag = next; next = V(p) > 0; end",
+    ] {
+        let source = module(
+            "integer flag, next; ",
+            &format!("begin flag = 0; next = 0; {body} if (flag) I(n) <+ ddt(V(n)); end"),
+        );
+        assert_eq!(
+            failures(&source),
+            [
+                format!("{}: {WHILE}", at(&source, "while")),
+                format!("{}: {DDT_IN_CONDITIONAL}", at(&source, "ddt(")),
+            ],
+        );
+    }
+
+    for body in [
+        "while (0) flag = V(p) > 0;",
+        "while (flag == 0) flag = 1;",
+        "while (V(p) > 0) ;",
+    ] {
+        let source = module(
+            "integer flag; ",
+            &format!("begin flag = 0; {body} if (flag) I(n) <+ ddt(V(n)); end"),
+        );
+        one_at(&source, "while", WHILE);
+    }
+}
+
+#[test]
+fn a_while_loop_that_can_be_skipped_does_not_definitely_assign_a_variable() {
+    let source = module("real x; ", "begin while (V(p)) x = 1; I(p,n) <+ x; end");
+    assert_eq!(
+        failures(&source),
+        [
+            format!("{}: {WHILE}", at(&source, "while")),
+            format!(
+                "{}: error[unsupported_operation]: 'x' may read a value retained from a previous analog evaluation (LRM 3.2, 5.3.2)",
+                after(&source, "<+ x", 3)
+            ),
+        ]
+    );
+    let source = module(
+        "real x; integer flag; ",
+        "begin flag = 1; while (flag) begin x = 1; flag = 0; end I(p,n) <+ x; end",
+    );
+    one_at(&source, "while", WHILE);
 }
 
 #[test]

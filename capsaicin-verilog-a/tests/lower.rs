@@ -516,11 +516,9 @@ fn a_parameter_default_reads_an_earlier_parameter_and_an_override_reaches_it() {
     let a = model.parameter("a").unwrap();
     let b = model.parameter("b").unwrap();
     let half = model.parameter("half").unwrap();
-    let default = |index: usize| match model.parameters[index].default {
-        ParameterDefault::Number(node) => node,
-        ParameterDefault::Text(_) | ParameterDefault::TextParameter(_) => {
-            panic!("a numeric default")
-        }
+    let default = |index: usize| match &model.parameters[index].default {
+        ParameterDefault::Number(node) => *node,
+        other => panic!("expected a lowered numeric default, got {other:?}"),
     };
     assert_eq!(shape(&model, default(b)), "(+ (* 2.0 a) 1.0)");
     assert_eq!(shape(&model, default(half)), "(/ b 2.0)");

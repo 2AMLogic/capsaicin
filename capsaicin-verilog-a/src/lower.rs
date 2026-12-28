@@ -838,6 +838,8 @@ pub enum ParameterDefault {
     /// The default as a node of the graph, which reads the parameters
     /// declared before it as inputs.
     Number(NodeId),
+    /// The default was diagnosed and has no graph value.
+    Unlowered,
     Text(String),
     /// Index of an earlier string parameter, resolved after overrides.
     TextParameter(usize),
@@ -907,6 +909,8 @@ pub struct OperatingPoint {
 #[non_exhaustive]
 pub enum ParameterError {
     Evaluation(EvalError),
+    /// The default has no graph value.
+    UnloweredDefault(usize),
     /// A value of a type the parameter does not take.
     Type {
         parameter: usize,
@@ -944,6 +948,9 @@ impl fmt::Display for ParameterError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ParameterError::Evaluation(error) => write!(f, "{error}"),
+            ParameterError::UnloweredDefault(parameter) => {
+                write!(f, "the default of parameter {parameter} was not lowered")
+            }
             ParameterError::Type { parameter, value } => write!(
                 f,
                 "the value {value} has the wrong type for parameter {parameter}"
@@ -1088,6 +1095,9 @@ impl Model {
                     }
                 }
                 None => match &parameter.default {
+                    ParameterDefault::Unlowered => {
+                        return Err(ParameterError::UnloweredDefault(index));
+                    }
                     ParameterDefault::Text(text) => Value::String(text.clone()),
                     ParameterDefault::TextParameter(source) => values[*source].clone(),
                     ParameterDefault::Number(node) => {
@@ -1209,8 +1219,7 @@ struct ModelRun<'a, 'b> {
     pending_aliases: Vec<(Name, AliasTarget)>,
 }
 
-/// What lowering a statement changes, kept so that a statement which is
-/// resolved but not lowered leaves nothing behind.
+/// State to restore when a loop iteration is resolved without lowering it.
 struct Checkpoint {
     names: Vec<(String, Binding)>,
     variables: Vec<VariableUsage>,
@@ -1218,6 +1227,7 @@ struct Checkpoint {
     temperature: Option<NodeId>,
     branches: usize,
     voltages: usize,
+    parameters: usize,
     flows: Vec<Option<NodeId>>,
     checks: usize,
     frame: usize,
@@ -1842,12 +1852,16 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
             _ => return,
         };
-        let bindings = self.resolve_terminals(plus, minus, &declaration.site);
-        // A port branch measures the flow through the port boundary (LRM
-        // 3.12.1), not the potential between the port and ground.
-        let voltage = bindings
-            .filter(|_| !port)
-            .and_then(|b| self.branch_voltage(plus, minus, b, &declaration.site));
+        let bindings =
+            self.resolve_terminals(plus, minus, &declaration.site)
+                .map(|mut bindings| {
+                    // A port branch only has a flow across the port boundary (LRM 3.12.1).
+                    if port {
+                        bindings.potential = None;
+                    }
+                    bindings
+                });
+        let voltage = bindings.and_then(|b| self.branch_voltage(plus, minus, b, &declaration.site));
         for name in &declaration.names {
             self.branch_bindings.push(bindings);
             self.declare_name(name, Binding::Branch(self.model.branches.len()));
@@ -2163,25 +2177,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 return None;
             }
         };
-        let (own_plus, own_minus, port, port_name) = {
-            let b = &self.model.branches[branch];
-            (b.plus, b.minus, b.port, b.name.clone())
-        };
-        if port {
-            self.report(
-                DiagnosticKind::ImplicitEquation,
-                site,
-                format!(
-                    "the port branch '{}' carries the current into its port from outside the module, which the module's equations do not determine",
-                    port_name.unwrap_or_default()
-                ),
-            );
-            return None;
-        }
         let bindings = self.branch_bindings[branch]?;
         let [first, second] = bindings.disciplines;
         let (a, b) = (&self.run.disciplines[first], &self.run.disciplines[second]);
-        let description = if first == second {
+        let own = &self.model.branches[branch];
+        let description = if own.port {
+            let name = own.name.as_deref().expect("a port branch has a name");
+            format!("the port branch '{name}'")
+        } else if first == second {
             format!("the discipline '{}'", a.name)
         } else {
             format!(
@@ -2260,10 +2263,28 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         };
         Some(Access {
             branch,
-            plus: plus.unwrap_or(own_plus),
-            minus: minus.or(own_minus),
+            plus: plus.unwrap_or(own.plus),
+            minus: minus.or(own.minus),
             aspect,
         })
+    }
+
+    /// The module's equations cannot read or drive a port branch's flow.
+    /// Resolving the identity of the probe (in ddx) needs neither.
+    fn reject_port_branch(&mut self, access: &Access, site: &Site) -> bool {
+        let branch = &self.model.branches[access.branch];
+        if branch.port {
+            let name = branch.name.as_deref().expect("a port branch has a name");
+            self.report(
+                DiagnosticKind::ImplicitEquation,
+                site,
+                format!(
+                    "the port branch '{name}' carries the current into its port from outside the module, which the module's equations do not determine"
+                ),
+            );
+            return true;
+        }
+        false
     }
 
     // ---- declarations ----
@@ -2343,39 +2364,32 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         for assignment in &declaration.assignments {
             let index = self.model.parameters.len();
             let site = assignment.name.site.clone();
-            let default = match declared {
-                Some(Type::String) => self.text_default(assignment),
-                ty => {
-                    if let ExprKind::String(_) = ungroup(&assignment.value).kind {
-                        self.report(
-                            DiagnosticKind::InvalidType,
-                            &assignment.value.site,
-                            "a string is not the default of a numeric parameter: no conversion applies to strings (LRM 3.4.1)",
-                        );
-                        ParameterDefault::Number(self.zero(ty.unwrap_or(Type::Real), &site))
-                    } else {
-                        let node = self.in_constant("a parameter default", |this| {
-                            this.expression_for(&assignment.value, ty)
-                        });
-                        // The type of a parameter without one follows its
-                        // default (LRM 3.4.1); a default of the other
-                        // numeric type is converted to the parameter's.
-                        match node {
-                            Some(node) => {
-                                let ty = ty.unwrap_or_else(|| self.ty(node));
-                                ParameterDefault::Number(self.converted(node, ty, &site))
-                            }
-                            None => {
-                                ParameterDefault::Number(self.zero(ty.unwrap_or(Type::Real), &site))
-                            }
-                        }
-                    }
-                }
-            };
-            let ty = match (&default, declared) {
-                (ParameterDefault::Text(_) | ParameterDefault::TextParameter(_), _) => Type::String,
-                (_, Some(ty)) => ty,
-                (ParameterDefault::Number(node), None) => self.ty(*node),
+            let (ty, default) = if declared == Some(Type::String) {
+                (Type::String, self.text_default(assignment))
+            } else {
+                let number = if let ExprKind::String(_) = ungroup(&assignment.value).kind {
+                    self.report(
+                        DiagnosticKind::InvalidType,
+                        &assignment.value.site,
+                        "a string is not the default of a numeric parameter: no conversion applies to strings (LRM 3.4.1)",
+                    );
+                    None
+                } else {
+                    self.in_constant("a parameter default", |this| {
+                        this.resolve(&assignment.value, declared)
+                    })
+                };
+                // The type of an untyped parameter follows its default
+                // even when the expression has no graph node (LRM 3.4.1).
+                let ty = declared
+                    .or(number.map(|number| number.ty))
+                    .unwrap_or(Type::Real);
+                let default = number
+                    .and_then(|number| number.node)
+                    .map_or(ParameterDefault::Unlowered, |node| {
+                        ParameterDefault::Number(self.converted(node, ty, &site))
+                    });
+                (ty, default)
             };
             let input = (ty != Type::String).then(|| {
                 self.model
@@ -2666,7 +2680,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         let ExprKind::Call(call) = &target.kind else {
             return None;
         };
-        let access = self.access(&call.callee, &call.arguments, &target.site);
+        let access = self
+            .access(&call.callee, &call.arguments, &target.site)
+            .filter(|access| !self.reject_port_branch(access, &target.site));
         if self.loops > 0 {
             self.report(
                 DiagnosticKind::UnsupportedOperation,
@@ -2951,6 +2967,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             temperature: self.temperature,
             branches: self.model.branches.len(),
             voltages: self.model.voltages.len(),
+            parameters: self.model.parameters.len(),
             flows: self.model.flows.clone(),
             checks: self.model.statement_checks.len(),
             frame: self.frames.last().map_or(0, Vec::len),
@@ -2958,7 +2975,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
     }
 
-    /// Puts back everything the statements lowered since `saved` changed.
+    /// Restores the saved graph and resolution state.
     fn restore(&mut self, saved: Checkpoint) {
         self.names = saved.names;
         self.variables = saved.variables;
@@ -2967,6 +2984,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         self.model.branches.truncate(saved.branches);
         self.branch_bindings.truncate(saved.branches);
         self.model.voltages.truncate(saved.voltages);
+        self.model.parameters.truncate(saved.parameters);
         self.model.flows = saved.flows;
         self.model.statement_checks.truncate(saved.checks);
         if let Some(frame) = self.frames.last_mut() {
@@ -2975,23 +2993,76 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         self.analog_operators = saved.analog_operators;
     }
 
-    /// `while (c) s` (LRM 5.9.1). The loop is not lowered: the graph has no
-    /// loop, and evaluates each statement once. Its condition and its body
-    /// are resolved as if the body ran once, so that a name they cannot
-    /// resolve is diagnosed, and what that lowers is then undone: the loop
-    /// leaves nothing behind but its own diagnostic.
+    /// Resolve a loop's condition and body without keeping its graph nodes.
+    /// A later iteration can read earlier writes, so join those writes back
+    /// into the loop's input until the variable values stop losing precision.
     fn while_statement(&mut self, condition: &Expr, body: &Statement, site: &Site) {
         self.report(
             DiagnosticKind::UnsupportedOperation,
             site,
             "the 'while' loop is not lowered: the graph has no loop, and evaluates each statement once",
         );
-        let saved = self.checkpoint();
-        self.loops += 1;
-        self.expression(condition);
-        self.statement(body);
-        self.loops -= 1;
-        self.restore(saved);
+        let mut first_iteration = true;
+        let mut definitely_assigned = Vec::new();
+        loop {
+            let mut saved = self.checkpoint();
+            self.loops += 1;
+            let test = self
+                .resolve(condition, None)
+                .unwrap_or(Number::unlowered(Type::Integer, false));
+            let first_test = if first_iteration {
+                test.literal_condition(&self.model.graph)
+            } else {
+                None
+            };
+            self.statement(body);
+            self.loops -= 1;
+            if first_test == Some(false) {
+                self.restore(saved);
+                break;
+            }
+
+            let mut changed = false;
+            for (position, (_, binding)) in saved.names.iter_mut().enumerate() {
+                let Binding::Variable { value: before, .. } = binding else {
+                    continue;
+                };
+                let Binding::Variable { value: after, .. } = &self.names[position].1 else {
+                    unreachable!("the variable stays in scope");
+                };
+                if before.last_write == after.last_write {
+                    continue;
+                }
+                if first_test == Some(true) && after.assigned {
+                    definitely_assigned.push(position);
+                }
+                before.last_write = after.last_write;
+                if before.number.node.is_none() || before.number.node != after.number.node {
+                    let number = Number::unlowered(
+                        before.number.ty,
+                        before.number.constant && test.constant && after.number.constant,
+                    );
+                    changed |= before.number != number;
+                    before.number = number;
+                }
+            }
+            // Preserve usage of variables in the incoming scope along with
+            // the writes. The loop may be skipped, so its assignments only
+            // become definite after the loop if the first test was true.
+            self.variables.truncate(saved.variables.len());
+            saved.variables = std::mem::take(&mut self.variables);
+            self.restore(saved);
+            if !changed {
+                break;
+            }
+            first_iteration = false;
+        }
+        for position in definitely_assigned {
+            let Binding::Variable { value, .. } = &mut self.names[position].1 else {
+                unreachable!("the variable stays in scope");
+            };
+            value.assigned = true;
+        }
     }
 
     // ---- expressions ----
@@ -3295,6 +3366,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// is an input of the graph, negated when the access runs against the
     /// direction of its nets; a flow would need an implicit equation.
     fn signal(&mut self, access: &Access, site: &Site) -> Option<Number> {
+        if self.reject_port_branch(access, site) {
+            return Some(Number::unlowered(Type::Real, false));
+        }
         if let Some(what) = self.constant {
             self.report(
                 DiagnosticKind::InvalidDeclaration,

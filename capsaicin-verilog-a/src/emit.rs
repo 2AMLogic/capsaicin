@@ -1387,6 +1387,16 @@ impl Emitter<'_> {
                     lines.extend(self.bind_lets(*node, k, 16)?);
                     self.bind_text(*node, k)?
                 }
+                ParameterDefault::Unlowered => {
+                    return Err(EmitError::Unsupported {
+                        module: module.to_owned(),
+                        what: format!(
+                            "the default of parameter '{}' was not lowered",
+                            parameter.name
+                        ),
+                        site: parameter.site.clone(),
+                    });
+                }
                 ParameterDefault::Text(text) => format!("String::from({text:?})"),
                 ParameterDefault::TextParameter(source) => format!("p{source}.clone()"),
             };
