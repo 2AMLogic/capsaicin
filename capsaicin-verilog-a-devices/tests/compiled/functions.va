@@ -1,0 +1,61 @@
+// Analog functions (LRM 4.7) as BSIM-CMG uses them: a clamped exponential
+// with an if / else if / else chain, called twice in one expression with
+// different arguments, a function with a local that loops and calls
+// another, and an integer function in one arm of a conditional.
+`include "disciplines.va"
+
+module called(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real gain = 1m;
+
+  analog function real clamped;
+    input x, limit;
+    real x, limit;
+    begin
+      if (x > limit)
+        clamped = exp(limit) * (1.0 + x - limit);
+      else if (x < -limit)
+        clamped = 1.0e-3;
+      else
+        clamped = exp(x);
+    end
+  endfunction
+
+  analog function real raised;
+    input x, count;
+    real x;
+    integer count;
+    integer i;
+    real product;
+    begin
+      product = 1.0;
+      i = 0;
+      while (i < count) begin
+        product = product * clamped(x, 1.0);
+        i = i + 1;
+      end
+      raised = product;
+    end
+  endfunction
+
+  analog function integer lifted;
+    input d;
+    integer d;
+    lifted = 12 + d * d;
+  endfunction
+
+  analog begin : evaluate
+    integer d, q;
+    if (V(p, n) > 1.0)
+      d = 3;
+    else if (V(p, n) < -1.0)
+      d = -3;
+    else
+      d = 0;
+    q = (d != 0) ? lifted(d) : 7;
+    I(p, n) <+ gain * (clamped(2.0 * V(p, n), 2.0) + 0.5 * clamped(V(p, n), 2.0));
+    I(p, n) <+ gain * (raised(0.5 * V(p, n), 2) + q);
+    I(p, n) <+ ddt(1p * clamped(V(p, n), 2.0));
+  end
+endmodule

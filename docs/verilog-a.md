@@ -565,6 +565,7 @@ diode under `tests/fixtures/smoke/` need:
 | Parameters | `parameter` and `localparam`, with an optional type (`integer`, `real`, `realtime`, `time`, `string`), defaults, and `from` and `exclude` ranges: `(lo:hi)`, `[lo:hi]` and the mixed forms, `exclude value`, and `-inf` and `inf` as interval bounds only | 3.4 |
 | Variables | `real` and `integer` declarations with initialisers, at module level and at the head of a named block | 3.2, 5.3 |
 | Attributes | `(* name = value, flag *)` before a module, a module item, a declaration or a statement; a reserved word can be an attribute name, as `units` is one of the standard attributes (crate's rule) | 2.9 |
+| Analog functions | `analog function [real\|integer] name;`, `input` declarations, `real`, `integer` and parameter declarations, one statement and `endfunction` | 4.7, Syntax 4-5 |
 | Analog block | `analog` and one statement: a block, an assignment, a contribution, an `if`, a `case` or a system task | 5.2 |
 | Statements | `x = v;`, `V(a, b) <+ v;` (the left side an identifier, `potential` or `flow` of one branch or net, or of two nets), `begin ... end`, `begin : name ... end` with optional local declarations, `if (...) s else if (...) s else s`, `$strobe("...", x);`, `$warning("...", x);`, `$error("...", x);`, `$fatal(n, "...", x);`, `$finish(n);`, `$stop(n);`, and a `;` that stands for no statement | A.6.4, 9.7 |
 | Case | `case (e) item {item} endcase`, at least one item, each `e {, e}: s` or `default: s`, the colon after `default` optional, and at most one `default` | 5.8.3, A.6.7 |
@@ -599,8 +600,9 @@ Everything else in the language is a diagnostic (`unsupported_statement`
 or `unsupported_construct`) and is skipped whole, so that one run reports
 every problem it can find: `casex` and `casez`, the `for`, `repeat` and `forever`
 loops, event and delay control, the
-indirect contribution `V(a) : I(a) == v;`, `analog initial`, analog
-functions, arrays and vector nets, hierarchical names, concatenations,
+indirect contribution `V(a) : I(a) == v;`, `analog initial`, an `output` or
+`inout` argument of an analog function, arrays and vector nets, hierarchical
+names, concatenations,
 attributes inside an expression, string variables, module instantiations,
 `generate`, `specify`, and the top-level constructs the subset has no use
 for (`connectrules`, `paramset`, `primitive`, `config`, `function`, `task`).
@@ -1041,9 +1043,71 @@ of the parameter. Now that the `ddx` calls lower, each capacitance is a
 node of the graph, and the pinned diagnostic list contains no
 retained-value errors either way.
 
+#### Analog functions
+
+A module's `analog function`s (4.7) return `real`, the default, or
+`integer`, and take `input` arguments. A call is inlined into the graph:
+the body is lowered as statements in a scope of its own, so the graph, the
+derivatives (`ddx` of a call included) and the generated block have no
+notion of a function, and they are those of the hand-inlined equations.
+
+- The arguments resolve in the caller's scope and are converted to the
+  types their declarations give them (4.7.3). Each formal takes its value
+  from the supplied argument. An initialiser on its type declaration must
+  be a valid constant expression and is never evaluated at a call. There
+  must be as many arguments as the function declares.
+- The return value is what was last assigned to the function's name, and
+  zero if nothing was (4.7.2.1). Each call starts a local at its declared
+  initial value, or at zero if it has no initialiser. This per-call lifetime
+  is a capsaicin rule (#548).
+- A body reads its arguments, its locals, the parameters of the module and
+  other functions, declared before or after it, and the environment
+  functions such as `$temperature` and `$vt`. A variable, net or branch of
+  the module is `unknown_symbol`.
+- An access function, a contribution, `ddt`, `ddx`, a noise function and a
+  named block in a body are `unsupported_operation` (4.7.1); so are
+  recursion, direct or through other functions (4.7.3), and a parameter
+  declared in a function, which is the crate's limit. A function is checked
+  whether or not anything calls it.
+- The statements of a function called in one operand of `?:`, `&&` or `||`
+  are checked only when that operand is evaluated, as those of an `if` arm
+  are. An operation holding `ddt` or `ddx` evaluates every operand (4.2.3),
+  so its calls are always checked; an operator in the arguments of a noise
+  function, which are dropped, does not count. Those called in a `while`
+  condition are checked at every test, the failing one included. Those
+  called in a `case` value are checked only if no earlier value matched.
+- A local's initialiser is one of the function's statements, checked only
+  where the function is called. A call in the argument of a task that prints
+  (`$strobe`, `$warning`, `$error`, the message of `$fatal`) checks nothing,
+  as nothing evaluates what is only printed.
+- The nearest declaration of a name decides what a call of it means: a
+  module function named `V` hides that access function in calls, and a
+  variable named as a function hides the function (3.13.2). The alias names
+  of the module stay reserved inside a function (3.4.7).
+- A call in a constant expression is `invalid_declaration` (crate's limit).
+- Calls nest to at most 64 levels, and at most 10000 are inlined in a
+  module's analog block, else `nesting_too_deep` (crate's limits).
+
+The per-call rule differs from ngspice 47 with OpenVAF-r `v24.0.2mob`
+when a function updates an initialised local. For example, `scaled(x)`
+declares `real k = 3.0`, increments `k`, and returns `k*x`. At 0.5 V,
+the graph, generated block and oracle each give 2 A for one call with
+`x = 0.5`. With two successive calls at `x = 0.5` and `x = 1.0`, the
+graph and block give 6 A (2 + 4). The oracle gives 7 A (2 + 5).
+The same deck checks an identity function whose formal declares
+`x = sqrt(k)` with module parameter `k = -1.0`. All three give 0.5 A.
+Run the compiled fixture commands with `function_initializers` in place
+of `flow_reads`. [Model](../capsaicin-verilog-a-devices/tests/compiled/function_initializers.va)
+and [deck](../capsaicin-verilog-a-devices/tests/compiled/function_initializers.sp),
+[reproduction commands](#against-the-oracle).
+
+The generated block has the limits of the inlined equations: in particular
+the emitter refuses a varying real converted to an `integer`, argument or
+return value included, and an integer division by a varying divisor.
+
 #### The constructs of BSIM-CMG 107.0.0
 
-**Status, 2026-12-28 (#547).** The input is `cmc_models/bsimcmg107/bsimcmg.va`
+**Status, 2026-12-28 (#547, #548).** The input is `cmc_models/bsimcmg107/bsimcmg.va`
 of `CedarEDA/CMC.jl` at `548cc7aec3fabcc6765b38eaa8ecef1b2630607a`, read
 with stand-ins, not committed, for `disciplines.vams` and `constants.vams`
 (the latter defining `M_PI` and `P_CELSIUS0`), through the `resolve`
@@ -1054,16 +1118,10 @@ cargo run -p capsaicin-verilog-a --example resolve -- \
   -I <dir of the stand-ins> <CMC.jl>/cmc_models/bsimcmg107/bsimcmg.va
 ```
 
-The model does not lower yet. The four `case` statements on `GEOMOD` parse,
-and the run reports exactly four diagnostics, all `unsupported_construct`:
-its four analog functions (#548).
-
-The parser's diagnostics stop the run before lowering. To see what lies
-behind them, a scratch copy was read with the four function definitions
-removed and their calls replaced by `exp`, `ln` and `max` expressions. That
-copy is not the model, so this shows which reads are refused and nothing
-about values. It reported 28 diagnostics, all `unsupported_operation`, "may
-read a value retained from a previous analog evaluation":
+The model does not lower yet. The four `case` statements on `GEOMOD` and
+the four analog functions parse and lower, and the run reports 28
+diagnostics, all `unsupported_operation`, "may read a value retained from a
+previous analog evaluation":
 
 - `Tcen0`, which one of the `case` statements assigns in all four items and
   no `default`, with no assignment before it. The equivalent `if` chain with
@@ -1513,7 +1571,7 @@ below.
 
 | Kind | When | Message |
 |---|---|---|
-| `unknown_symbol` | a name no declaration binds; a name that is neither an access function of the discipline nor a supported function; an undeclared discipline or nature | `'x' is not declared`; `'Q' is neither an access function of the discipline 'electrical' (V for the potential and I for the flow) nor a supported function` |
+| `unknown_symbol` | a name no declaration binds; a variable, net or branch of the module named in an analog function; a call of an undeclared function; a name that is neither an access function of the discipline nor a supported function; an undeclared discipline or nature | `'x' is not declared`; `'Q' is neither an access function of the discipline 'electrical' (V for the potential and I for the flow) nor a supported function` |
 | `duplicate_symbol` | a name declared twice in one scope; a nature or a discipline declared twice; a net with two disciplines | `'x' is declared twice in one scope` |
 | `invalid_declaration` | a nonconstant parameter default, range bound or variable initialiser, `$temperature`, `$vt`, `$mfactor`, `$simparam`, `$param_given` and `$port_connected` in one included; numeric range syntax on a string parameter; a derived nature that declares `access` or `units`; a discipline that binds one nature to both aspects or overrides an unbound one; an `abstol` that is not a numeric constant or cannot be evaluated, or a `ddt_nature` or `idt_nature` that is not a name; a nature that derives from itself | `a parameter default must be a constant expression: 'v' is a variable (LRM 3.4)` |
 | `invalid_branch` | a terminal or a branch reference that names no branch; terminals of incompatible disciplines; a net with no discipline; a generic access to an absent aspect; a contribution touching an `input` port | `'x' is not a net or a branch` |

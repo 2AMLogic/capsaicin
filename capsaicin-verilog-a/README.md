@@ -8,8 +8,9 @@ they were written at, through `` `include ``, `` `define ``, `` `undef ``,
 the `` `ifdef `` family and macro expansion; reads that stream into a
 syntax tree for the subset the smoke-test models use, with modules, their
 ports, branches, parameters and their aliases, analog blocks of
-assignments, contributions, `if` statements and `while` loops, and
-expressions with their calls; and resolves the names of each module
+assignments, contributions, `if` statements and `while` loops,
+user-defined analog functions with `input` arguments, and expressions
+with their calls; and resolves the names of each module
 against its natures, disciplines, nets, branches, parameters and
 variables, and lowers its analog block to a typed expression graph whose
 inputs include branch voltages, parameters, temperature, the instance

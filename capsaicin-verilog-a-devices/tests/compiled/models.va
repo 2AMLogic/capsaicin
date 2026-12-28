@@ -1,6 +1,8 @@
 `include "flow_reads.va"
 `include "loop_flow.va"
 `include "probe_guards.va"
+`include "functions.va"
+`include "function_initializers.va"
 
 // Exercise two independent derivatives and a module name containing braces.
 module \transfer{probe} (p, n, t);
@@ -644,6 +646,38 @@ module loop_inputs(p, n);
   end
 endmodule
 
+// A function in a loop predicate executes its statements at every test,
+// the failing one included; `t` is assigned after the return value.
+module predicate_check(p, n);
+  inout p, n;
+  electrical p, n;
+  analog function integer pred;
+    input x; real x;
+    real t;
+    begin
+      pred = (x >= 0);
+      t = sqrt(x + 1);
+    end
+  endfunction
+  analog begin : evaluate
+    real i;
+    i = V(p, n);
+    while (pred(i)) i = i - 2.0;
+    I(p, n) <+ i;
+  end
+endmodule
+
+// An operation with an analog operator evaluates every operand.
+module eager_check(p, n);
+  inout p, n;
+  electrical p, n;
+  analog function real rooted;
+    input x; real x;
+    rooted = sqrt(x);
+  endfunction
+  analog I(p, n) <+ 1 ? ddt(V(p, n)) : rooted(V(p, n));
+endmodule
+
 // A port `$port_connected` reads (LRM 9.19): the third port is optional,
 // as the thermal node of R3_CMC is, and selects the conductance.
 module connected(p, n, dt);
@@ -676,4 +710,18 @@ module controlled(p, n);
     if (r > 3.0 && r < 4.0) $stop(0);
     I(p, n) <+ V(p, n) / r;
   end
+endmodule
+
+// A function local's initialiser is checked only where the function is
+// called.
+module local_check(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real k = -1.0;
+  analog function real apply_scale;
+    input x; real x;
+    real scale = sqrt(k);
+    apply_scale = x * scale;
+  endfunction
+  analog I(p, n) <+ (V(p, n) < 0) ? apply_scale(V(p, n)) : 42.0;
 endmodule
