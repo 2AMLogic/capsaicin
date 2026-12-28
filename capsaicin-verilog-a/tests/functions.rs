@@ -1,0 +1,314 @@
+//! User-defined analog functions (LRM 4.7) through the parser, the lowering
+//! and the interpreter: values and derivatives against the hand-inlined
+//! expression and central differences, the privacy of each call's names, and
+//! the diagnostics. The emitted block of a function call is held to the
+//! graph and to ngspice in `capsaicin-verilog-a-devices`. Every module here
+//! is written for this repository.
+
+mod common;
+
+use capsaicin_verilog_a::graph::{Inputs, Value};
+use capsaicin_verilog_a::{DiagnosticKind, Lowerer, Model};
+
+const ELECTRICAL: &str = "\
+        nature Voltage; units = \"V\"; access = V; abstol = 1e-6; endnature
+        nature Current; units = \"A\"; access = I; abstol = 1e-12; endnature
+        discipline electrical; potential Voltage; flow Current; enddiscipline
+    ";
+
+fn source(body: &str) -> String {
+    format!("{ELECTRICAL}module m(p, n);\n  inout p, n;\n  electrical p, n;\n{body}\nendmodule\n")
+}
+
+fn module(body: &str) -> Model {
+    Lowerer::new()
+        .lower(&common::tree(&source(body)))
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"))
+        .remove(0)
+}
+
+/// The flow out of `p` and its derivative with respect to the branch
+/// voltage, at `volts`.
+fn flow(body: &str, volts: f64) -> (f64, f64) {
+    let mut model = module(body);
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    let probes = [volts];
+    let jacobian = model
+        .jacobian(&Inputs::new(&probes, &parameters, 300.0))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let point = model
+        .operating_point(&Inputs::new(&probes, &parameters, 300.0))
+        .unwrap();
+    let Some(Value::Real(current)) = point.currents[0] else {
+        panic!("a current");
+    };
+    (current, jacobian.conductance[0][0])
+}
+
+fn near(actual: f64, expected: f64, tolerance: f64) {
+    assert!(
+        (actual - expected).abs() <= tolerance * expected.abs().max(1.0),
+        "{actual} is not {expected}"
+    );
+}
+
+/// An exponential clamped to a tangent above 2 and to a floor below -2.
+const CLAMPED: &str = "
+  analog function real clamped;
+    input x, limit;
+    real x, limit;
+    begin
+      if (x > limit)
+        clamped = exp(limit) * (1.0 + x - limit);
+      else if (x < -limit)
+        clamped = 1.0e-3;
+      else
+        clamped = exp(x);
+    end
+  endfunction
+  analog I(p, n) <+ clamped(2.0 * V(p, n), 2.0) + 0.5 * clamped(V(p, n), 2.0);
+";
+
+const INLINED: &str = "
+  analog begin : b
+    real a, c;
+    if (2.0 * V(p, n) > 2.0) a = exp(2.0) * (1.0 + 2.0 * V(p, n) - 2.0);
+    else if (2.0 * V(p, n) < -2.0) a = 1.0e-3;
+    else a = exp(2.0 * V(p, n));
+    if (V(p, n) > 2.0) c = exp(2.0) * (1.0 + V(p, n) - 2.0);
+    else if (V(p, n) < -2.0) c = 1.0e-3;
+    else c = exp(V(p, n));
+    I(p, n) <+ a + 0.5 * c;
+  end
+";
+
+#[test]
+fn a_call_matches_the_inlined_expression_in_every_branch() {
+    // Both arguments clamped high, one high, neither, one low, both low.
+    for volts in [3.0, 1.5, 0.3, -1.5, -3.0] {
+        let (value, derivative) = flow(CLAMPED, volts);
+        let (expected, slope) = flow(INLINED, volts);
+        near(value, expected, 1e-14);
+        near(derivative, slope, 1e-14);
+        let h = 1e-6;
+        let difference = (flow(CLAMPED, volts + h).0 - flow(CLAMPED, volts - h).0) / (2.0 * h);
+        near(derivative, difference, 1e-6);
+    }
+}
+
+#[test]
+fn ddx_differentiates_through_a_call() {
+    let body = "
+      analog function real square; input x; real x; square = x * x; endfunction
+      analog I(p, n) <+ ddx(square(V(p)), V(p));
+    ";
+    let model = module(body);
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    let probes = vec![0.75; model.voltages.len()];
+    let point = model
+        .operating_point(&Inputs::new(&probes, &parameters, 300.0))
+        .unwrap();
+    assert_eq!(point.currents[0], Some(Value::Real(1.5)));
+}
+
+#[test]
+fn each_call_has_its_own_arguments_locals_and_return_value() {
+    // `count` and the return value add to what they start with, which is
+    // zero at every call, and `x` is assigned in the body without changing
+    // the caller's `v`.
+    let body = "
+      analog function real twice;
+        input x; real x; real count;
+        begin
+          count = count + 1.0;
+          x = x * 2.0;
+          twice = twice + x * count;
+        end
+      endfunction
+      analog begin : b
+        real v, first, second;
+        v = V(p, n);
+        first = twice(v);
+        second = twice(10.0 * v);
+        I(p, n) <+ first + 100.0 * second + 10000.0 * v;
+      end
+    ";
+    near(flow(body, 0.25).0, 0.5 + 500.0 + 2500.0, 1e-14);
+}
+
+#[test]
+fn a_function_reads_parameters_loops_converts_and_calls_another() {
+    let body = "
+      parameter real gain = 3.0;
+      analog function integer whole; input x; real x; whole = x; endfunction
+      analog function real scaled;
+        input x, n; real x; integer n;
+        integer i;
+        begin
+          i = 0;
+          while (i < n) begin
+            scaled = scaled + gain * x;
+            i = i + 1;
+          end
+        end
+      endfunction
+      analog function real outer_one;
+        input x; real x;
+        outer_one = later(x) + scaled(x, whole(2.4));
+      endfunction
+      analog function real later; input x; real x; later = x; endfunction
+      analog I(p, n) <+ outer_one(V(p, n));
+    ";
+    let (value, derivative) = flow(body, 0.5);
+    near(value, 0.5 + 2.0 * 3.0 * 0.5, 1e-14);
+    near(derivative, 7.0, 1e-14);
+}
+
+#[test]
+fn a_function_in_an_untaken_operand_does_not_check_its_statements() {
+    let body = "
+      analog function integer inverse;
+        input d; integer d;
+        inverse = 12 / d;
+      endfunction
+      analog begin : b
+        integer d, x, y;
+        d = V(p, n);
+        x = (d != 0) ? inverse(d) : 7;
+        y = d != 0 && inverse(d) > 0;
+        I(p, n) <+ x + 100 * y;
+      end
+    ";
+    near(flow(body, 0.0).0, 7.0, 1e-14);
+    near(flow(body, 4.0).0, 103.0, 1e-14);
+}
+
+/// The diagnostics of `body`, as kind and message.
+fn refused(body: &str) -> Vec<(DiagnosticKind, String)> {
+    let diagnostics = Lowerer::new()
+        .lower(&common::tree(&source(body)))
+        .expect_err("diagnostics");
+    let printed = diagnostics.to_string();
+    assert!(printed.contains("<string>:"), "a location: {printed}");
+    diagnostics
+        .iter()
+        .map(|d| (d.kind, d.message.clone()))
+        .collect()
+}
+
+#[track_caller]
+fn one(body: &str, kind: DiagnosticKind, message: &str) {
+    let found = refused(body);
+    assert!(
+        found.len() == 1 && found[0].0 == kind && found[0].1.contains(message),
+        "{found:?}"
+    );
+}
+
+/// A function `f` of one real argument with `statement` as its body, and a
+/// call of it.
+fn with_body(statement: &str) -> String {
+    format!(
+        "real outside; analog function real f; input x; real x; {statement} endfunction\n\
+         analog I(p, n) <+ f(V(p, n));"
+    )
+}
+
+#[test]
+fn recursion_is_refused() {
+    one(
+        &with_body("f = f(x);"),
+        DiagnosticKind::UnsupportedOperation,
+        "calls itself (f -> f)",
+    );
+    let found = refused(
+        "analog function real g; input x; real x; g = h(x); endfunction
+         analog function real h; input x; real x; h = g(x); endfunction",
+    );
+    assert!(
+        found
+            .iter()
+            .all(|(_, message)| message.contains("recursion is not permitted")),
+        "{found:?}"
+    );
+    assert!(found[0].1.contains("g -> h -> g"), "{found:?}");
+}
+
+#[test]
+fn an_unknown_function_and_a_wrong_argument_count_are_refused() {
+    one(
+        "analog I(p, n) <+ nothing(1.0);",
+        DiagnosticKind::UnknownSymbol,
+        "'nothing'",
+    );
+    one(
+        &with_body("f = nothing(x);"),
+        DiagnosticKind::UnknownSymbol,
+        "'nothing' is not a declared function",
+    );
+    one(
+        "analog function real f; input x; real x; f = x; endfunction
+         analog I(p, n) <+ f(1.0, 2.0);",
+        DiagnosticKind::InvalidType,
+        "takes 1 argument, 2 given",
+    );
+}
+
+#[test]
+fn what_an_analog_function_cannot_hold_is_refused_even_when_it_is_not_called() {
+    for (statement, message) in [
+        ("f = ddt(x);", "'ddt' cannot stand in an analog function"),
+        (
+            "f = ddx(x, V(p));",
+            "'ddx' cannot stand in an analog function",
+        ),
+        (
+            "f = white_noise(x);",
+            "'white_noise' cannot stand in an analog function",
+        ),
+        ("I(p, n) <+ x;", "a contribution cannot stand"),
+        ("f = V(p, n);", "cannot use an access function"),
+        ("begin : named f = x; end", "a named block cannot stand"),
+        ("f = outside;", "'outside' is not declared in the function"),
+        ("outside = x;", "'outside' is not declared"),
+    ] {
+        let body = format!(
+            "real outside; analog function real f; input x; real x; {statement} endfunction"
+        );
+        let found = refused(&body);
+        assert!(
+            found.len() == 1 && found[0].1.contains(message),
+            "{statement}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_bad_declaration_is_refused() {
+    one(
+        "analog function real f; input x; f = 1.0; endfunction",
+        DiagnosticKind::InvalidDeclaration,
+        "has no 'real' or 'integer' declaration",
+    );
+    one(
+        "analog function real f; real x; f = 1.0; endfunction",
+        DiagnosticKind::InvalidDeclaration,
+        "declares no argument",
+    );
+    one(
+        "analog function real f; input x; real x; parameter real k = 1.0; f = x; endfunction",
+        DiagnosticKind::UnsupportedOperation,
+        "a parameter declared in an analog function",
+    );
+    one(
+        "analog function real V; input x; real x; V = x; endfunction",
+        DiagnosticKind::DuplicateSymbol,
+        "access function",
+    );
+    one(
+        "analog function real f; input x; real x; f = x; endfunction
+         parameter real k = f(1.0);",
+        DiagnosticKind::InvalidDeclaration,
+        "not supported there",
+    );
+}

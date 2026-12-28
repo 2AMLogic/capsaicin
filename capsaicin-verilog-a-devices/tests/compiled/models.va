@@ -1,6 +1,7 @@
 `include "flow_reads.va"
 `include "loop_flow.va"
 `include "probe_guards.va"
+`include "functions.va"
 
 // Exercise two independent derivatives and a module name containing braces.
 module \transfer{probe} (p, n, t);

@@ -171,6 +171,7 @@ pub enum Item {
     Declaration(Declaration),
     Alias(AliasDeclaration),
     Analog(AnalogBlock),
+    Function(AnalogFunction),
 }
 
 impl Item {
@@ -183,6 +184,7 @@ impl Item {
             Item::Declaration(declaration) => declaration.site(),
             Item::Alias(alias) => &alias.site,
             Item::Analog(analog) => &analog.site,
+            Item::Function(function) => &function.site,
         }
     }
 }
@@ -431,6 +433,27 @@ pub enum VariableType {
 pub struct Variable {
     pub name: Name,
     pub initial: Option<Expr>,
+}
+
+/// `analog function ... endfunction`: a user-defined analog function (LRM
+/// 4.7.1). Only `input` arguments are in the subset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalogFunction {
+    pub attributes: Vec<Attribute>,
+    /// The type written before the name; a function with none returns a
+    /// `real` (LRM 4.7.1).
+    pub r#type: Option<VariableType>,
+    pub name: Name,
+    /// The names the `input` declarations list, in the order the arguments
+    /// of a call are assigned to them (LRM 4.7.3).
+    pub inputs: Vec<Name>,
+    /// The parameter and variable declarations, which give the arguments
+    /// their types and declare the locals.
+    pub declarations: Vec<Declaration>,
+    /// The one statement of the function.
+    pub body: Statement,
+    /// From `analog` to `endfunction`.
+    pub site: Site,
 }
 
 /// `analog`, with the statement that follows it (LRM 5.2).

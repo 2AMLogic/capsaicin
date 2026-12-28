@@ -41,16 +41,16 @@
 //!
 //! [`docs/sources.md`]: https://github.com/2AMLogic/capsaicin/blob/main/docs/sources.md
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
 use crate::ast::{
-    AliasDeclaration, AliasTarget, Aspect, Attribute, BinaryOp, Block, BranchDeclaration, Callee,
-    Declaration, Description, Direction, DisciplineItem, Expr, ExprKind, IfStatement, Item, Module,
-    Name, NetDeclaration, ParameterAssignment, ParameterDeclaration, ParameterKeyword,
-    ParameterType, Parent, PortDeclaration, RangeKeyword, Site, Statement, StatementKind,
-    SyntaxTree, Terminal, UnaryOp, ValueRange, VariableType,
+    AliasDeclaration, AliasTarget, AnalogFunction, Aspect, Attribute, BinaryOp, Block,
+    BranchDeclaration, Callee, Declaration, Description, Direction, DisciplineItem, Expr, ExprKind,
+    IfStatement, Item, Module, Name, NetDeclaration, ParameterAssignment, ParameterDeclaration,
+    ParameterKeyword, ParameterType, Parent, PortDeclaration, RangeKeyword, Site, Statement,
+    StatementKind, SyntaxTree, Terminal, UnaryOp, ValueRange, VariableType,
 };
 use crate::derivative::{DerivativeError, Derivatives};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
@@ -600,6 +600,14 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// Whether `name` is the access function of a discipline's nature, or of
+    /// any nature.
+    fn is_access_function(&self, name: &str) -> bool {
+        self.natures
+            .iter()
+            .any(|nature| nature.access.as_deref() == Some(name))
+    }
+
     fn nature(&self, name: &str) -> Option<usize> {
         self.natures.iter().position(|n| n.name == name)
     }
@@ -638,6 +646,8 @@ enum Binding {
     /// equations of the module (LRM 3.4.7). The alias it names is in
     /// [`Model::aliases`] once resolved.
     Alias,
+    /// A user-defined analog function (LRM 4.7).
+    Function,
     Variable {
         index: usize,
         value: VariableValue,
@@ -653,6 +663,13 @@ struct VariableValue {
     /// Every path to this point has assigned the variable in this evaluation.
     assigned: bool,
 }
+
+/// The most function calls one inside another that are expanded.
+const MAX_CALL_DEPTH: usize = 64;
+
+/// The most function calls expanded for one analog block, or in checking one
+/// function: each call copies the body, so calls of calls multiply.
+const MAX_CALLS: usize = 10_000;
 
 /// A resolved numeric expression. Type checking and control flow still use
 /// its type and constancy when an operation has no graph representation.
@@ -1314,6 +1331,12 @@ struct ModelRun<'a, 'b> {
     quiet: bool,
     /// The symbolic derivatives built for the `ddx` calls so far.
     derivatives: Derivatives,
+    /// The analog functions of the module, by name.
+    functions: HashMap<String, Arc<AnalogFunction>>,
+    /// The functions whose bodies are being expanded, outermost first.
+    calls: Vec<String>,
+    /// The calls expanded so far, against [`MAX_CALLS`].
+    expanded: usize,
 }
 
 /// A `while` loop whose body is being lowered.
@@ -1410,6 +1433,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             potential_sources: HashSet::new(),
             quiet: false,
             derivatives: Derivatives::new(),
+            functions: HashMap::new(),
+            calls: Vec::new(),
+            expanded: 0,
         }
     }
 
@@ -1557,6 +1583,19 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
         }
         this.check_ports(module);
+        // A function can be called before it is declared, so every name is
+        // declared before any body is read.
+        let functions: Vec<_> = module
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Function(function) => Some(Arc::new(function.clone())),
+                _ => None,
+            })
+            .collect();
+        for function in &functions {
+            this.declare_function(function);
+        }
         // Attributes of ports and nets are checked here, in source order, so
         // that they see the parameters declared before them.
         for item in &module.items {
@@ -1570,6 +1609,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
         }
         this.resolve_aliases();
+        for function in &functions {
+            this.check_function(function);
+        }
         // Block names are declared before any statement of their scope
         // resolves a name.
         for item in &module.items {
@@ -2594,7 +2636,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                             value: VariableValue {
                                 number,
                                 last_write: 0,
-                                assigned: false,
+                                // A function starts again at every call, so
+                                // nothing is retained for a read to see.
+                                assigned: !self.calls.is_empty(),
                             },
                         },
                     );
@@ -2809,6 +2853,13 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     fn block(&mut self, block: &Block) {
+        if let Some(name) = block.name.as_ref().filter(|_| !self.calls.is_empty()) {
+            self.report(
+                DiagnosticKind::UnsupportedOperation,
+                &name.site,
+                "a named block cannot stand in an analog function (LRM 4.7.1)",
+            );
+        }
         let scope = block.name.is_some() || !block.declarations.is_empty();
         if scope {
             self.marks.push(self.names.len());
@@ -2849,15 +2900,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 if let Some(node) = number.node {
                     self.check_statement(node);
                 }
-                self.variables[index].writes += 1;
-                self.names[position].1 = Binding::Variable {
-                    index,
-                    value: VariableValue {
-                        number,
-                        last_write: self.variables[index].writes,
-                        assigned: true,
-                    },
-                };
+                self.assign(position, index, number);
                 return;
             }
             Some((_, Binding::Parameter(_))) => self.report(
@@ -2882,6 +2925,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 &name.site,
                 format!("'{}' is a named block and cannot be assigned", name.text),
             ),
+            Some((_, Binding::Function)) => self.report(
+                DiagnosticKind::InvalidType,
+                &name.site,
+                format!(
+                    "'{}' is an analog function and cannot be assigned",
+                    name.text
+                ),
+            ),
             Some((_, Binding::Net(_) | Binding::Branch(_))) => self.report(
                 DiagnosticKind::InvalidType,
                 &name.site,
@@ -2901,6 +2952,15 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     fn contribution(&mut self, target: &Expr, value: &Expr, site: &Site) {
+        if !self.calls.is_empty() {
+            self.report(
+                DiagnosticKind::UnsupportedOperation,
+                site,
+                "a contribution cannot stand in an analog function (LRM 4.7.1)",
+            );
+            self.resolve(value, None);
+            return;
+        }
         let access = self.contribution_target(target, value, site);
         let node = self.expression_for(value, Some(Type::Real));
         let (Some(access), Some(node)) = (access, node) else {
@@ -3713,8 +3773,16 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             ExprKind::Binary(op, left, right) => {
                 let mixed =
                     matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) && mixes_truth(left, right);
+                let guarded = matches!(op, BinaryOp::LogicalAnd | BinaryOp::LogicalOr)
+                    && self.calls_function(right);
                 let left = self.resolve(left, None);
-                let right = self.resolve(right, None);
+                let right = match left.and_then(|left| left.node).filter(|_| guarded) {
+                    Some(test) => {
+                        let when = *op == BinaryOp::LogicalAnd;
+                        self.resolve_when(test, when, right)
+                    }
+                    None => self.resolve(right, None),
+                };
                 let (left, right) = (left?, right?);
                 if mixed && left.ty == Type::Integer && right.ty == Type::Integer {
                     self.report(
@@ -3733,8 +3801,19 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 let condition = self.resolve(condition, None);
                 let nonconstant = condition.is_none_or(|c| !c.constant);
                 self.conditionals += usize::from(nonconstant);
-                let then = self.resolve(then_arm, None);
-                let otherwise = self.resolve(otherwise_arm, None);
+                let test = condition.and_then(|condition| condition.node).filter(|_| {
+                    self.calls_function(then_arm) || self.calls_function(otherwise_arm)
+                });
+                let (then, otherwise) = match test {
+                    Some(test) => (
+                        self.resolve_when(test, true, then_arm),
+                        self.resolve_when(test, false, otherwise_arm),
+                    ),
+                    None => (
+                        self.resolve(then_arm, None),
+                        self.resolve(otherwise_arm, None),
+                    ),
+                };
                 self.conditionals -= usize::from(nonconstant);
                 let (condition, then, otherwise) = (condition?, then?, otherwise?);
                 let integers = then.ty == Type::Integer && otherwise.ty == Type::Integer;
@@ -3775,6 +3854,282 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
         }
         Some(number)
+    }
+
+    // ---- analog functions ----
+
+    fn declare_function(&mut self, function: &Arc<AnalogFunction>) {
+        let name = &function.name;
+        if self.run.is_access_function(&name.text) {
+            self.report(
+                DiagnosticKind::DuplicateSymbol,
+                &name.site,
+                format!(
+                    "'{}' is the access function of a nature, and an analog function cannot take its name",
+                    name.text
+                ),
+            );
+            return;
+        }
+        self.declare_name(name, Binding::Function);
+        self.functions
+            .entry(name.text.clone())
+            .or_insert_with(|| Arc::clone(function));
+    }
+
+    /// Lowers the body of a function once, on arguments of zero, and keeps
+    /// nothing but its diagnostics, so that a function no statement calls is
+    /// checked too.
+    fn check_function(&mut self, function: &AnalogFunction) {
+        self.check_attributes(&function.attributes);
+        let saved = self.checkpoint();
+        let zero = self.zero(Type::Real, &function.site);
+        let zero = Number::from_node(&self.model.graph, zero);
+        self.expanded = 0;
+        let arguments = vec![Some(zero); function.inputs.len()];
+        self.expand(function, &arguments, &function.name.site);
+        self.expanded = 0;
+        self.restore(saved);
+    }
+
+    /// Whether `expr` calls an analog function anywhere in it.
+    fn calls_function(&self, expr: &Expr) -> bool {
+        if self.functions.is_empty() {
+            return false;
+        }
+        let mut found = false;
+        expr.walk(&mut |expr| {
+            if let ExprKind::Call(call) = &expr.kind {
+                if let Callee::Identifier(name) = &call.callee {
+                    found |= self.functions.contains_key(&name.text);
+                }
+            }
+        });
+        found
+    }
+
+    /// Resolves an operand that is evaluated only when `test` is `when`, so
+    /// that the statements of a function it calls are checked only then.
+    fn resolve_when(&mut self, test: NodeId, when: bool, expr: &Expr) -> Option<Number> {
+        let before = self.guard;
+        let test = if when {
+            test
+        } else {
+            self.model.graph.push(
+                NodeKind::Unary(UnaryOp::LogicalNot, test),
+                Type::Integer,
+                expr.site.clone(),
+            )
+        };
+        self.guard = Some(self.extend_guard(before, test, &expr.site));
+        let number = self.resolve(expr, None);
+        self.guard = before;
+        number
+    }
+
+    fn function_call(
+        &mut self,
+        function: &AnalogFunction,
+        arguments: &[Expr],
+        site: &Site,
+    ) -> Option<Number> {
+        let name = &function.name.text;
+        // The arguments belong to the caller, and resolve in its scope.
+        let values: Vec<_> = arguments
+            .iter()
+            .map(|argument| self.resolve(argument, None))
+            .collect();
+        if let Some(what) = self.constant {
+            self.report(
+                DiagnosticKind::InvalidDeclaration,
+                site,
+                format!("{what} must be a constant expression: a call of the analog function '{name}' is not supported there"),
+            );
+            return None;
+        }
+        let expected = function.inputs.len();
+        if values.len() != expected {
+            self.report(
+                DiagnosticKind::InvalidType,
+                site,
+                format!(
+                    "the analog function '{name}' takes {expected} argument{}, {} given",
+                    if expected == 1 { "" } else { "s" },
+                    values.len()
+                ),
+            );
+            return None;
+        }
+        self.expand(function, &values, site)
+    }
+
+    /// Inlines one call: the body is lowered as statements in a scope of its
+    /// own, which holds the functions and parameters of the module, the
+    /// return variable, the arguments and the locals. Every call starts
+    /// again from zero, and the value of the return variable after the body
+    /// is the value of the call (LRM 4.7.2.1).
+    fn expand(
+        &mut self,
+        function: &AnalogFunction,
+        arguments: &[Option<Number>],
+        site: &Site,
+    ) -> Option<Number> {
+        let name = &function.name.text;
+        if self.calls.contains(name) {
+            let mut path = self.calls.clone();
+            path.push(name.clone());
+            self.report(
+                DiagnosticKind::UnsupportedOperation,
+                site,
+                format!(
+                    "the analog function '{name}' calls itself ({}): recursion is not permitted (LRM 4.7.3)",
+                    path.join(" -> ")
+                ),
+            );
+            return None;
+        }
+        self.expanded += 1;
+        if self.calls.len() >= MAX_CALL_DEPTH || self.expanded > MAX_CALLS {
+            self.report(
+                DiagnosticKind::NestingTooDeep,
+                site,
+                format!(
+                    "the calls of analog functions expand past {MAX_CALL_DEPTH} levels or {MAX_CALLS} calls"
+                ),
+            );
+            return None;
+        }
+
+        // The scope of the function: of the names around the call, only the
+        // functions and the parameters of the module are visible in it.
+        let module_end = self.marks.first().copied().unwrap_or(self.names.len());
+        let visible = self.names[..module_end]
+            .iter()
+            .filter(|(_, binding)| matches!(binding, Binding::Function | Binding::Parameter(_)))
+            .cloned()
+            .collect();
+        let outer_names = std::mem::replace(&mut self.names, visible);
+        // A function body called from a function body sees the same module
+        // names, which stand before the first mark of the outer body.
+        let saved_marks = std::mem::take(&mut self.marks);
+        self.marks.push(self.names.len());
+        self.calls.push(name.clone());
+
+        let ty = match function.r#type {
+            Some(VariableType::Integer) => Type::Integer,
+            Some(VariableType::Real) | None => Type::Real,
+        };
+        let zero = self.zero(ty, &function.name.site);
+        let zero = Number::from_node(&self.model.graph, zero);
+        let result = self.local(&function.name, zero);
+        for declaration in &function.declarations {
+            match declaration {
+                Declaration::Parameter(parameter) => self.report(
+                    DiagnosticKind::UnsupportedOperation,
+                    &parameter.site,
+                    "a parameter declared in an analog function is not supported",
+                ),
+                Declaration::Variables(_) => self.declaration(declaration, true),
+            }
+        }
+        if function.inputs.is_empty() {
+            self.report(
+                DiagnosticKind::InvalidDeclaration,
+                &function.name.site,
+                format!("the analog function '{name}' declares no argument (LRM 4.7.1)"),
+            );
+        }
+        let mut listed = HashSet::new();
+        for (index, input) in function.inputs.iter().enumerate() {
+            if !listed.insert(input.text.as_str()) || input.text == *name {
+                self.report(
+                    DiagnosticKind::DuplicateSymbol,
+                    &input.site,
+                    format!("'{}' is declared twice in one scope", input.text),
+                );
+                continue;
+            }
+            let position = self.names.iter().rposition(|(text, binding)| {
+                *text == input.text && matches!(binding, Binding::Variable { .. })
+            });
+            let Some(position) = position else {
+                self.report(
+                    DiagnosticKind::InvalidDeclaration,
+                    &input.site,
+                    format!(
+                        "the argument '{}' has no 'real' or 'integer' declaration (LRM 4.7.1)",
+                        input.text
+                    ),
+                );
+                continue;
+            };
+            let Binding::Variable {
+                index: variable,
+                value,
+            } = self.names[position].1
+            else {
+                unreachable!("the position of a variable");
+            };
+            let ty = value.number.ty;
+            let argument = arguments
+                .get(index)
+                .copied()
+                .flatten()
+                .unwrap_or(Number::unlowered(ty, false))
+                .map(ty, |node| self.converted(node, ty, &input.site));
+            if let Some(node) = argument.node {
+                self.check_statement(node);
+            }
+            self.assign(position, variable, argument);
+        }
+        self.declare_block_names(&function.body);
+        self.statement(&function.body);
+        let value = match self.names[result].1 {
+            Binding::Variable { value, .. } => value.number,
+            _ => unreachable!("the return variable stays in scope"),
+        };
+
+        self.calls.pop();
+        self.marks = saved_marks;
+        self.names = outer_names;
+        Some(value)
+    }
+
+    /// Declares a variable that holds `number` from its declaration on, and
+    /// returns where its binding stands in `names`.
+    fn local(&mut self, name: &Name, number: Number) -> usize {
+        let index = self.variables.len();
+        self.variables.push(VariableUsage {
+            name: name.text.clone(),
+            writes: 0,
+            read_before_write: None,
+        });
+        let position = self.names.len();
+        self.declare_name(
+            name,
+            Binding::Variable {
+                index,
+                value: VariableValue {
+                    number,
+                    last_write: 0,
+                    assigned: true,
+                },
+            },
+        );
+        position
+    }
+
+    /// Writes `number` to the variable whose binding stands at `position`.
+    fn assign(&mut self, position: usize, index: usize, number: Number) {
+        self.variables[index].writes += 1;
+        self.names[position].1 = Binding::Variable {
+            index,
+            value: VariableValue {
+                number,
+                last_write: self.variables[index].writes,
+                assigned: true,
+            },
+        };
     }
 
     /// The value of a name in an expression: a variable's current node or
@@ -3823,6 +4178,17 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 );
                 None
             }
+            Some(Binding::Function) => {
+                self.report(
+                    DiagnosticKind::InvalidType,
+                    site,
+                    format!(
+                        "'{}' is an analog function: call it with its arguments",
+                        name.text
+                    ),
+                );
+                None
+            }
             Some(Binding::Alias) => {
                 self.report(
                     DiagnosticKind::InvalidType,
@@ -3842,6 +4208,17 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     format!(
                         "'{}' is a net or a branch: read it through an access function, as V({})",
                         name.text, name.text
+                    ),
+                );
+                None
+            }
+            None if !self.calls.is_empty() => {
+                self.report(
+                    DiagnosticKind::UnknownSymbol,
+                    site,
+                    format!(
+                        "'{}' is not declared in the function: it can name only its arguments, its locals and the parameters of the module (LRM 4.7.1)",
+                        name.text
                     ),
                 );
                 None
@@ -3866,6 +4243,47 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     fn call(&mut self, call: &crate::ast::Call, site: &Site) -> Option<Number> {
+        if let Callee::Identifier(name) = &call.callee {
+            if let Some(function) = self.functions.get(&name.text).cloned() {
+                return self.function_call(&function, &call.arguments, site);
+            }
+        }
+        if !self.calls.is_empty() {
+            let access = match &call.callee {
+                Callee::Identifier(name) => {
+                    let name = name.text.as_str();
+                    if !self.run.is_access_function(name) {
+                        self.report(
+                            DiagnosticKind::UnknownSymbol,
+                            site,
+                            format!("'{name}' is not a declared function"),
+                        );
+                        return None;
+                    }
+                    true
+                }
+                Callee::Keyword(word) => matches!(*word, "potential" | "flow"),
+                Callee::System(_) => false,
+            };
+            if access {
+                self.report(
+                    DiagnosticKind::UnsupportedOperation,
+                    site,
+                    "an analog function cannot use an access function (LRM 4.7.1)",
+                );
+                return None;
+            }
+            if let Callee::Keyword(word) = &call.callee {
+                if function_of(word).is_none() {
+                    self.report(
+                        DiagnosticKind::UnsupportedOperation,
+                        site,
+                        format!("'{word}' cannot stand in an analog function: it takes no analog operator or noise source (LRM 4.7.1)"),
+                    );
+                    return None;
+                }
+            }
+        }
         match &call.callee {
             Callee::Identifier(_) | Callee::Keyword("potential" | "flow") => {
                 let access = self.access(&call.callee, &call.arguments, site, false)?;

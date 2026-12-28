@@ -46,6 +46,11 @@ fn execute_freshly_emitted_devices() {
             include_str!("compiled/flow_reads.expected"),
         ),
         ("loop_flow.va", include_str!("compiled/loop_flow.va")),
+        ("functions.va", include_str!("compiled/functions.va")),
+        (
+            "functions.expected",
+            include_str!("compiled/functions.expected"),
+        ),
         ("probe_guards.va", include_str!("compiled/probe_guards.va")),
     ] {
         fs::write(fixtures.join(name), contents).unwrap();
@@ -120,6 +125,7 @@ fn execute_freshly_emitted_devices() {
         ("transconductance", "transconductance"),
         ("charged_slope", "charged_slope"),
         ("slopes", "slopes"),
+        ("called", "called"),
         ("scaled_slope", "scaled_slope"),
     ] {
         let mut command = cargo();

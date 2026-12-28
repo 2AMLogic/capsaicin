@@ -30,6 +30,7 @@ pub mod count_check;
 pub mod carried_probe;
 pub mod discarded_sum;
 pub mod body_only;
+pub mod called;
 pub mod discarded_loop_read;
 pub mod discarded_read;
 pub mod loop_inputs;
@@ -2256,5 +2257,60 @@ fn simulation_parameters_follow_the_iterations_each_lane_executes() {
             assert_eq!(charges.charge(0, 2), 17.0);
             assert_eq!(charges.capacitance(0, 0, 2), 4.0);
         }
+    }
+}
+
+/// Currents from ngspice 47 and OpenVAF-r v24.0.2mob (functions.sp), and the block of
+/// a module that calls analog functions against the graph.
+#[test]
+fn analog_function_calls_match_the_oracle_and_the_graph() {
+    use called::{Called, CalledInstance};
+    let rows: Vec<[f64; 2]> = include_str!("../fixtures/functions.expected")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            line.split_whitespace()
+                .map(|value| value.parse().unwrap())
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(rows.len(), 5);
+    let instances: Vec<_> = rows
+        .iter()
+        .map(|_| CalledInstance::bind(300.15, &[]).unwrap())
+        .collect();
+    let block = Called::from_instances(&instances).unwrap();
+    let lanes: Vec<[f64; 2]> = rows.iter().map(|&[volts, _]| [volts, 0.0]).collect();
+    let lanes: Vec<&[f64]> = lanes.iter().map(|lane| lane.as_slice()).collect();
+    let source = Preprocessor::new(Config::default(), Box::new(FsProvider))
+        .preprocess_file("fixtures/functions.va")
+        .unwrap();
+    let tree = Parser::default().parse(source).unwrap();
+    let mut model = Lowerer::new().lower(&tree).unwrap().remove(0);
+    let parameters = model.parameter_values(300.15, &[]).unwrap();
+    // The product rule through the loop sums its terms in another order.
+    compare_to(
+        &mut model,
+        &block,
+        &lanes,
+        &vec![parameters; rows.len()],
+        Constants::LRM,
+        1e-14,
+    );
+    let voltages: Vec<f64> = rows
+        .iter()
+        .map(|row| row[0])
+        .chain(rows.iter().map(|_| 0.0))
+        .collect();
+    let mut out = Linearized::new(2, rows.len());
+    block.evaluate(&voltages, 0.0, &mut out);
+    for (lane, &[volts, expected]) in rows.iter().enumerate() {
+        let actual = out.current(0, lane);
+        assert!(
+            (actual - expected).abs() <= 1e-12 * expected.abs(),
+            "at {volts} V: {actual:e} against ngspice {expected:e}"
+        );
     }
 }
