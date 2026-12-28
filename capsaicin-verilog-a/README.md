@@ -13,11 +13,11 @@ expressions with their calls; and resolves the names of each module
 against its natures, disciplines, nets, branches, parameters and
 variables, and lowers its analog block to a typed expression graph whose
 inputs include branch voltages, parameters, temperature, the instance
-multiplier and simulation parameters. The quasi-static PSP 103.8.2
-parses and resolves, and its `ddx` calls and stress-scaling `while` loop
-lower. A diagnostic names each remaining construct, including zero
-potential contributions. Every node of the tree and of the graph
-carries its first and last token, so a
+multiplier, override flags and simulation parameters. The quasi-static
+PSP 103.8.2 parses, resolves and lowers: its `ddx` calls become symbolic
+derivatives, its noise sources evaluate to zero outside noise analysis,
+and its stress-scaling `while` loop lowers to a loop of the graph.
+Every node of the tree and of the graph carries its first and last token, so a
 construct that an include or a macro expansion split across files is still
 located. It has no dependencies.
 
@@ -122,12 +122,12 @@ to a typed expression graph, the input to automatic differentiation. The
 access functions come from the `access` attribute of the natures a
 discipline binds, never from the spelling; integer and real arithmetic
 stay apart; each assignment binds a new node, so a contribution has the
-value current at its statement. A `ddt` is an explicit node. At an
-operating point the model evaluates the executed statements in source
-order. Reads that need a variable's value from a previous evaluation
-receive a diagnostic. A `while` loop runs its body while its condition is
-true, at most `MAX_LOOP_ITERATIONS` times, and carries the variables the
-body assigns from one iteration to the next.
+value current at its statement. A `ddt` is an explicit node, and the
+inputs are explicit. At an operating point the model evaluates the executed
+statements in source order. Reads that need a variable's value from a
+previous evaluation receive a diagnostic. A `while` loop runs its body while
+its condition is true, at most `MAX_LOOP_ITERATIONS` times, and carries the
+variables the body assigns from one iteration to the next.
 
 ```rust
 # use capsaicin_verilog_a::graph::{Inputs, NodeKind, Value};
@@ -159,11 +159,11 @@ assert!(matches!(resistor.graph.node(resistor.contributions[0].value).kind, Node
 # }
 ```
 
-Every construct the parser accepts is lowered or diagnosed: a flow read in
-an expression, a contribution to a potential, an analog operator other
-than `ddt`, a name that is no access function and a parameter default that
-is not a constant expression each have their own kind, with the position of
-the token and the notes of the macro invocations that led there.
+A flow read uses the branch equation for the current evaluation before
+instance scaling. The final source type determines whether a zero
+potential contribution shorts its two nodes in a given instance.
+Flow reads that depend on an implicit equation and topology that can
+change during simulation produce positioned diagnostics.
 
 The model is then differentiated. Each branch flow and each net current is
 split into a resistive part and a charge, `g + ddt(q)`, and the Jacobian

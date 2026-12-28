@@ -1,0 +1,128 @@
+`include "disciplines.va"
+
+// Binding can decide the outer guard before the bias for the inner one exists.
+module mixed_check(p, n);
+  inout p, n;
+  electrical p, n, x;
+  parameter integer en = 0, connected = 1;
+  real y;
+  analog begin
+    if (en) begin
+      if (connected) V(x, p) <+ 0;
+      if (V(p, n) > 0) y = sqrt(V(x, n));
+    end
+    I(p, n) <+ V(p, n)/1k;
+  end
+endmodule
+
+module loop_check(p, n);
+  inout p, n;
+  electrical p, n, x;
+  parameter integer en = 0, connected = 1, skip = 0;
+  real y;
+  integer i;
+  analog begin
+    if (en && connected) V(x, p) <+ 0;
+    i = 0;
+    while (!(skip || i >= 2)) begin
+      if (en) y = sqrt(V(x, n));
+      i = i + 1;
+    end
+    I(p, n) <+ V(p, n)/1k;
+  end
+endmodule
+
+module thermal_probe(p, n);
+  inout p, n;
+  electrical p, n, x;
+  analog begin
+    V(x, p) <+ 0;
+    I(p, n) <+ ($vt > 0.0) ? V(x, n)/1k : 0.0;
+  end
+endmodule
+
+module count_check(p, n);
+  inout p, n;
+  electrical p, n, x;
+  parameter integer count = 0, start = 0, connected = 1;
+  integer i;
+  real y;
+  analog begin
+    if (count > 0 && connected) V(x,p) <+ 0;
+    i = start;
+    while (i < count) begin
+      y = sqrt(V(x,n));
+      i = i + 1;
+    end
+    I(p,n) <+ V(p,n)/1k;
+  end
+endmodule
+
+module discarded_loop_read(p, n);
+  inout p, n;
+  electrical p, n, x;
+  integer i;
+  real unused_carry;
+  analog begin
+    i = 0;
+    unused_carry = 0.0;
+    while (i < 2) begin : iteration
+      real unused;
+      unused = V(x);
+      // Its guard can fail even though no equation reads the carried value.
+      if (sqrt(V(p,n)) > 0) unused_carry = unused_carry + V(x);
+      i = i + 1;
+    end
+    I(p,n) <+ i*V(p,n)/2k;
+  end
+endmodule
+
+// The current uses the loop's result, including its initial voltage on zero trips.
+module carried_probe(p, n);
+  inout p, n;
+  electrical p, n, x;
+  parameter integer count = 0, connected = 1;
+  integer i;
+  real held;
+  analog begin
+    if (connected) V(x,p) <+ 0;
+    held = V(x,n);
+    i = 0;
+    while (i < count) begin
+      held = held + 1.0;
+      i = i + 1;
+    end
+    I(p,n) <+ held/1k;
+  end
+endmodule
+
+// The sum is discarded: only the square root in it can be in error.
+module discarded_sum(p, n);
+  inout p, n;
+  electrical p, n, x;
+  real tmp;
+  analog begin
+    tmp = sqrt(V(p,n)) + V(x);
+    I(p,n) <+ V(p,n)/1k;
+  end
+endmodule
+
+// The entry value is used by the body alone, so zero trips read nothing.
+module body_only(p, n);
+  inout p, n;
+  electrical p, n, x;
+  parameter integer en = 0, connected = 1;
+  real held, y;
+  integer i;
+  analog begin
+    if (en && connected) V(x,p) <+ 0;
+    held = V(x,n);
+    i = 0;
+    while (i < en) begin
+      y = sqrt(held);
+      held = held + 1;
+      i = i + 1;
+    end
+    I(p,n) <+ V(p,n)/1k;
+  end
+endmodule

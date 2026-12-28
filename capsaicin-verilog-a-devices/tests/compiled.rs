@@ -39,6 +39,17 @@ fn execute_freshly_emitted_devices() {
         fixtures.join("disciplines.va"),
     )
     .unwrap();
+    for (name, contents) in [
+        ("flow_reads.va", include_str!("compiled/flow_reads.va")),
+        (
+            "flow_reads.expected",
+            include_str!("compiled/flow_reads.expected"),
+        ),
+        ("loop_flow.va", include_str!("compiled/loop_flow.va")),
+        ("probe_guards.va", include_str!("compiled/probe_guards.va")),
+    ] {
+        fs::write(fixtures.join(name), contents).unwrap();
+    }
     // Both the include path and define are required to read these modules.
     let source = "test's\nmodels.va";
     fs::write(
@@ -79,6 +90,26 @@ fn execute_freshly_emitted_devices() {
         ("product", "product"),
         ("powerlaw", "powerlaw"),
         ("logarithm", "logarithm"),
+        ("bypass", "bypass"),
+        ("switch_back", "switch_back"),
+        ("local_short", "local_short"),
+        ("off_short", "off_short"),
+        ("checked_short", "checked_short"),
+        ("guarded_check", "guarded_check"),
+        ("mixed_check", "mixed_check"),
+        ("loop_check", "loop_check"),
+        ("thermal_probe", "thermal_probe"),
+        ("count_check", "count_check"),
+        ("carried_probe", "carried_probe"),
+        ("discarded_sum", "discarded_sum"),
+        ("body_only", "body_only"),
+        ("discarded_loop_read", "discarded_loop_read"),
+        ("discarded_read", "discarded_read"),
+        ("flow_reads", "flow_reads"),
+        ("loop_flow", "loop_flow"),
+        ("declared_loop_flow", "declared_loop_flow"),
+        ("series", "series"),
+        ("sense", "sense"),
         ("loop_inputs", "loop_inputs"),
         ("summer", "summer"),
         ("halver", "halver"),

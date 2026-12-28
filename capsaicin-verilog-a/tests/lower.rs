@@ -1768,6 +1768,175 @@ fn an_alias_resolves_to_its_parameter_whichever_is_declared_first() {
     assert_eq!(real(&values(&model, &[1.0], 300.0)[flow.index()]), 1.0);
 }
 
+/// A flow read sees the branch's complete equation for the evaluation,
+/// signed as the branch is directed and independent of parallel branches.
+/// Tolerance: 1e-12 relative.
+#[test]
+fn a_flow_read_finds_its_branchs_retained_flow_alone() {
+    let model = module(
+        "branch (p, n) sense; branch (p, n) other;\nanalog begin\n  I(p, n) <+ V(p, n);\n  I(sense) <+ -2.0 * V(sense);\n  I(other) <+ 3.0;\n  I(n, p) <+ 5.0 * I(sense);\nend\n",
+    );
+    // The named branches come in the order of their declarations, then
+    // the unnamed one at its first reference.
+    let (sense, other, unnamed) = (
+        model.branch("sense").unwrap(),
+        model.branch("other").unwrap(),
+        2,
+    );
+    assert_eq!(model.branches[unnamed].name, None);
+    assert_eq!(
+        [sense, other, unnamed].map(|k| model.branches[k].plus),
+        [0, 0, 0],
+        "all three run from p"
+    );
+    let point = model
+        .operating_point(&Inputs::new(&[0.5], &[], 300.0))
+        .unwrap();
+    let flow = |branch: usize| point.flows[branch].as_ref().map(real);
+    assert_eq!(flow(sense), Some(-1.0), "the read sees -2.0 V");
+    assert_eq!(flow(other), Some(3.0));
+    // The unnamed branch takes V(p, n) and the read, against its direction:
+    // 5 * (-2.0 * 0.5) leaves it, so 5.0 enters.
+    close(flow(unnamed).unwrap(), 0.5 + 5.0);
+    close(real(point.currents[0].as_ref().unwrap()), 5.5 - 1.0 + 3.0);
+    close(real(point.currents[1].as_ref().unwrap()), -7.5);
+
+    // A forward read takes the same value as the later read.
+    let model =
+        module("branch (p, n) b;\nanalog begin\n  I(p, n) <+ 5.0 * I(b);\n  I(b) <+ 2.0;\nend\n");
+    let point = model
+        .operating_point(&Inputs::new(&[0.5], &[], 300.0))
+        .unwrap();
+    // The named branch b is the first, the unnamed one between p and n
+    // the second.
+    assert_eq!(point.flows[1].as_ref().map(real), Some(10.0));
+    assert_eq!(point.flows[0].as_ref().map(real), Some(2.0));
+    let model =
+        module("branch (p, n) b;\nanalog begin\n  I(b) <+ 2.0;\n  I(p, n) <+ 5.0 * I(b);\nend\n");
+    let point = model
+        .operating_point(&Inputs::new(&[0.5], &[], 300.0))
+        .unwrap();
+    assert_eq!(point.flows[1].as_ref().map(real), Some(10.0));
+
+    // A read of a branch with a charge carries the charge into the reading
+    // flow, which the split separates as it does the branch's own.
+    let model = module(
+        "branch (p, n) b; parameter real c = 1.0p;\nanalog begin\n  I(b) <+ ddt(c * V(b)) + V(b);\n  I(p, n) <+ 2.0 * I(b);\nend\n",
+    );
+    let mut model = model;
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    let inputs = Inputs::new(&[0.25], &parameters, 300.0);
+    let jacobian = model.jacobian(&inputs).unwrap();
+    let out_of_p = jacobian.currents[0].as_ref().unwrap();
+    // Out of p: the unnamed branch carries 2 (c V + V), against its own
+    // direction the branch b carries c V + V; both read V(p, n).
+    close(out_of_p.charge_value, 3.0 * 1.0e-12 * 0.25);
+    close(out_of_p.resistive[0], 3.0);
+    close(out_of_p.charge[0], 3.0 * 1.0e-12);
+}
+
+#[test]
+fn an_unnamed_flow_source_can_be_read_before_its_contribution() {
+    let model = module(
+        "electrical a, b;
+         analog begin
+           I(p, n) <+ I(a, b);
+           I(b, a) <+ 1.0;
+           I(p) <+ I(a, b);
+         end",
+    );
+    let point = model
+        .operating_point(&Inputs::new(&[0.0; 3], &[], 300.0))
+        .unwrap();
+    // The first reference directs each unnamed branch. Both reads from
+    // a to b see the reversed contribution from b to a.
+    let flows: Vec<_> = point
+        .flows
+        .iter()
+        .map(|f| real(f.as_ref().unwrap()))
+        .collect();
+    assert_eq!(flows, [-1.0, -1.0, -1.0]);
+}
+
+#[test]
+fn a_forward_flow_read_resolves_through_a_condition() {
+    let model = module(
+        "branch (p, n) control;
+         branch (p, n) source;
+         analog begin
+           I(p, n) <+ I(source);
+           if (I(control) > 0.0)
+             I(source) <+ 2.0 * V(p, n);
+           else
+             I(source) <+ 3.0 * V(p, n);
+           I(control) <+ V(p, n);
+         end",
+    );
+    for (voltage, expected) in [(0.5, 1.0), (-0.5, -1.5)] {
+        let mut inputs = Inputs::new(std::slice::from_ref(&voltage), &[], 300.0);
+        inputs.mfactor = 3.0;
+        let point = model.operating_point(&inputs).unwrap();
+        assert_eq!(point.flows[2], Some(Value::Real(3.0 * expected)));
+    }
+}
+
+/// A loop body reads a contribution written before it, and a read ahead of
+/// a loop pulls the contribution that the loop computes forward, with the
+/// whole loop.
+#[test]
+fn flow_reads_resolve_in_a_loop_and_ahead_of_one() {
+    let model = module(
+        "branch (p, n) seed; branch (p, n) late; branch (p, n) out; real x, i;
+         analog begin
+           I(seed) <+ 2.0 * V(p, n);
+           I(out) <+ I(late);
+           x = 0.0; i = 0.0;
+           while (i < 3.0) begin x = x + I(seed); i = i + 1.0; end
+           I(late) <+ x;
+         end",
+    );
+    for voltage in [0.5, -0.25] {
+        let flows = flows(&model, &[voltage]).unwrap();
+        let flows: Vec<_> = flows.iter().flatten().map(real).collect();
+        assert_eq!(flows, [2.0 * voltage, 6.0 * voltage, 6.0 * voltage]);
+    }
+}
+
+#[test]
+fn switching_source_type_discards_the_earlier_value() {
+    let model = module(
+        "analog begin
+           I(p, n) <+ 2.0;
+           V(p, n) <+ 0.0;
+           I(n, p) <+ 3.0;
+         end",
+    );
+    assert!(model.collapses.is_empty());
+    assert_eq!(flows(&model, &[0.0]).unwrap(), [Some(Value::Real(-3.0))]);
+    let model = module("analog begin I(p, n) <+ 2.0; V(p, n) <+ 0.0; end");
+    assert_eq!(model.collapses.len(), 1);
+    assert_eq!(flows(&model, &[0.0]).unwrap(), [None]);
+}
+
+#[test]
+fn a_read_of_a_noise_sources_flow_is_zero_at_an_operating_point() {
+    let model = module(
+        "branch (p, n) noise;
+         analog begin
+           I(noise) <+ white_noise(V(p, n));
+           I(p, n) <+ 1.0 + I(noise);
+         end",
+    );
+    let point = model
+        .operating_point(&Inputs::new(&[2.0], &[], 300.0))
+        .unwrap();
+    assert_eq!(
+        point.flows[model.branch("noise").unwrap()],
+        Some(Value::Real(0.0))
+    );
+    assert_eq!(point.currents[0], Some(Value::Real(1.0)));
+}
+
 /// `$param_given` is an input of the graph (LRM 9.19): 0 when the instance
 /// keeps the parameter's default, 1 when it overrides it, even with a value
 /// equal to the default; and a `localparam` is never overridden.
@@ -1986,9 +2155,8 @@ fn ddx_lowers_to_the_symbolic_derivative_of_its_expression() {
         .operating_point(&Inputs::new(&[0.0, 0.0], &[], 300.0))
         .unwrap();
     assert_eq!(point.flows[0], Some(Value::Real(0.0)));
-    // The probe names a net to ground without giving it a voltage input:
-    // the graph reads two branches, and the emitter's check on branches to
-    // ground has nothing to refuse.
+    // The probe names a net to ground without giving it a voltage input.
+    // The graph still reads just the two branch voltages.
     let to_ground = |model: &Model| {
         model
             .branches

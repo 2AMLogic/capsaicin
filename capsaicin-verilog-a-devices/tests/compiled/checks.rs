@@ -3,6 +3,7 @@ pub use capsaicin_verilog_a_devices::support;
 
 pub mod angle;
 pub mod binding;
+pub mod bypass;
 pub mod charged;
 pub mod charged_slope;
 pub mod charges;
@@ -11,13 +12,29 @@ pub mod conditional;
 pub mod derivative;
 pub mod divided;
 pub mod fallbacks;
+pub mod flow_reads;
 pub mod given;
 pub mod guarded;
 pub mod halver;
 pub mod hoisted;
 pub mod junction;
 pub mod logarithm;
+pub mod local_short;
+pub mod off_short;
+pub mod checked_short;
+pub mod guarded_check;
+pub mod mixed_check;
+pub mod loop_check;
+pub mod thermal_probe;
+pub mod count_check;
+pub mod carried_probe;
+pub mod discarded_sum;
+pub mod body_only;
+pub mod discarded_loop_read;
+pub mod discarded_read;
 pub mod loop_inputs;
+pub mod loop_flow;
+pub mod declared_loop_flow;
 pub mod multiplied;
 pub mod nested;
 pub mod noise_first;
@@ -30,13 +47,17 @@ pub mod radial;
 pub mod required;
 pub mod scaled_slope;
 pub mod simulated;
+pub mod sense;
+pub mod series;
 pub mod slopes;
+pub mod switch_back;
 pub mod summer;
 pub mod transconductance;
 pub mod transfer;
 pub mod varactor;
 
-use capsaicin::newton::{Block, Charges, Linearized};
+use capsaicin::mna::Circuit;
+use capsaicin::newton::{Block, Charges, Linearized, OperatingPoint, Options, SetupError};
 use capsaicin::transient::{ChargeHistory, Rule, Trial};
 use capsaicin_verilog_a::graph::{Inputs, Simparam, Value, MAX_LOOP_ITERATIONS};
 use capsaicin_verilog_a::{Config, FsProvider, Lowerer, Model, Parser, Preprocessor};
@@ -53,6 +74,26 @@ fn model(name: &str) -> Model {
         .into_iter()
         .find(|m| m.name == name)
         .unwrap()
+}
+
+/// The nets of the block's terminals, in its order: the ports, then each
+/// internal net the equations touch, as the emitter numbers them.
+fn terminals(model: &Model) -> Vec<usize> {
+    let touched = |net: usize| {
+        model.currents[net].is_some()
+            || model
+                .voltages
+                .iter()
+                .any(|v| v.plus == net || v.minus == Some(net))
+    };
+    model
+        .ports
+        .iter()
+        .copied()
+        .chain((0..model.nets.len()).filter(|net| {
+            !model.ports.contains(net) && touched(*net)
+        }))
+        .collect()
 }
 
 fn compare(
@@ -140,20 +181,22 @@ fn compare_within(
     constants: Constants,
     tolerance: f64,
 ) {
-    let terminals = block.terminals();
-    let voltages: Vec<_> = (0..terminals)
-        .flat_map(|port| lanes.iter().map(move |v| v[port]))
+    let terminals = terminals(model);
+    assert_eq!(terminals.len(), block.terminals(), "{}", model.name);
+    let count = terminals.len();
+    let voltages: Vec<_> = (0..count)
+        .flat_map(|terminal| lanes.iter().map(move |v| v[terminal]))
         .collect();
-    let mut out = Linearized::new(terminals, lanes.len());
+    let mut out = Linearized::new(count, lanes.len());
     block.evaluate(&voltages, 0.0, &mut out);
-    let mut charges = Charges::new(terminals, lanes.len());
+    let mut charges = Charges::new(count, lanes.len());
     block.evaluate_charge(&voltages, &mut charges);
     for (lane, v) in lanes.iter().enumerate() {
-        let potential = |net| v[model.ports.iter().position(|&p| p == net).unwrap()];
+        let potential = |net| v[terminals.iter().position(|&t| t == net).unwrap()];
         let probes: Vec<_> = model
             .voltages
             .iter()
-            .map(|probe| potential(probe.plus) - potential(probe.minus.unwrap()))
+            .map(|probe| potential(probe.plus) - probe.minus.map_or(0.0, potential))
             .collect();
         let mut inputs = Inputs::new(&probes, &bound[lane].values, 300.0);
         inputs.constants.boltzmann = constants.boltzmann;
@@ -172,7 +215,7 @@ fn compare_within(
             model.name
         );
         if let Ok(reference) = reference {
-            for (i, &net) in model.ports.iter().enumerate() {
+            for (i, &net) in terminals.iter().enumerate() {
                 let expected = reference.point.currents[net]
                     .as_ref()
                     .map_or(0.0, Value::to_real);
@@ -182,7 +225,7 @@ fn compare_within(
                     "{} current {i}, lane {lane}",
                     model.name
                 );
-                for (j, &other) in model.ports.iter().enumerate() {
+                for (j, &other) in terminals.iter().enumerate() {
                     within(
                         tolerance,
                         out.conductance(i, j, lane),
@@ -206,7 +249,7 @@ fn compare_within(
                     charges.charge(i, lane),
                     charge(&reference.currents[net])
                 );
-                for (j, &other) in model.ports.iter().enumerate() {
+                for (j, &other) in terminals.iter().enumerate() {
                     let expected = reference.capacitance[net][other];
                     within(
                         tolerance.max(1e-12),
@@ -691,6 +734,617 @@ fn logarithmic_charge_keeps_a_finite_total_derivative() {
         [0.0],
         [2e-12 / std::f64::consts::LN_10],
     );
+}
+
+/// The override equals the default. Only the lane with both the override
+/// and the larger multiplier shorts p to m. The ground shunt at m scales
+/// with the multiplier, just like the current through the branch.
+#[test]
+fn a_short_uses_the_bound_override_and_multiplier() {
+    use bypass::{Bypass, BypassInstance};
+    let bind = |args: &[(&str, Argument)]| BypassInstance::bind(300.0, args).unwrap();
+    let block = Bypass::from_instances(&[
+        bind(&[("$mfactor", 2.0.into())]),
+        bind(&[("r", 2.0.into())]),
+        bind(&[("r", 2.0.into()), ("$mfactor", 2.0.into())]),
+    ])
+    .unwrap();
+    assert!(block.shorts(0).is_empty());
+    assert!(block.shorts(1).is_empty());
+    assert_eq!(block.shorts(2), &[(2, 0)]);
+
+    // V(p) = 3, V(m) = 1 for the resistive lanes and 3 for the short.
+    let mut out = Linearized::new(3, 3);
+    block.evaluate(&[3.0, 3.0, 3.0, 0.0, 0.0, 0.0, 1.0, 1.0, 3.0], 0.25, &mut out);
+    for (lane, multiplier) in [2.0, 1.0, 2.0].into_iter().enumerate() {
+        let ground = 1.25 * multiplier;
+        let voltage = if lane == 2 { 3.0 } else { 1.0 };
+        assert_eq!(out.current(0, lane) + out.current(2, lane), ground * voltage);
+        assert_eq!(out.conductance(2, 2, lane) + out.conductance(2, 0, lane), ground);
+    }
+    assert_eq!(out.current(0, 0), 3.0);
+    assert_eq!(out.current(0, 1), 1.5);
+    assert_eq!(out.current(0, 2), 0.0);
+}
+
+#[test]
+fn flow_reads_match_the_oracle_at_every_statement_position_and_multiplier() {
+    use flow_reads::{FlowReads, FlowReadsInstance};
+    let rows: Vec<[f64; 4]> = include_str!("../fixtures/flow_reads.expected")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            line.split_whitespace()
+                .map(|value| value.parse().unwrap())
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(rows.len(), 2);
+    let instances: Vec<_> = rows.iter().map(|row| {
+        FlowReadsInstance::bind(300.0, &[("mult", row[0].into())]).unwrap()
+    }).collect();
+    let block = FlowReads::from_instances(&instances).unwrap();
+    assert_eq!(FlowReads::TERMINAL_NAMES, ["early", "middle", "late", "q"]);
+    let mut out = Linearized::new(4, 2);
+    block.evaluate(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0], 0.0, &mut out);
+    for (lane, &[multiplier, early, middle, late]) in rows.iter().enumerate() {
+        for (terminal, expected) in [early, middle, late].into_iter().enumerate() {
+            let actual = out.current(terminal, lane);
+            assert!(
+                (actual - expected).abs() <= 1e-12 * expected.abs(),
+                "mult={multiplier} at {}: {actual:e} against ngspice {expected:e}",
+                FlowReads::TERMINAL_NAMES[terminal],
+            );
+        }
+    }
+}
+
+/// Currents from ngspice 47 and OpenVAF-r (loop_flow.sp), at k = 1 V.
+#[test]
+fn a_forward_flow_and_an_independent_loop_share_a_voltage() {
+    let instance = loop_flow::LoopFlowInstance::bind(300.0, &[]).unwrap();
+    let implicit = loop_flow::LoopFlow::from_instances(&[instance]).unwrap();
+    let instance = declared_loop_flow::DeclaredLoopFlowInstance::bind(300.0, &[]).unwrap();
+    let declared = declared_loop_flow::DeclaredLoopFlow::from_instances(&[instance]).unwrap();
+    let bias = [0.0, 0.0, 1.0, 0.0];
+    for (name, block) in [("loop_flow", &implicit as &dyn Block), ("declared_loop_flow", &declared)] {
+        compare(&mut model(name), block, &[&bias], &[vec![]], Constants::LRM);
+        let mut out = Linearized::new(4, 1);
+        block.evaluate(&bias, 0.0, &mut out);
+        for (terminal, expected) in [1e-3, 1e-3, 0.0, 2e-3].into_iter().enumerate() {
+            assert!((out.current(terminal, 0) - expected).abs() <= 1e-15);
+            assert!((out.conductance(terminal, 2, 0) - expected).abs() <= 1e-15);
+        }
+    }
+}
+
+#[test]
+fn the_last_source_type_wins_and_unused_branches_add_no_terminal() {
+    use switch_back::{SwitchBack, SwitchBackInstance};
+    let resistive = SwitchBackInstance::bind(300.0, &[]).unwrap();
+    let shorted = SwitchBackInstance::bind(300.0, &[("shorts", 1.into())]).unwrap();
+    assert_eq!(shorted.shorts, 1);
+    let block = SwitchBack::from_instances(&[resistive, shorted]).unwrap();
+    assert_eq!(SwitchBack::TERMINAL_NAMES, ["p", "n"]);
+    assert!(block.shorts(0).is_empty());
+    assert_eq!(block.shorts(1), &[(1, 0)]);
+
+    let mut circuit = Circuit::new();
+    circuit.voltage_source("drive", "supply", "0", 1.0)
+        .resistor("load", "supply", "p", 1e3)
+        .nonlinear("device", ["p", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let options = Options { gmin: 0.0, ..Options::default() };
+    let mut op = OperatingPoint::new(&assembly, &options);
+    op.block(&block, &[assembly.nonlinear.find("device").unwrap()]).unwrap();
+    op.solve().unwrap();
+    assert!((op.node_voltage("p").unwrap() - 0.5).abs() <= 1e-12);
+    assert!((op.branch_current("drive").unwrap() + 0.5e-3).abs() <= 1e-15);
+}
+
+#[test]
+fn a_localparam_can_be_called_shorts_and_a_short_can_supply_a_terminal() {
+    use local_short::{LocalShort, LocalShortInstance};
+    let instance = LocalShortInstance::bind(300.0, &[]).unwrap();
+    let block = LocalShort::from_instances(&[instance]).unwrap();
+    assert_eq!(LocalShort::TERMINAL_NAMES, ["p", "n", "y"]);
+    assert_eq!(block.shorts(0), &[(2, 0)]);
+}
+
+/// Both settings of the private short and an unobserved voltage read
+/// leave a two-terminal resistor, with no matrix row for the unused net.
+#[test]
+fn a_private_node_no_equation_holds_costs_no_unknown() {
+    use discarded_read::{DiscardedRead, DiscardedReadInstance};
+    use off_short::{OffShort, OffShortInstance};
+    let off = OffShortInstance::bind(300.0, &[]).unwrap();
+    let on = OffShortInstance::bind(300.0, &[("ena", 1.into())]).unwrap();
+    let shorts = OffShort::from_instances(&[off, on]).unwrap();
+    let read = DiscardedReadInstance::bind(300.0, &[]).unwrap();
+    let read = DiscardedRead::from_instances(&[read]).unwrap();
+    assert_eq!(OffShort::TERMINAL_NAMES, ["o", "q"]);
+    assert_eq!(DiscardedRead::TERMINAL_NAMES, ["o", "q"]);
+    assert!(shorts.shorts(0).is_empty() && shorts.shorts(1).is_empty());
+    assert!(read.shorts(0).is_empty());
+    // The discarded arithmetic needs no potential for x. Its guard still
+    // executes and rejects a negative voltage at q.
+    let mut out = Linearized::new(2, 1);
+    read.evaluate(&[0.0, -1.0], 0.0, &mut out);
+    assert!(out.current(1, 0).is_nan());
+
+    let mut circuit = Circuit::new();
+    for (source, instance) in [("v1", "off"), ("v2", "on"), ("v3", "read")] {
+        circuit.voltage_source(source, source, "0", 2.0)
+            .nonlinear(instance, ["0", source]);
+    }
+    let assembly = circuit.assemble().unwrap();
+    let options = Options { gmin: 0.0, ..Options::default() };
+    let mut op = OperatingPoint::new(&assembly, &options);
+    let instance = |name| assembly.nonlinear.find(name).unwrap();
+    op.block(&shorts, &[instance("off"), instance("on")]).unwrap();
+    op.block(&read, &[instance("read")]).unwrap();
+    op.solve().unwrap();
+    for source in ["v1", "v2", "v3"] {
+        assert!((op.branch_current(source).unwrap() + 2e-3).abs() <= 1e-15);
+    }
+}
+
+#[test]
+fn an_observed_short_endpoint_uses_its_actual_connection_in_each_lane() {
+    use checked_short::{CheckedShort, CheckedShortInstance};
+    let source = include_str!("../fixtures/models.va");
+    let offset = source.find("V(x)*V(x)").unwrap() + "V(".len();
+    assert!(matches!(CheckedShortInstance::bind(300.0, &[]),
+        Err(BindError::UndeterminedPotential { module: "checked_short", net: "x", byte, .. })
+            if byte as usize == offset));
+
+    let connected = CheckedShortInstance::bind(300.0, &[("connected", 1.into())]).unwrap();
+    let block = CheckedShort::from_instances(&[connected]).unwrap();
+    assert_eq!(CheckedShort::TERMINAL_NAMES, ["n", "p", "x"]);
+    assert_eq!(block.shorts(0), &[(2, 1)]);
+    let mut out = Linearized::new(3, 1);
+    block.evaluate(&[0.0, 0.5, 0.5], 0.0, &mut out);
+    assert!((out.current(1, 0) - 0.5e-3).abs() <= 1e-15);
+    block.evaluate(&[0.0, 2.0, 2.0], 0.0, &mut out);
+    assert!(out.current(1, 0).is_nan());
+}
+
+/// A read under a disabled condition needs no connection for its private net,
+/// and the lane that skips it solves beside the lane that takes it, at zero
+/// gmin with no unknown for x. Tolerance: 1e-15 A on each source current.
+#[test]
+fn a_disabled_check_needs_no_connection() {
+    use guarded_check::{GuardedCheck, GuardedCheckInstance};
+    let bind = |en: i32| GuardedCheckInstance::bind(300.0, &[("en", en.into())]).unwrap();
+    let block = GuardedCheck::from_instances(&[bind(0), bind(1)]).unwrap();
+    assert_eq!(GuardedCheck::TERMINAL_NAMES, ["p", "n", "x"]);
+    // The domain check runs in the enabled lane alone.
+    let mut out = Linearized::new(3, 2);
+    block.evaluate(&[-1.0, -1.0, 0.0, 0.0, -1.0, -1.0], 0.0, &mut out);
+    assert!((out.current(0, 0) + 1e-3).abs() <= 1e-15);
+    assert!(out.current(0, 1).is_nan());
+
+    solve_probe_lanes(&block);
+}
+
+#[test]
+fn mixed_and_loop_guards_preserve_the_instance_condition() {
+    use loop_check::{LoopCheck, LoopCheckInstance};
+    use mixed_check::{MixedCheck, MixedCheckInstance};
+    let on = [("en", 1.into())];
+    let disconnected = [("en", 1.into()), ("connected", 0.into())];
+    assert!(matches!(
+        MixedCheckInstance::bind(300.0, &disconnected),
+        Err(BindError::UndeterminedPotential { net: "x", .. })
+    ));
+    assert!(matches!(
+        LoopCheckInstance::bind(300.0, &disconnected),
+        Err(BindError::UndeterminedPotential { net: "x", .. })
+    ));
+    // With zero iterations the enabled check inside the loop is unreachable.
+    let skipped = [("en", 1.into()), ("connected", 0.into()), ("skip", 1.into())];
+    LoopCheckInstance::bind(300.0, &skipped).unwrap();
+    let mixed = MixedCheck::from_instances(&[
+        MixedCheckInstance::bind(300.0, &[]).unwrap(),
+        MixedCheckInstance::bind(300.0, &on).unwrap(),
+    ])
+    .unwrap();
+    let in_loop = LoopCheck::from_instances(&[
+        LoopCheckInstance::bind(300.0, &[]).unwrap(),
+        LoopCheckInstance::bind(300.0, &on).unwrap(),
+    ])
+    .unwrap();
+    solve_probe_lanes(&mixed);
+    solve_probe_lanes(&in_loop);
+}
+
+#[test]
+fn a_counted_loop_needs_the_private_voltage_only_if_it_enters() {
+    use count_check::{CountCheck, CountCheckInstance};
+    let bind = |start: i32, count: i32, connected: i32| {
+        CountCheckInstance::bind(300.0, &[
+            ("start", start.into()), ("count", count.into()), ("connected", connected.into()),
+        ])
+    };
+    let block = CountCheck::from_instances(&[bind(0, 0, 1).unwrap(), bind(0, 2, 1).unwrap()]).unwrap();
+    solve_probe_lanes(&block);
+
+    let source = include_str!("../fixtures/probe_guards.va");
+    let probe = source.find("sqrt(V(x,n))").unwrap() + "sqrt(V(".len();
+    bind(2, 2, 0).unwrap();
+    for disconnected in [bind(0, 2, 0), bind(-1, 0, 1)] {
+        assert!(matches!(disconnected,
+            Err(BindError::UndeterminedPotential { net: "x", byte, .. }) if byte as usize == probe));
+    }
+    let mut out = Linearized::new(3, 2);
+    block.evaluate(&[-1.0, -1.0, 0.0, 0.0, -1.0, -1.0], 0.0, &mut out);
+    assert!((out.current(0, 0) + 1e-3).abs() <= 1e-15);
+    assert!(out.current(0, 1).is_nan());
+}
+
+#[test]
+fn a_current_that_reads_the_loop_result_keeps_its_initial_voltage() {
+    use carried_probe::{CarriedProbe, CarriedProbeInstance};
+    let bind = |count: i32, connected: i32| {
+        CarriedProbeInstance::bind(300.0, &[
+            ("count", count.into()), ("connected", connected.into()),
+        ])
+    };
+    assert!(matches!(bind(0, 0), Err(BindError::UndeterminedPotential { net: "x", .. })));
+    let block = CarriedProbe::from_instances(&[bind(0, 1).unwrap(), bind(2, 1).unwrap()]).unwrap();
+    let mut out = Linearized::new(3, 2);
+    block.evaluate(&[2.0, 2.0, 0.0, 0.0, 2.0, 2.0], 0.0, &mut out);
+    assert!((out.current(0, 0) - 2e-3).abs() <= 1e-15);
+    assert!((out.current(0, 1) - 4e-3).abs() <= 1e-15);
+}
+
+#[test]
+fn a_discarded_voltage_in_a_loop_adds_no_terminal() {
+    use discarded_loop_read::{DiscardedLoopRead, DiscardedLoopReadInstance};
+    let instance = DiscardedLoopReadInstance::bind(300.0, &[]).unwrap();
+    let block = DiscardedLoopRead::from_instances(&[instance]).unwrap();
+    assert_eq!(DiscardedLoopRead::TERMINAL_NAMES, ["p", "n"]);
+    assert!(evaluated(&block, &[-1.0, 0.0]).current(0, 0).is_nan());
+    let mut circuit = Circuit::new();
+    circuit.voltage_source("v", "p", "0", 2.0).nonlinear("device", ["p", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let options = Options { gmin: 0.0, ..Options::default() };
+    let mut op = OperatingPoint::new(&assembly, &options);
+    op.block(&block, &[assembly.nonlinear.find("device").unwrap()]).unwrap();
+    op.solve().unwrap();
+    assert!((op.branch_current("v").unwrap() + 2e-3).abs() <= 1e-15);
+}
+
+/// A discarded sum keeps the operand that can fail and drops the private
+/// voltage that cannot. Tolerance: 1e-15 A.
+#[test]
+fn a_discarded_sum_adds_no_terminal_and_keeps_its_domain_check() {
+    use discarded_sum::{DiscardedSum, DiscardedSumInstance};
+    let instance = DiscardedSumInstance::bind(300.0, &[]).unwrap();
+    let block = DiscardedSum::from_instances(&[instance]).unwrap();
+    assert_eq!(DiscardedSum::TERMINAL_NAMES, ["p", "n"]);
+    assert!((evaluated(&block, &[2.0, 0.0]).current(0, 0) - 2e-3).abs() <= 1e-15);
+    assert!(evaluated(&block, &[-2.0, 0.0]).current(0, 0).is_nan());
+}
+
+/// The private voltage a loop body alone consumes is needed only by a lane
+/// that enters the loop. Tolerance: 1e-15 A on each source current.
+#[test]
+fn a_loop_entry_value_is_needed_only_if_the_body_reads_it() {
+    use body_only::{BodyOnly, BodyOnlyInstance};
+    let bind = |en: i32, connected: i32| {
+        BodyOnlyInstance::bind(300.0, &[("en", en.into()), ("connected", connected.into())])
+    };
+    bind(0, 0).unwrap();
+    assert!(matches!(
+        bind(1, 0),
+        Err(BindError::UndeterminedPotential { net: "x", .. })
+    ));
+    let block = BodyOnly::from_instances(&[bind(0, 1).unwrap(), bind(1, 1).unwrap()]).unwrap();
+    solve_probe_lanes(&block);
+}
+
+// Each probe shares its supply's node, so neither lane adds an unknown.
+fn solve_probe_lanes(block: &dyn Block) {
+    assert_eq!(block.shorts(0), &[(2, 0)]);
+    assert_eq!(block.shorts(1), &[(2, 0)]);
+    let mut circuit = Circuit::new();
+    for (source, instance) in [("v1", "off"), ("v2", "on")] {
+        circuit
+            .voltage_source(source, source, "0", 2.0)
+            .nonlinear(instance, [source, "0", source]);
+    }
+    let assembly = circuit.assemble().unwrap();
+    let options = Options { gmin: 0.0, ..Options::default() };
+    let mut op = OperatingPoint::new(&assembly, &options);
+    let instance = |name| assembly.nonlinear.find(name).unwrap();
+    op.block(block, &[instance("off"), instance("on")]).unwrap();
+    op.solve().unwrap();
+    for source in ["v1", "v2"] {
+        assert!((op.branch_current(source).unwrap() + 2e-3).abs() <= 1e-15);
+    }
+}
+
+#[test]
+fn a_guard_reads_thermal_voltage_from_the_blocks_constants() {
+    use thermal_probe::{ThermalProbe, ThermalProbeInstance};
+    let instance = ThermalProbeInstance::bind(300.0, &[]).unwrap();
+    let mut block = ThermalProbe::from_instances(&[instance]).unwrap();
+    assert_eq!(block.shorts(0), &[(2, 0)]);
+    let v = &[2.0, 0.0, 2.0];
+    assert!((evaluated(&block, v).current(0, 0) - 2e-3).abs() <= 1e-15);
+    block.constants.boltzmann = 0.0;
+    assert_eq!(evaluated(&block, v).current(0, 0), 0.0);
+}
+
+/// The two instances of one model, one shorted and one resistive, solve as
+/// the resistors they are. The shorted instance gives its internal node the
+/// node of the port it shorts to, so the short has no voltage drop and no
+/// unknown of its own. Tolerance: 1e-12 relative on every potential and
+/// current, against the hand-built circuit of resistors and the closed
+/// form; both circuits are linear and solved with the same tolerances and
+/// no gmin.
+#[test]
+fn a_collapse_solves_as_a_short_and_as_a_resistance() {
+    use series::{Series, SeriesInstance};
+    let shorted = SeriesInstance::bind(300.0, &[("r", 0.0.into())]).unwrap();
+    let resistive = SeriesInstance::bind(300.0, &[("r", 1.0e3.into())]).unwrap();
+    let block = Series::from_instances(&[shorted, resistive]).unwrap();
+    assert_eq!(block.terminals(), 3);
+    assert_eq!(block.ports(), 2);
+    assert_eq!(Series::TERMINAL_NAMES, ["p", "n", "m"]);
+    assert_eq!(block.shorts(0), [(2, 0)].as_slice());
+    assert_eq!(block.shorts(1), [].as_slice());
+    // The block is the graph, the shorted lane at one potential for p and m.
+    let mut reference = model("series");
+    let values = |r: f64| reference.parameter_values(300.0, &[Some(Value::Real(r))]).unwrap();
+    let values = [values(0.0), values(1.0e3)];
+    compare(
+        &mut reference,
+        &block,
+        &[&[1.0, 0.0, 1.0], &[1.0, 0.0, 0.4]],
+        &values,
+        Constants::LRM,
+    );
+
+    let options = Options {
+        reltol: 1e-12,
+        vntol: 1e-12,
+        abstol: 1e-18,
+        gmin: 0.0,
+        gmin_steps: 0,
+        source_steps: 0,
+        max_iterations: 100,
+    };
+    let device_circuit = |voltage| {
+        let mut circuit = Circuit::new();
+        circuit
+        .voltage_source("v1", "in", "0", voltage)
+        // The shorted instance: m is the node of p.
+        .nonlinear("x1", ["in", "a", "in"])
+        // The resistive instance: m is a node of its own.
+        .nonlinear("x2", ["in", "c", "b"])
+        .resistor("r1", "a", "0", 1.0e3)
+        .resistor("r2", "c", "0", 1.0e3);
+        circuit
+    };
+    let circuit = device_circuit(5.0);
+    let assembly = circuit.assemble().unwrap();
+    let x1 = assembly.nonlinear.find("x1").unwrap();
+    let x2 = assembly.nonlinear.find("x2").unwrap();
+    assert_eq!(
+        assembly.nonlinear.terminals(x1)[..2],
+        [
+            assembly.node_unknown("in").unwrap(),
+            assembly.node_unknown("a").unwrap()
+        ]
+    );
+    assert_eq!(
+        assembly.nonlinear.terminals(x1)[2],
+        assembly.node_unknown("in").unwrap()
+    );
+    let mut op = OperatingPoint::new(&assembly, &options);
+    // Lane 0 requires a short. Giving it the resistive instance, with a
+    // separate node for m, must fail before the block is placed.
+    assert_eq!(
+        op.block(&block, &[x2, x1]),
+        Err(SetupError::UnmergedShort {
+            instance: x2,
+            terminals: (2, 0),
+        })
+    );
+    op.block(&block, &[x1, x2]).unwrap();
+    op.solve().unwrap();
+    let (a, b, c) = (
+        op.node_voltage("a").unwrap(),
+        op.node_voltage("b").unwrap(),
+        op.node_voltage("c").unwrap(),
+    );
+
+    let resistor_circuit = |voltage| {
+        let mut hand = Circuit::new();
+        hand.voltage_source("v1", "in", "0", voltage)
+        .resistor("r1", "in", "a", 2.0)
+        .resistor("r2", "a", "0", 1.0e3)
+        .resistor("r3", "in", "b", 1.0e3)
+        .resistor("r4", "b", "c", 2.0)
+        .resistor("r5", "c", "0", 1.0e3);
+        hand
+    };
+    let hand = resistor_circuit(5.0);
+    let hand = hand.assemble().unwrap();
+    // No unknown is left for the shorted node: the circuits have as many.
+    assert_eq!(hand.dimension(), assembly.dimension());
+    let mut expected = OperatingPoint::new(&hand, &options);
+    expected.solve().unwrap();
+    let close = |name: &str, got: f64, analytic: f64| {
+        let reference = expected.node_voltage(name).unwrap();
+        assert!(
+            (got - reference).abs() <= 1e-12 * reference.abs().max(1.0),
+            "{name}: {got} against the resistors' {reference}"
+        );
+        assert!(
+            (got - analytic).abs() <= 1e-12 * analytic.abs().max(1.0),
+            "{name}: {got} against the closed form {analytic}"
+        );
+    };
+    close("a", a, 5.0 * 1.0e3 / 1.002e3);
+    close("b", b, 5.0 * 1.002e3 / 2.002e3);
+    close("c", c, 5.0 * 1.0e3 / 2.002e3);
+    // The source's current is the sum of the two port currents, which it
+    // delivers: the branch current runs from in to ground inside it.
+    let current = op.branch_current("v1").unwrap();
+    let reference_current = expected.branch_current("v1").unwrap();
+    assert!((current - reference_current).abs() <= 1e-12 * reference_current.abs());
+    assert!((current + 5.0 * (1.0 / 1.002e3 + 1.0 / 2.002e3)).abs() < 1e-12);
+    let mut v = Vec::new();
+    for instance in [x1, x2] {
+        for &unknown in assembly.nonlinear.terminals(instance) {
+            v.push(if unknown == u32::MAX {
+                0.0
+            } else {
+                op.solution()[unknown as usize]
+            });
+        }
+    }
+    // The layout is [terminal][lane]: p of both lanes, then n, then m.
+    let v = [v[0], v[3], v[1], v[4], v[2], v[5]];
+    let mut out = Linearized::new(3, 2);
+    block.evaluate(&v, 0.0, &mut out);
+    // The shorted instance carries its port current through the short, into
+    // m, which the circuit gives the node of p: the branch itself has none.
+    assert_eq!(out.current(0, 0), 0.0);
+    assert!((out.current(2, 0) - 5.0 / 1.002e3).abs() < 1e-12);
+    // The resistive instance takes its port current through p, and m
+    // conserves it.
+    assert!((out.current(0, 1) - 5.0 / 2.002e3).abs() < 1e-12);
+    assert!((out.current(2, 1) - 0.0).abs() < 1e-15);
+    for lane in 0..2 {
+        assert_eq!(out.current(2, lane), -out.current(0, lane) - out.current(1, lane));
+    }
+
+    // Take one 1 ns backward Euler step from the operating point with a
+    // 1 pF load capacitor at each output. Each capacitor stamps C/dt
+    // and a history current of (C/dt) times its accepted voltage.
+    let step = |mut circuit: Circuit, va, vc| {
+        circuit
+            .resistor("ca_step", "a", "0", 1e3)
+            .current_source("ca_history", "0", "a", va * 1e-3)
+            .resistor("cc_step", "c", "0", 1e3)
+            .current_source("cc_history", "0", "c", vc * 1e-3);
+        circuit.assemble().unwrap()
+    };
+    let device_step = step(device_circuit(7.0), a, c);
+    let hand_step = step(
+        resistor_circuit(7.0),
+        expected.node_voltage("a").unwrap(),
+        expected.node_voltage("c").unwrap(),
+    );
+    let mut got = OperatingPoint::new(&device_step, &options);
+    got.block(&block, &[
+        device_step.nonlinear.find("x1").unwrap(),
+        device_step.nonlinear.find("x2").unwrap(),
+    ]).unwrap();
+    got.solve().unwrap();
+    let mut want = OperatingPoint::new(&hand_step, &options);
+    want.solve().unwrap();
+    for node in ["a", "b", "c"] {
+        let reference = want.node_voltage(node).unwrap();
+        assert!((got.node_voltage(node).unwrap() - reference).abs() <= 1e-12 * reference.abs());
+    }
+    assert!(got.node_voltage("a").unwrap() > a);
+    assert!(got.node_voltage("c").unwrap() > c);
+    let reference = want.branch_current("v1").unwrap();
+    assert!((got.branch_current("v1").unwrap() - reference).abs() <= 1e-12 * reference.abs());
+}
+
+/// The read of a branch's flow is that branch's flow alone, at an operating
+/// point and in time: the parallel resistive and charge branches of the same
+/// node do not enter it, and the sign follows the contribution. Tolerance:
+/// 1e-15 relative, the rounding of two paths to the same current.
+#[test]
+fn a_flow_read_sees_its_branch_alone_in_time() {
+    use sense::{Sense, SenseInstance};
+    let instance = SenseInstance::bind(300.0, &[("gain", (-2.0).into())]).unwrap();
+    let block = Sense::from_instances(&[instance.clone(), instance.clone(), instance]).unwrap();
+    let single = Sense::from_instances(&[SenseInstance::bind(300.0, &[("gain", (-2.0).into())]).unwrap()])
+        .unwrap();
+    assert_eq!(block.terminals(), 3);
+    assert_eq!(block.ports(), 2);
+    assert!(block.has_charge());
+    // The block is the graph at positive and negative x: the read of src is
+    // gain * 1u * V(x), with its sign, and the charge is cap's alone.
+    let mut reference = model("sense");
+    let values = reference
+        .parameter_values(300.0, &[None, None, Some(Value::Real(-2.0))])
+        .unwrap();
+    compare(
+        &mut reference,
+        &block,
+        &[
+            &[0.0, 0.0, 1.0],
+            &[0.3, 0.0, -0.5],
+            &[0.0, 0.2, 0.25],
+        ],
+        &[values.clone(), values.clone(), values],
+        Constants::LRM,
+    );
+    let read = |v: &[f64]| {
+        let mut out = Linearized::new(3, 1);
+        single.evaluate(v, 0.0, &mut out);
+        out
+    };
+    // Known nonzero: into p, V(p, n) / 1k - 2u V(x); not a constant zero.
+    let out = read(&[0.1, 0.0, 0.7]);
+    assert_eq!(out.current(0, 0), 1.0e-4 + (-2.0) * 1.0e-6 * 0.7);
+    let out = read(&[0.0, 0.0, -0.7]);
+    assert_eq!(out.current(0, 0), (-2.0) * 1.0e-6 * -0.7);
+
+    // In time, V(x) ramps and settles while p and n stay put. The current
+    // into p is the read alone at every point: the charge branch carries
+    // 0.5 mA on the ramps, and none of it is read. The current into x carries
+    // that charge current, as a capacitor of c driven the same way gives it.
+    let capacitor = {
+        use capsaicin_verilog_a_devices::generated::smoke_capacitor::{
+            SmokeCapacitor, SmokeCapacitorInstance,
+        };
+        let instance = SmokeCapacitorInstance::bind(
+            300.0,
+            &[("c", 1.0e-12.into()), ("leak", 0.0.into())],
+        )
+        .unwrap();
+        SmokeCapacitor::from_instances(&[instance]).unwrap()
+    };
+    let points = [0.0, 0.5, 1.0, 1.0, 1.0, 0.25];
+    for rule in [Rule::BackwardEuler, Rule::Trapezoidal, Rule::Gear2] {
+        let mut history = ChargeHistory::new(3, 1, rule);
+        let mut trial = Trial::new(3, 1);
+        let mut plain = ChargeHistory::new(2, 1, rule);
+        let mut plain_trial = Trial::new(2, 1);
+        for (k, &vx) in points.iter().enumerate() {
+            let time = k as f64 * 1.0e-9;
+            history.linearize(&single, time, &[0.0, 0.0, vx], 0.0, &mut trial);
+            plain.linearize(&capacitor, time, &[vx, 0.0], 0.0, &mut plain_trial);
+            assert!(trial.is_finite(0), "{rule:?} at {time}");
+            let resistive = read(&[0.0, 0.0, vx]);
+            assert_eq!(trial.current(0, 0), resistive.current(0, 0), "{rule:?} at {time}");
+            assert_eq!(trial.current(1, 0), resistive.current(1, 0));
+            // The charge current is in x and in the capacitor alike.
+            let charge = trial.current(2, 0) - resistive.current(2, 0);
+            let plain_charge = plain_trial.current(0, 0);
+            assert!(
+                (charge - plain_charge).abs() <= 1e-15 * plain_charge.abs(),
+                "{rule:?} at {time}: charge {charge} against {plain_charge}"
+            );
+            if k == 1 || k == 5 {
+                assert!(plain_charge != 0.0, "{rule:?} at {time}: the ramp charges");
+            }
+            history.accept(&trial);
+            plain.accept(&plain_trial);
+        }
+    }
 }
 
 /// The summer's loop in Rust, adding `v + i` while `i` counts to `count`,

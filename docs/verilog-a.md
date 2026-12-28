@@ -902,9 +902,9 @@ value:
 
 #### The constructs of the quasi-static PSP
 
-**Status, 2026-12-28 (#282, #522, #524).** The parser and the name resolution read
-the module the oracle compiles. Its instance inputs, noise functions and
-stress-scaling loop lower. The input is `psp103.va` of
+**Status, 2026-12-28 (#282, #522, #523, #524, #525).** The parser and the name
+resolution read the module the oracle compiles, and the lowering reads it
+with no diagnostic left. The input is `psp103.va` of
 `IHP-GmbH/IHP-Open-PDK` at `e73adb4045731ddec21634146d536380057f6a26`
 (`PSP_REF` in [`tools/oracle/osdi.lock`](../tools/oracle/osdi.lock)), the
 top file of `ihp-sg13g2/libs.tech/verilog-a/psp103/`, with `psp103/` and
@@ -930,12 +930,11 @@ and `tests/pinned_models.rs` holds its output to the committed list.
   (`DTEMP` for `TRISE`, `TREF` for `TR`), the names of the loop's
   condition and body bind, and no diagnostic of the run is an unresolved
   name, a type error or a range problem.
-- **Eight diagnostics remain for #283.** Seven zero potential contributions
-  from the collapsible-resistance macro require node collapse. The eighth
-  diagnostic is the flow read `I(NOII)`, which needs an implicit equation.
-  The stress-scaling `while` loop (#524), the instance inputs and noise
-  functions (#522), and the 50 `ddx` calls (#523) lower. The other three
-  top files (NQS, the self-heating module and JUNCAP) also parse cleanly. The same command reports only `unsupported_operation` and
+- **No diagnostic remains.** The stress-scaling `while` loop (#524), the
+  instance inputs and noise functions (#522), the 50 `ddx` calls (#523), and
+  the seven zero potential contributions and the flow read `I(NOII)` (#525)
+  lower. The other three top files (NQS, the self-heating module and JUNCAP)
+  also parse cleanly. The same command reports only `unsupported_operation` and
   `implicit_equation` across those inputs. The pinned lowerer test covers
   the quasi-static module.
 - **The 50 `ddx` calls lower (#523).** Each is the derivative of a
@@ -943,10 +942,8 @@ and `tests/pinned_models.rs` holds its output to the committed list.
   potential of one of six nets, `BD`, `BP`, `BS`, `DI`, `GP` and `SI`: the
   probes are all node potentials to ground, read through the access
   function `V`, and none is a branch flow. Each becomes a subgraph of
-  ordinary nodes ("Derivatives" below), with no ground voltage input, so
-  the emitter's refusal of a branch to ground is not reached by them. The
-  lowering of the module adds no diagnostic for them; the list above is
-  what remains.
+  ordinary nodes ("Derivatives" below). Naming the net to differentiate
+  with respect to needs no additional voltage input.
 
 What each construct does:
 
@@ -962,7 +959,8 @@ What each construct does:
 | `$simparam(name [, fallback])` | a system function | one or two arguments; the first a string literal or a string parameter, the fallback a number (9.15). The call is a node that reads the simulation parameters of `Inputs`: a supplied value wins, an absent one takes the fallback, and a call naming an absent parameter with no fallback has no operating point, with `EvalError::MissingSimparam` naming it |
 | `$param_given(p)` | a system function | one argument, the name of a parameter of the module; a net, a variable, a parameter of a named block or an alias is `invalid_type` and an unknown name `unknown_symbol` (9.19). The call is an input of the graph, `Input::Given`, that reads whether the instance overrides the parameter: 1 or 0, the same for an override equal to the default as for any other, and 0 for a `localparam` |
 | `$mfactor`, `$simparam`, `$param_given` in a parameter default, a range bound or an initialiser | as above | `invalid_declaration`: a constant expression holds constant numbers and parameters only (3.4), and these read the instance or the simulator. The value keeps its type as a deferred one, so the uses that follow still check |
-| `V(a, b) <+ 0.0` | a contribution | `implicit_equation`: a zero potential shorts the branch and collapses its nodes into one, which is not lowered. A nonzero contribution to a potential keeps its own message |
+| `V(a, b) <+ 0.0` | a contribution | a collapse when the branch ends as a zero-potential source. The emitter binds the final source type per instance ("The interface" below). A condition that can change, a short to ground and a nonzero potential contribution are `implicit_equation` |
+| `I(NOII)` in an expression | a signal access | the retained flow of the branch, zero here because its noise contribution is zero outside noise analysis. A probe, or the flow of a branch whose potential a contribution fixes, is `implicit_equation` ("Branches, voltages and contributions") |
 
 In a parameter default the three are refused, as `$temperature` is, and
 the PSP uses each of them in the analog block alone.
@@ -1033,11 +1031,36 @@ declared, and a port branch names a port. A port branch has no voltage
 port of the header, once, and the header lists each port once. Every header
 port needs a direction, and ports of a
 signal-flow discipline take `input` or `output` (1.3.4, 6.5.2.2).
+A contribution cannot touch an `input` port (5.6.1).
+
+**Reading a flow.** A branch is a source when a contribution assigns its
+potential or its flow anywhere in the module (LRM 5.4.2.2). A read of a
+flow source, `I(b)` or `flow(a, b)`, uses the complete equation of that
+branch for the current evaluation, even when the read precedes its
+contributions (see the oracle deck below). The result uses the direction
+of the access and excludes parallel branches. Inside the model the read is
+per instance. The circuit-facing contribution applies the multiplier once
+(LRM 6.3.6). A dependency cycle between flow equations, or a flow the
+circuit determines for a probe, a potential source or a port branch,
+produces a positioned `implicit_equation` diagnostic. So does a read in or
+through a `while` loop if resolving the read would split the loop's
+computations. A voltage input shared with an independent flow equation
+can be evaluated before the loop, wherever the source first names it.
+`ddx` of an expression that reads a flow is `unsupported_operation`: the
+flow is a probe of its own, which `ddx` holds fixed (LRM 4.5.6), and the
+graph keeps no node for it apart from its branch equation.
+
+**Shorts.** Switching a branch between flow and potential discards the
+previous value (LRM 5.6.1.3). The nodes share a potential when the final
+source is `V(a, b) <+ 0.0`. `Model::collapses` records the final condition
+per branch. The circuit chooses its unknowns before solving, so a
+condition that can change during a simulation produces a positioned
+`implicit_equation` diagnostic. A short to ground or a nonzero potential
+contribution produces the same diagnostic kind.
 Two base natures cannot declare one access name, and a net or branch of
 that name hides the access function (3.13.2). A pair
 of nets of incompatible disciplines, a net with no discipline, a parameter as a terminal,
 `V(a, a)` and a branch name given with two terminals are `invalid_branch`.
-A contribution cannot touch an `input` port (5.6.1).
 
 #### The graph
 
@@ -1376,16 +1399,13 @@ below.
 | `invalid_branch` | a terminal or a branch reference that names no branch; terminals of incompatible disciplines; a net with no discipline; a generic access to an absent aspect; a contribution touching an `input` port | `'x' is not a net or a branch` |
 | `invalid_type` | a string in arithmetic or as the default of a numeric parameter; a bitwise operator over a real; a parameter that is assigned; a wrong number of arguments; a based constant with an unknown digit or an unsupported width or signedness | `the operator '&' needs integer operands (LRM Table 4-2)` |
 | `unsupported_operation` | an analog operator other than `ddt` and `ddx` (`limexp`, `transition`, `idt`); a noise function other than `white_noise` and `flicker_noise` (`noise_table`, `noise_table_log`); a system task other than `$strobe`; a system function other than `$temperature`, `$vt`, `$mfactor`, `$simparam` and `$param_given`; a reduction operator, an arithmetic shift or a case equality in an analog expression; a `time` or `realtime` parameter; `ddt` in a conditional whose condition can change; a `ddx` with respect to a branch flow, or of a real remainder; a net of a discrete discipline | `'limexp' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt`; `ddx with respect to the branch flow I(a, b) is not supported: a flow is not an input of the graph, so there is no derivative with respect to one; differentiate with respect to the potential of a net, as V(a) (LRM 4.5.6)` |
-| `implicit_equation` | a flow read in an expression (`I(a, b)`, `flow(a, b)`, a port probe `I(<p>)`, a port branch): a probe where nothing contributes, and a value the contributions do not give; a contribution to a potential, which would fix a branch voltage | `a flow such as I(a, b) cannot be read in an expression: ...`; `a contribution to the potential V(p, n) fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'` |
+| `implicit_equation` | a flow read in an expression (`I(a, b)`, `flow(a, b)`) where nothing contributes to the branch anywhere, a probe, or where a contribution fixes its potential; a port probe `I(<p>)` and a port branch's flow; a nonzero contribution to a potential, which would fix a branch voltage; a zero one under a condition that can change during the simulation, or to ground; a circular dependency between branch flow equations or a source type that can switch to or from a short during the simulation | `a flow such as I(a, b) cannot be read in an expression: nothing contributes to the branch anywhere in the module, so it is a probe whose flow the circuit determines, and that needs an implicit equation`; `a contribution to the potential V(p, n) fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'` |
 
-A flow cannot be read because its value is not the module's alone: where
-nothing contributes to the branch it is a probe, which the circuit around
-the module settles (5.4.2.1), and where something does, the flow is the sum
-of every contribution to the branch, which is known only after the whole
-block is read. The resistor of the LRM, `V(path) <+ r * I(path)`, is
-therefore two diagnostics here, as a potential contribution and a flow
-probe; the resistor of this repository's fixture, `I(res) <+ V(res) / r`,
-is the form the stage lowers. A run reports the same problem at the same
+The circuit determines a probe's flow (5.4.2.1). The resistor of the LRM,
+`V(path) <+ r * I(path)`, therefore produces two
+diagnostics here, a potential contribution and the read of a potential
+source's flow; the resistor of this repository's fixture,
+`I(res) <+ V(res) / r`, is the form the stage lowers. A run reports the same problem at the same
 place once, keeps the invocation chain for every distinct macro expansion
 at that place and stops at 100 distinct diagnostics.
 
@@ -1424,8 +1444,10 @@ One module gives three types, named after it in upper camel case
 (`smoke_diode` gives `SmokeDiode`):
 
 - **The block**, `SmokeDiode`. `Block::terminals()` is the number of the
-  module's ports and `TERMINAL_NAMES` their names; `PARAMETERS` names the
-  parameters an instance binds, in the order of the module, and
+  module's terminals, its ports and then its internal nodes, `PORTS` the
+  number of the ports and `TERMINAL_NAMES` the name of every terminal;
+  `PARAMETERS` names the parameters an instance binds, in the order of the
+  module, and
   `NOT_OVERRIDABLE` those that are `localparam`; `MULTIPLIER_NAMES` the
   names that override the multiplier of the instance, `$mfactor` and each
   alias of it the module declares (6.3.6, 9.18); `lanes()` is the number of
@@ -1449,20 +1471,56 @@ One module gives three types, named after it in upper camel case
   overrides applied by name, checks every value and gives the instance;
   `SmokeDiode::from_instances(&[instance])` gives a block of a list of them.
 
-Terminal `i` of the block is port `i` of the module: it reads that port's
-potential and writes the current into it, which is the current out of the
-net as [`Model::currents`] gives it, positive into the device as `Block`
-asks. The conductance `dI_i/dV_j` is `Jacobian::conductance[port i][port
-j]`.
+The first `PORTS` terminals of the block are the ports of the module, in
+its order. The remaining terminals are the internal nets used by the
+equations, gmin stamps or statement checks, in declaration order. A
+private net mentioned only by a discarded voltage read or a short adds
+no terminal. `Block::ports` states
+how many leading terminals are ports, and `TERMINAL_NAMES` names every
+terminal. A terminal reads its net's potential and writes into it the
+current out of the net as [`Model::currents`] gives it, positive into the
+device as `Block` asks. The circuit connects other devices to the ports
+alone and solves for the potential of an internal node as for any node.
+A module with no internal node has ports only. The conductance `dI_i/dV_j` is
+`Jacobian::conductance[net i][net j]`.
 
-**The charge.** When any port current of the module has a charge, as the
+**Shorts.** A branch shorts its two terminals when the final source type
+is a zero potential contribution. The block decides this as it binds
+each instance, using its parameter values, override flags and multiplier
+when the condition reads them. A simulation parameter can change during
+an analysis, so it cannot decide a short. Each pair in `Block::shorts(lane)`
+identifies two terminals that must share a circuit node. The pair is
+symmetric and the circuit chooses the shared node before assembly. The
+short then has zero voltage drop and needs no additional unknown.
+A chain of active shorts through eliminated private nets still joins the
+retained terminals at its ends. A check such as `sqrt(1 - V(x)*V(x))`
+requires a value for `x` even when its result is discarded. Reading
+a private net supplies no Kirchhoff current equation for it. If the
+net has no stamp of its own and no short can supply its potential,
+the emitter diagnoses the voltage probe. Otherwise instance binding
+checks that the active shorts connect the probe-only net to a port
+or stamped net and reports the probe position if they do not.
+A read that a parameter-bound condition skips for that instance needs no
+connection, and binding ties the unused terminal to terminal 0 so that it
+adds no unknown. For example, in `if (en) if (V(p,n) > 0)` a lane with
+`en=0` skips the inner check at every bias. Loop bodies and their guarded
+statements follow the same rule. For `i = start; while (i < count)`, binding
+uses `start < count` to decide whether the body can execute. A discarded
+assignment inside the body needs a private voltage only if its value or
+guard can affect the result or report an error. Binding allows either path
+when the lane's parameters leave the test undecided. Voltages and the
+physical constants used by `$vt` become available when the block evaluates.
+`OperatingPoint::block` returns a setup error if either terminal is
+missing or the terminals connect to distinct nodes.
+
+**The charge.** When any terminal current of the module has a charge, as the
 capacitor's has `c * V(p, n)`, the block implements the charge interface of
 `Block` too, and otherwise not: `has_charge()` is `true`, and
 `evaluate_charge(v, &mut Charges)` writes, in the `[field][lane]` layout
 of `Linearized`, the charge into each terminal `Q_i`, in coulombs, which is
-the `charge_value` of `Jacobian::currents[port i]`, and the capacitances
-`dQ_i/dV_j`, in farads, which are `Jacobian::capacitance[port i][port j]`.
-A port whose current has no charge has zero charge and capacitances. No
+the `charge_value` of `Jacobian::currents[net i]`, and the capacitances
+`dQ_i/dV_j`, in farads, which are `Jacobian::capacitance[net i][net j]`.
+A terminal whose current has no charge has zero charge and capacitances. No
 `gmin` enters the charge. The resistor and the diode keep `has_charge()`
 at its default of `false`, and their `evaluate_charge` is the default,
 which clears its output.
@@ -1522,7 +1580,7 @@ names would produce the same Rust field (including the instance's
 
 #### What `evaluate` does
 
-For each lane, the block writes the value of every node the port currents
+For each lane, the block writes the value of every node the terminal currents
 read, one `let` per node, then the derivative of every real node with
 respect to the potential of each terminal, by the rules of "Derivatives"
 above in plain `f64` arithmetic, one `let` per node and terminal; then the
@@ -1554,7 +1612,7 @@ at the bound and one that needs an iteration more, which marks that lane
 alone invalid while a terminating lane beside it keeps its values.
 
 `evaluate_charge` is written the
-same way from the nodes the port charges read: the values and derivatives
+same way from the nodes the terminal charges read: the values and derivatives
 of the charge's expression, then the charges and the capacitances in a
 `Charges`. In `evaluate`, the current of a flow at an operating point is its
 resistive part, the part `ddt` does not read, while the errors are those of
@@ -1607,8 +1665,8 @@ statements on each executed iteration.
 A `ddx` needs no rule of its own: the lowering has written it as ordinary
 nodes (`src/derivative.rs`), whose values the block computes like any
 other and whose derivatives the rules above give, one order up. The probe
-of a `ddx` gives no net a voltage input, so a module whose expressions read
-only port-to-port voltages has no branch to ground to refuse. The same
+of a `ddx` identifies the net for differentiation without adding a voltage
+input to the block. The same
 `tests/compiled.rs` compiles four modules with a `ddx`, one of them a
 `ddx` of a `ddt`, and compares their currents, conductances, charges and
 capacitances with the graph: the currents exactly, and the conductances and
@@ -1632,8 +1690,11 @@ Verilog-A source has no gmin term and the LRM names none. The block places
 voltage: `gmin m v` into the current of the branch's first terminal and out
 of its second, and `gmin m` in the conductance between the two terminals of
 either sign, where `m` is the multiplier of the lane: the block is as many
-instances as the multiplier says, and each carries its shunt. A branch whose flow carries a charge is one of these: the
-capacitor's branch takes `gmin v` into its resistive current and `gmin`
+instances as the multiplier says, and each carries its shunt. A branch to
+the ground, `I(a) <+ ...`, takes `gmin m v` into its first terminal and
+`gmin m` into that terminal's conductance, and nothing for the ground.
+A branch whose flow carries a charge is one of these: the
+capacitor's branch takes `gmin m v` into its resistive current and `gmin m`
 into its conductances, so that at `leak = 0` and `gmin = 0` its direct
 current and conductance are zero whatever `c` and the voltage are, and
 gmin adds nothing to its charge. This is what the oracle's diode does,
@@ -1673,11 +1734,10 @@ and `Unsupported` for the rest:
   reads a `ddt`, or a condition that reads a `ddt` and decides whether an
   evaluation that can fail is reached. `evaluate` holds `ddt` at zero and
   has no history, so it cannot report that error in a transient step;
-- a net that carries a current and is not a port, as a block has no
-  terminal to write it into; a voltage probe on an internal net, as the
-  block has no terminal to supply that potential; a branch to ground,
-  as ground is not one of the module's ports; a port that is not `inout`;
-  a module with no port;
+- a port that is not `inout`; a module with no port;
+- a collapse whose condition reads a branch voltage, which the lowering
+  refuses and the emitter names again: a short is bound per instance,
+  before any voltage is known;
 - the integer `/`, `%` and `**`, whose zero divisor or negative exponent has
   a value only as an error, and the block returns none;
 - the real `%`, whose derivative at a wrap is decided by a comparison of
@@ -1703,6 +1763,40 @@ solves it at the default tolerances and again at 1e-12, and compares.
 | `smoke_diode_forward` | a diode through 1 kOhm from 5 V at 27 °C | the built-in diode, `is = 1e-14`, `n = 1` | one, at 300.15 K |
 | `smoke_diode_reverse` | a diode of `is = 1n` through 1 kOhm from −1 V | a behavioural source with the fixture's equation | one, at 300.15 K |
 | `smoke_diode_hot` | a diode through 1 kOhm from 5 V at 77 °C | a behavioural source with the fixture's equation at 350.15 K | one, at 350.15 K |
+
+The freshly compiled `flow_reads` fixture in
+`capsaicin-verilog-a-devices/tests/compiled/` compares three output
+currents against `flow_reads.expected` within 1e-12 relative. The
+pinned OpenVAF-r and ngspice give 3 mA at each output with multiplier 1
+and 9 mA with multiplier 3. From the repository root, run the following
+with `openvaf-r` on `PATH` at the release `tools/oracle/osdi --version`
+reports.
+
+```sh
+fixture=capsaicin-verilog-a-devices/tests/compiled
+out=target/flow-read-oracle
+mkdir -p "$out"
+openvaf-r --target_cpu generic -I capsaicin-verilog-a/tests/fixtures/smoke \
+  -o "$out/flow_reads.osdi" "$fixture/flow_reads.va"
+cp "$fixture/flow_reads.sp" "$out/"
+(cd "$out" && ../../tools/oracle/ngspice -b flow_reads.sp)
+cargo test -p capsaicin-verilog-a-devices --test compiled
+```
+
+The companion `loop_flow.va` and `loop_flow.sp` use the same commands with
+`loop_flow` in place of `flow_reads`. A loop and a forward flow equation
+share the input `V(k)`. At 1 V the oracle gives 1 mA at each flow output
+and 2 mA at the loop output with either declaration order. The compiled
+test checks each current to 1e-15 A and each slope with respect to `k`
+to 1e-15 S.
+
+Run the same commands with `probe_guards` to compare the guarded private
+voltage reads. The deck covers nested and loop checks with both settings of
+`en`, a `$vt` guard, counted loops with zero and two iterations, and a
+discarded voltage read. At 2 V and zero gmin, ngspice gives 2 mA for nine
+instances. The tenth uses the final loop-carried voltage, which starts at
+2 V and increases by 1 V twice, giving 4 mA. The compiled tests use an absolute
+tolerance of 1e-15 A.
 
 The capacitor has one transient deck, in `tests/transient_decks/` beside
 them, which `tests/transient_oracle.rs` compares:
@@ -1800,6 +1894,41 @@ whose direct path would need it converges through the stepping aids.
 `evaluate_charge`, as they are in every analysis but a noise analysis
 (4.6.4), and the power and exponent the source reads are not evaluated.
 The noise contribution of a circuit is not computed here.
+
+#### Internal nodes, shorts and the flow read
+
+**Status, 2026-12-28 (#525).** Three synthetic modules of
+`tests/compiled/models.va`, compiled with the freshly emitted devices by
+`tests/compiled.rs`, hold the generated block to what the lowering
+records. The tests compare the results with a hand-built circuit,
+closed-form currents and conductances, or the graph.
+
+- `bypass`: the internal node `m` shorts to `p` only in the lane where
+  the instance overrides `r` with its default value and the multiplier exceeds one.
+  With `gmin = 0.25`, the current into the ground branch is
+  `1.25 * $mfactor * V(m)`. The test checks the current and conductance
+  exactly in all three lanes.
+- `series`: a resistance `r` from `p` to an internal node `m`, which
+  `V(p, m) <+ 0.0` shorts where `r` is zero, and 2 ohms from `m` to `n`.
+  Two instances, one shorted and one of 1 kOhm, are one block, and the
+  circuit gives the shorted instance's `m` the node of its `p`. Solved
+  from 5 V through 1 kOhm loads at `reltol` 1e-12 with no gmin, every
+  potential and the source's current agree with the hand-built circuit of
+  five resistors and with the closed form, `v(a) = 5 * 1000 / 1002`,
+  `v(b) = 5 * 1002 / 2002` and `v(c) = 5 * 1000 / 2002`, within 1e-12
+  relative; the two circuits have as many unknowns, so the short leaves
+  none. Placing the shorted lane on the instance with distinct nodes for
+  `p` and `m` produces a setup error that identifies the instance and both
+  terminals.
+- `sense`: three named branches from an internal node `x` to the ground, a
+  flow source `I(src) <+ 1u * V(src)`, a conductance and a charge
+  `ddt(c * V(cap))`, and a read `I(p, x) <+ gain * I(src)`. The block is
+  the graph at three biases, `gain` bound to −2 so that the sign is seen.
+  Under each integration rule, with `V(x)` ramping by 0.5 V per
+  nanosecond and then settling, the current into `p` is the read alone,
+  `gain * 1u * V(x)`, at every point: the charge branch carries 0.5 mA on
+  the ramps and none of it is read, while the current into `x` carries it
+  as a capacitor of `c` driven the same way does, within 1e-15 relative.
 
 ## What would change this
 

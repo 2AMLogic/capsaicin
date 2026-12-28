@@ -190,7 +190,7 @@ fn to_integer_value(x: f64) -> Option<i32> {
     i32::try_from(rounded as i128).ok()
 }
 
-/// Why a parameter did not bind. Every variant names the parameter.
+/// Why a generated instance or a column of instances could not bind.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum BindError {
@@ -257,6 +257,18 @@ pub enum BindError {
         module: &'static str,
         /// The parameter.
         parameter: String,
+    },
+    /// A voltage probe observes a private net with no stamp or active
+    /// short to determine its potential.
+    UndeterminedPotential {
+        /// The module.
+        module: &'static str,
+        /// The private net.
+        net: &'static str,
+        /// Source file ID of the voltage probe.
+        file: u32,
+        /// Byte offset of the probe in that file.
+        byte: u32,
     },
     /// A column of the block has another length than the temperature column.
     Length {
@@ -354,6 +366,9 @@ impl std::error::Error for BindError {}
 impl fmt::Display for BindError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::UndeterminedPotential { module, net, file, byte } => write!(
+                f, "{module}: a voltage probe reads the undetermined potential of internal net '{net}' (source file {file}, byte {byte})"
+            ),
             Self::UnknownParameter { module, parameter } => {
                 write!(f, "{module} has no parameter '{}'", parameter)
             }
@@ -539,6 +554,72 @@ pub fn atan2(x: f64, y: f64) -> f64 {
     } else {
         x.atan2(y)
     }
+}
+
+/// Shorts between the retained terminals of a lane. Indices at or above
+/// `terminals` are private endpoints used only by shorts. A path through
+/// those endpoints connects its visible terminals, even when no individual
+/// short directly joins two of them. A probe-only terminal that the lane
+/// reads needs a path to a terminal with a physical connection, and its probe
+/// supplies the error position if the chosen topology leaves it undetermined.
+/// One that the lane does not read is tied to terminal 0, so it costs no
+/// unknown of its own.
+pub fn project_shorts(
+    module: &'static str,
+    terminals: usize,
+    shorts: impl Iterator<Item = (usize, usize)>,
+    probes: &[(usize, &'static str, u32, u32, bool)],
+) -> Result<Vec<(usize, usize)>, BindError> {
+    let mut parents: Vec<_> = (0..terminals).collect();
+    fn root(parents: &mut [usize], mut at: usize) -> usize {
+        while parents[at] != at {
+            parents[at] = parents[parents[at]];
+            at = parents[at];
+        }
+        at
+    }
+    for (a, b) in shorts {
+        parents.extend(parents.len()..=a.max(b));
+        let a = root(&mut parents, a);
+        let b = root(&mut parents, b);
+        parents[a.max(b)] = a.min(b);
+    }
+    // A component containing any retained terminal has a retained
+    // representative, because we joined each larger root to the smaller.
+    let mut roots: Vec<_> = (0..terminals).map(|at| root(&mut parents, at)).collect();
+    if !probes.is_empty() {
+        let mut held = vec![true; terminals];
+        for &(at, ..) in probes {
+            held[at] = false;
+        }
+        for (at, &component) in roots.iter().enumerate() {
+            if held[at] {
+                held[component] = true;
+            }
+        }
+        for &(at, net, file, byte, read) in probes {
+            if read && !held[roots[at]] {
+                return Err(BindError::UndeterminedPotential {
+                    module,
+                    net,
+                    file,
+                    byte,
+                });
+            }
+        }
+        // Ports precede the internal nets and are never probe-only, so
+        // terminal 0 is held.
+        for component in &mut roots {
+            if !held[*component] {
+                *component = 0;
+            }
+        }
+    }
+    Ok(roots
+        .into_iter()
+        .enumerate()
+        .filter(|(at, root)| at != root)
+        .collect())
 }
 
 /// The value of a select: `then` unless the condition is zero.

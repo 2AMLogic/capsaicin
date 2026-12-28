@@ -100,7 +100,10 @@ pub struct Loop {
     pub first: usize,
     /// The variables the body assigns, in the order of their placeholders.
     pub carried: Vec<Carried>,
-    /// The test: the body runs while this is nonzero.
+    /// The first test, with the values the variables have on entry. Instance
+    /// binding can use it before any loop-carried updates have executed.
+    pub entry_condition: NodeId,
+    /// The recurring test: the body runs while this is nonzero.
     pub condition: NodeId,
     /// The statements of the body in order, each executed when its guard,
     /// if it has one, is nonzero.
@@ -114,6 +117,7 @@ impl Loop {
             operand(carried.initial);
             operand(carried.updated);
         }
+        operand(self.entry_condition);
         operand(self.condition);
         for check in &self.checks {
             check.guard.iter().copied().for_each(&mut operand);
@@ -440,6 +444,52 @@ pub enum SimparamName {
 }
 
 impl NodeKind {
+    /// Replaces operand IDs when lowering rebuilds the graph in dependency order.
+    pub(crate) fn remap_operands(&mut self, mut remap: impl FnMut(NodeId) -> NodeId) {
+        match self {
+            Self::Input(_) | Self::Integer(_) | Self::Real(_) | Self::SimparamAbsent { .. } => {}
+            Self::Unary(_, a) | Self::ToReal(a) | Self::ToInteger(a) | Self::Ddt(a) => {
+                *a = remap(*a);
+            }
+            Self::Binary(_, a, b) => {
+                *a = remap(*a);
+                *b = remap(*b);
+            }
+            Self::Call(_, args) | Self::NetSum(args) => {
+                for a in args {
+                    *a = remap(*a);
+                }
+            }
+            Self::Select {
+                condition,
+                then,
+                otherwise,
+            } => {
+                *condition = remap(*condition);
+                *then = remap(*then);
+                *otherwise = remap(*otherwise);
+            }
+            Self::Simparam { fallback, .. } => *fallback = fallback.map(remap),
+            Self::Carried { .. } => {}
+            // `first` is a position rather than an operand: the caller moves
+            // it with `Graph::set_loop_first`.
+            Self::Loop(this) => {
+                for carried in &mut this.carried {
+                    carried.placeholder = remap(carried.placeholder);
+                    carried.initial = remap(carried.initial);
+                    carried.updated = remap(carried.updated);
+                }
+                this.entry_condition = remap(this.entry_condition);
+                this.condition = remap(this.condition);
+                for check in &mut this.checks {
+                    check.guard = check.guard.map(&mut remap);
+                    check.value = remap(check.value);
+                }
+            }
+            Self::LoopResult { of, .. } => *of = remap(*of),
+        }
+    }
+
     /// Applies `operand` to every node this one reads: for a `Select`,
     /// its condition and both arms, whether or not the value selects them.
     pub fn each_operand(&self, mut operand: impl FnMut(NodeId)) {
@@ -589,6 +639,20 @@ impl Graph {
         id
     }
 
+    /// A temporary real whose dependencies are resolved after lowering all
+    /// statements. It is neither a literal nor an instance constant during
+    /// lowering, and is replaced before the graph is published.
+    pub(crate) fn unresolved_real(&mut self, site: &Site) -> NodeId {
+        let zero = self.real(0.0, site.clone());
+        let id = self.push(
+            NodeKind::Unary(UnaryOp::Plus, zero),
+            Type::Real,
+            site.clone(),
+        );
+        self.nodes[id.index()].constant = false;
+        id
+    }
+
     /// The current or charge at one net, from its already signed branch terms.
     pub(crate) fn net_sum(&mut self, terms: Vec<NodeId>, site: &Site) -> Option<NodeId> {
         let kind = match terms[..] {
@@ -613,6 +677,14 @@ impl Graph {
     /// expression boundaries, so the lowerer supplies this distinction.
     pub(crate) fn require_all_operands(&mut self, id: NodeId) {
         self.nodes[id.0].short_circuit = false;
+    }
+
+    /// Moves the start of the loop at `id`, after lowering has rebuilt the
+    /// graph.
+    pub(crate) fn set_loop_first(&mut self, id: NodeId, first: usize) {
+        if let NodeKind::Loop(this) = &mut self.nodes[id.0].kind {
+            this.first = first;
+        }
     }
 
     /// A variable carried through a loop, the `index`th of the loop that
@@ -678,6 +750,21 @@ impl Graph {
     /// explicit stack because a chain of assignments can be arbitrarily
     /// deep.
     pub(crate) fn reachable(&self, roots: impl IntoIterator<Item = NodeId>) -> Vec<bool> {
+        self.reachable_with(roots, |id, stack| {
+            self.node(id)
+                .kind
+                .each_operand(|operand| stack.push(operand));
+        })
+    }
+
+    /// Walk a caller's dependency edges, visiting each reachable node once.
+    /// During emission, a loop needs only the carried values and statement
+    /// checks that can affect an evaluation.
+    pub(crate) fn reachable_with(
+        &self,
+        roots: impl IntoIterator<Item = NodeId>,
+        mut dependencies: impl FnMut(NodeId, &mut Vec<NodeId>),
+    ) -> Vec<bool> {
         let mut reached = vec![false; self.len()];
         let mut stack: Vec<NodeId> = roots.into_iter().collect();
         while let Some(node) = stack.pop() {
@@ -685,9 +772,7 @@ impl Graph {
                 continue;
             }
             reached[node.index()] = true;
-            self.node(node)
-                .kind
-                .each_operand(|operand| stack.push(operand));
+            dependencies(node, &mut stack);
         }
         reached
     }

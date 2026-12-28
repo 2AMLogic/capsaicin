@@ -56,35 +56,6 @@ fn psp103_preprocesses_without_a_diagnostic() {
     }
 }
 
-/// Every diagnostic the lowering of the pinned quasi-static PSP leaves, as
-/// it prints, with the paths relative to `CAPSAICIN_VA_ROOT`: the constructs
-/// that issue #283 still has to lower. Each is `not lowered` and names what
-/// it is, or needs an equation the module's own equations do not give; none
-/// is an unresolved name, a type error or a dropped statement. The instance
-/// inputs and the noise functions of #522 are lowered: `$param_given`,
-/// `$mfactor` and `$simparam` are inputs, a noise source is zero. When a
-/// construct here is lowered, remove its lines; when one is added, the count
-/// of the diagnostics of its kind is what fails. The 50 `ddx` calls lower to
-/// symbolic derivatives with respect to node potentials (#523), and the
-/// stress-scaling loop lowers to a graph loop (#524).
-const PSP103_REMAINING: &[&str] = &[
-    r#"psp103/PSP103_macrodefs.include:270:9: error[implicit_equation]: a contribution to the potential V(G, GP) is zero: shorting a branch, which collapses its nodes into one, is not supported"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1718:13"#,
-    r#"psp103/PSP103_macrodefs.include:270:9: error[implicit_equation]: a contribution to the potential V(S, SI) is zero: shorting a branch, which collapses its nodes into one, is not supported"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1719:13"#,
-    r#"psp103/PSP103_macrodefs.include:270:9: error[implicit_equation]: a contribution to the potential V(D, DI) is zero: shorting a branch, which collapses its nodes into one, is not supported"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1720:13"#,
-    r#"psp103/PSP103_macrodefs.include:270:9: error[implicit_equation]: a contribution to the potential V(BP, BI) is zero: shorting a branch, which collapses its nodes into one, is not supported"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1721:13"#,
-    r#"psp103/PSP103_macrodefs.include:270:9: error[implicit_equation]: a contribution to the potential V(BS, BI) is zero: shorting a branch, which collapses its nodes into one, is not supported"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1722:13"#,
-    r#"psp103/PSP103_macrodefs.include:270:9: error[implicit_equation]: a contribution to the potential V(BD, BI) is zero: shorting a branch, which collapses its nodes into one, is not supported"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1723:13"#,
-    r#"psp103/PSP103_macrodefs.include:270:9: error[implicit_equation]: a contribution to the potential V(B, BI) is zero: shorting a branch, which collapses its nodes into one, is not supported"#,
-    r#"  while expanding macro `CollapsableR invoked at psp103/PSP103_module.include:1724:13"#,
-    r#"psp103/PSP103_module.include:1947:62: error[implicit_equation]: a flow such as I(a, b) cannot be read in an expression: where nothing contributes to the branch it is a probe, which needs an implicit equation, and the value of a contribution is not available to expressions"#,
-];
-
 #[test]
 #[ignore = "needs CAPSAICIN_VA_ROOT, the verilog-a directory of IHP-Open-PDK at the pinned revision"]
 fn the_quasi_static_psp_parses_and_resolves_to_the_pinned_diagnostics() {
@@ -131,15 +102,13 @@ fn the_quasi_static_psp_parses_and_resolves_to_the_pinned_diagnostics() {
     let loops = count_while(&module.items);
     assert_eq!(loops, 1, "one while loop, in the scaling block");
 
-    // The semantic resolution covers the whole module: what is left is
-    // exactly the list above, and nothing else.
-    let diagnostics = Lowerer::new()
+    // The semantic resolution covers the whole module and leaves no
+    // diagnostic: the instance inputs and noise sources (#522), the `ddx`
+    // calls (#523), the loop (#524), and the collapses and the flow read
+    // `I(NOII)` (#525) all lower.
+    Lowerer::new()
         .lower(&tree)
-        .expect_err("the constructs of issue #283 are not lowered");
-    let prefix = format!("{}/", root.to_string_lossy().trim_end_matches('/'));
-    let printed = diagnostics.to_string().replace(&prefix, "");
-    let lines: Vec<&str> = printed.lines().collect();
-    assert_eq!(lines, PSP103_REMAINING, "{diagnostics}");
+        .unwrap_or_else(|diagnostics| panic!("lower: {diagnostics}"));
 }
 
 /// The `while` loops among the analog statements of `items`, nested ones

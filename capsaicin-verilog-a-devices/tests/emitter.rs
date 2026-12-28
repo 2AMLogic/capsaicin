@@ -20,13 +20,17 @@ const ELECTRICAL: &str = "\
 /// The module `m(p, n)` of `electrical` nets with `items` and the analog
 /// block `analog`, lowered.
 fn lowered(items: &str, analog: &str) -> Model {
+    lowered_with_ports("p, n", items, analog)
+}
+
+fn lowered_with_ports(ports: &str, items: &str, analog: &str) -> Model {
     let mut files = MemProvider::new();
     files.add("disciplines.va", ELECTRICAL);
     let stream = Preprocessor::new(Config::default(), Box::new(files))
         .preprocess_str(
             "m.va",
             &format!(
-                "`include \"disciplines.va\"\nmodule m(p, n);\n  inout p, n;\n  electrical p, n;\n{items}\n  analog begin\n{analog}\n  end\nendmodule\n"
+                "`include \"disciplines.va\"\nmodule m({ports});\n  inout p, n;\n  electrical p, n;\n{items}\n  analog begin\n{analog}\n  end\nendmodule\n"
             ),
         )
         .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
@@ -127,8 +131,22 @@ fn the_capacitor_is_emitted_with_its_charge_beside_its_resistive_part() {
     // The charge out of p is c * (v_p - v_n) and out of n its negation,
     // each with its derivative and each under the multiplier of the
     // instance; the leak stays in `evaluate`.
-    assert!(text.contains("out.set_charge(0, lane, n15);"), "{text}");
-    assert!(text.contains("out.set_charge(1, lane, n17);"), "{text}");
+    let output = |terminal| {
+        let prefix = format!("out.set_charge({terminal}, lane, ");
+        text.lines()
+            .find_map(|line| line.trim().strip_prefix(&prefix)?.strip_suffix(");"))
+            .unwrap()
+    };
+    let positive = output(0);
+    let negative = output(1);
+    assert!(
+        text.contains(&format!("let {positive}: f64 = n9 * n7;")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("let {negative}: f64 = -{positive};")),
+        "{text}"
+    );
     assert!(text.contains("let n7: f64 = n1 * n6;"), "{text}");
     assert!(
         text.contains("out.set_current(0, lane, n12 + gmin * n9 * n6);"),
@@ -152,42 +170,217 @@ fn the_capacitor_is_emitted_with_its_charge_beside_its_resistive_part() {
 }
 
 #[test]
-fn a_voltage_only_internal_endpoint_is_diagnosed_at_the_probe() {
+fn an_internal_net_is_a_terminal_after_the_ports() {
+    // The shunt supplies the internal net's KCL row. Either orientation
+    // of its voltage probe reads the resulting terminal.
     for probe in ["V(x, n)", "V(p, x)"] {
-        let mut model = lowered("electrical x;", &format!("I(p, n) <+ {probe};"));
-        let internal = model.net("x").unwrap();
-        let site_of_probe = model
+        let text = capsaicin_verilog_a::emit(
+            &mut lowered(
+                "electrical x;",
+                &format!("I(x) <+ V(x)/1k; I(p, n) <+ {probe};"),
+            ),
+            "m.va",
+        )
+        .unwrap();
+        assert!(text.contains("then the internal nodes \"x\""), "{text}");
+        assert!(text.contains("pub const TERMINALS: usize = 3;"), "{text}");
+        assert!(
+            text.contains("pub const TERMINAL_NAMES: [&'static str; 3] = [\"p\", \"n\", \"x\"];"),
+            "{text}"
+        );
+        assert!(text.contains("pub const PORTS: usize = 2;"), "{text}");
+        assert!(
+            text.contains("fn ports(&self) -> usize {") && text.contains("Self::PORTS"),
+            "{text}"
+        );
+        assert!(rustfmt(&text).contains("impl Block for M {"));
+    }
+    // An internal net that carries a current writes it into its terminal,
+    // and a branch from it to ground reads its potential alone.
+    let text = capsaicin_verilog_a::emit(
+        &mut lowered(
+            "electrical internal;",
+            "I(p, internal) <+ V(p, internal) / 1.0k;\n I(internal) <+ V(internal) / 2.0k;",
+        ),
+        "m.va",
+    )
+    .unwrap();
+    assert!(
+        text.contains("then the internal nodes \"internal\""),
+        "{text}"
+    );
+    assert!(
+        text.contains("let n5: f64 = v[2 * lanes + lane];"),
+        "{text}"
+    );
+    assert!(
+        text.contains("out.set_current(2, lane, support::terminal_sum([n10, -gmin * n3 * n0, gmin * n3 * n5].into_iter()));"),
+        "{text}"
+    );
+    assert!(
+        text.contains("out.set_conductance(2, 2, lane, support::terminal_sum([d2_n10, gmin * n3, gmin * n3].into_iter()));"),
+        "{text}"
+    );
+    // The smoke models, with no internal net, keep ports only.
+    let text = capsaicin_verilog_a::emit(&mut lowered("", "I(p, n) <+ V(p, n);"), "m.va").unwrap();
+    assert!(text.contains("pub const PORTS: usize = 2;"), "{text}");
+    assert!(!text.contains("fn ports("), "{text}");
+}
+
+#[test]
+fn a_ground_branch_first_named_by_ddx_still_stamps_gmin() {
+    let mut model = lowered("real g;", "g = ddx(V(p, n), V(p)); I(p) <+ g;");
+    let text = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap();
+    assert!(
+        text.contains("out.set_conductance(0, 0, lane, 0.0 + gmin * n4);"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_zero_potential_contribution_is_bound_per_instance() {
+    // A short whose condition is a parameter's is decided when the
+    // instance binds, and the block states it for each lane.
+    let text = capsaicin_verilog_a::emit(
+        &mut lowered(
+            "parameter real r = 0.0; electrical m; ",
+            "if (r > 0.0) I(p, m) <+ V(p, m) / r; else V(p, m) <+ 0.0;\n I(m, n) <+ V(m, n) / 2.0;",
+        ),
+        "m.va",
+    )
+    .unwrap();
+    assert!(text.contains("shorts: Vec<Vec<(usize, usize)>>,"), "{text}");
+    assert!(
+        text.lines()
+            .any(|line| line.contains("let collapsed_0 = ") && line.ends_with(" != 0;")),
+        "{text}"
+    );
+    assert!(
+        text.contains("let shorts: Vec<(usize, usize)> = [((2, 0), collapsed_0)]"),
+        "{text}"
+    );
+    assert!(
+        text.contains("fn shorts(&self, lane: usize) -> &[(usize, usize)] {"),
+        "{text}"
+    );
+    assert!(text.contains("shorts.push(instance.shorts);"), "{text}");
+    assert!(rustfmt(&text).contains("impl Block for M {"));
+    // An unconditional short holds in every lane.
+    let text = capsaicin_verilog_a::emit(
+        &mut lowered("", "I(p, n) <+ V(p, n); V(p, n) <+ 0.0;"),
+        "m.va",
+    )
+    .unwrap();
+    assert!(text.contains("let collapsed_0 = true;"), "{text}");
+    assert!(
+        text.contains("[((1, 0), collapsed_0)].into_iter().filter_map(|(short, holds)| holds.then_some(short)).collect();"),
+        "{text}"
+    );
+    // A model with no short has none of it.
+    let text = capsaicin_verilog_a::emit(&mut lowered("", "I(p, n) <+ V(p, n);"), "m.va").unwrap();
+    assert!(!text.contains("shorts"), "{text}");
+    assert!(!text.contains("collapsed"), "{text}");
+}
+
+#[test]
+fn shorts_through_eliminated_nets_connect_only_retained_terminals() {
+    use capsaicin_verilog_a_devices::support::project_shorts;
+    // The first two paths join terminals; the disconnected pair and the
+    // dangling short each add no connection. Reverse the order as well.
+    let edges = [(2, 6), (4, 5), (5, 2), (0, 4), (7, 8), (1, 9), (3, 6)];
+    assert_eq!(
+        project_shorts("m", 4, edges.into_iter(), &[]).unwrap(),
+        [(2, 0), (3, 0)]
+    );
+    assert_eq!(
+        project_shorts("m", 4, edges.into_iter().rev(), &[]).unwrap(),
+        [(2, 0), (3, 0)]
+    );
+}
+
+#[test]
+fn a_domain_check_on_an_undetermined_private_potential_names_the_probe() {
+    for ports in ["p, n", "n, p"] {
+        let mut model = lowered_with_ports(
+            ports,
+            "electrical x; real y;",
+            "y = sqrt(1.0 - V(x)*V(x)); I(p,n) <+ V(p,n)/1k;",
+        );
+        let probe = model
             .voltages
             .iter()
-            .find(|v| v.plus == internal || v.minus == Some(internal))
-            .unwrap()
-            .site
-            .clone();
+            .find(|v| model.nets[v.plus].name == "x")
+            .unwrap();
+        let site = probe.site.clone();
         let error = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap_err();
-        let EmitError::Unsupported { module, what, site } = error else {
-            panic!("{error}");
-        };
-        assert_eq!(module, "m");
-        assert!(what.contains("voltage endpoint 'x'"), "{what}");
-        assert_eq!(site, site_of_probe);
+        assert_eq!(error.site().unwrap(), site);
+        assert!(error.to_string().contains("internal net 'x'"), "{error}");
     }
 }
 
 #[test]
-fn an_internal_net_that_carries_a_current_is_refused() {
-    let error = refusal(
-        "electrical internal;",
-        "I(p, internal) <+ V(p, internal) / 1.0k;",
+fn a_collapse_guard_can_share_operands_at_every_level() {
+    // Each assignment adds one node with two edges to the previous value.
+    let analog = format!(
+        "x = r; {} if (x > 1.0) V(p, n) <+ 0.0;",
+        "x = x + x; ".repeat(32)
     );
-    let EmitError::Unsupported { module, what, .. } = &error else {
-        panic!("{error}")
-    };
-    assert_eq!(module, "m");
+    let mut model = lowered("parameter real r = 0.0; real x;", &analog);
+    let text = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap();
+    assert!(text.contains("let collapsed_0 = "), "{text}");
+}
+
+#[test]
+fn a_final_short_discards_a_charge_contribution() {
+    let mut model = lowered("", "I(p, n) <+ ddt(1p * V(p, n)); V(p, n) <+ 0.0;");
+    let text = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap();
+    assert!(!text.contains("fn evaluate_charge("));
+    assert!(text.contains("let collapsed_0 = true;"));
+}
+
+#[test]
+fn a_voltage_in_a_collapse_guard_is_reported_at_its_input() {
+    for repeated in [false, true] {
+        let mut model = lowered("", "V(p, n) <+ 0.0;");
+        let voltage = &model.voltages[0];
+        // Exercise emission of an edited model. Lowering refuses this guard in source.
+        model.collapses[0].guard = Some(if repeated {
+            use capsaicin_verilog_a::{ast::BinaryOp, graph::Type};
+            model.graph.push(
+                NodeKind::Binary(BinaryOp::Add, voltage.node, voltage.node),
+                Type::Real,
+                voltage.site.clone(),
+            )
+        } else {
+            voltage.node
+        });
+        let error = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap_err();
+        assert_eq!(error.site().unwrap(), model.voltages[0].site);
+        assert!(
+            error.to_string().contains("decided by a branch voltage"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn the_flow_of_a_source_branch_is_read_as_its_own() {
+    // Three named branches share their terminals; the read of one gives
+    // the flow contributed to it alone, and no gmin enters a charge.
+    let text = capsaicin_verilog_a::emit(
+        &mut lowered(
+            "electrical x; branch (x) src; branch (x) cap; parameter real gain = 2.0; ",
+            "I(src) <+ 1.0u * V(src);\n I(cap) <+ ddt(1.0p * V(cap));\n I(p, x) <+ gain * I(src);",
+        ),
+        "m.va",
+    )
+    .unwrap();
     assert!(
-        what.contains("'internal'") && what.contains("not a port"),
-        "{what}"
+        text.contains("let nX: f64 = self.columns.gain[lane];")
+            || text.contains("self.columns.gain[lane]"),
+        "{text}"
     );
-    assert!(error.site().is_some());
+    assert!(rustfmt(&text).contains("impl Block for M {"));
 }
 
 #[test]

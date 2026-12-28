@@ -1,0 +1,15 @@
+`include "disciplines.va"
+
+module flow_reads(early, middle, late, q);
+  inout early, middle, late, q;
+  electrical early, middle, late, q;
+  branch (q) src;
+  aliasparam mult = $mfactor;
+  analog begin
+    I(early) <+ I(src);
+    I(src) <+ 1m;
+    I(middle) <+ I(src);
+    I(src) <+ 2m;
+    I(late) <+ I(src);
+  end
+endmodule

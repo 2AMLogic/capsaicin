@@ -196,10 +196,17 @@ impl SmokeResistorInstance {
 }
 
 impl SmokeResistor {
-    /// The terminals of an instance: one per port of the module, in its order.
+    /// The terminals of an instance: one per port of the module, in its order,
+    /// then one per internal node the equations touch, in the order the module
+    /// declares them.
     pub const TERMINALS: usize = 2;
-    /// The name of each terminal: the port whose voltage it reads.
+    /// The name of each terminal: the port or the internal node whose potential
+    /// it reads.
     pub const TERMINAL_NAMES: [&'static str; 2] = ["p", "n"];
+    /// The number of leading terminals that are ports, which other devices
+    /// connect to. The rest are internal nodes: the circuit solves for their
+    /// potentials, and no other device connects to them.
+    pub const PORTS: usize = 2;
     /// The parameters an instance binds by name, in the order the module declares them.
     pub const PARAMETERS: [&'static str; 4] = ["r", "tc1", "count", "model_name"];
     /// The parameters that are `localparam`, which an instance cannot override.

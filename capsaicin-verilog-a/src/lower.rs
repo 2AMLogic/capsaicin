@@ -26,6 +26,13 @@
 //! [`while`](Self::while_statement) loop whose condition and body lower
 //! becomes a [`Loop`](crate::graph::Loop) node.
 //!
+//! A branch is a source when a contribution assigns its potential or its
+//! flow anywhere in the module (LRM 5.4.2.2): a read of a flow source uses its complete branch equation for the
+//! current evaluation, before instance scaling (LRM 5.6.1.2–3, 6.3.6).
+//! A final zero potential contribution, `V(a, b) <+ 0.0`, shorts the
+//! branch on the paths recorded in [`Model::collapses`]. The short must
+//! be decidable when the instance binds.
+//!
 //! A model is evaluated at an operating point by
 //! [`Model::operating_point`] and differentiated by
 //! [`Model::jacobian`](crate::diff), which first splits each flow into its
@@ -752,6 +759,9 @@ pub struct Model {
     /// Each is multiplied by the multiplier of the instance, as
     /// [`Model::mfactor`] reads it (LRM 6.3.6).
     pub contributions: Vec<Contribution>,
+    /// The branches whose final source type shorts their two nets, and
+    /// the per-instance conditions under which they do.
+    pub collapses: Vec<Collapse>,
     /// The flow of each branch, accumulated in statement execution order.
     /// `None` when nothing contributes to it (LRM 5.4.4: then the flow is zero).
     pub flows: Vec<Option<NodeId>>,
@@ -775,6 +785,9 @@ pub struct Model {
     /// [`Model::currents`].
     pub current_parts: Vec<Option<FlowParts>>,
     pub(crate) statement_checks: Vec<StatementCheck>,
+    /// Stamps discarded by a change to the potential source type.
+    /// Their already executed updates are still checked at DC.
+    pub(crate) discarded_flows: Vec<NodeId>,
 }
 
 /// A net of the module.
@@ -907,6 +920,23 @@ pub struct Contribution {
     pub branch: usize,
     pub value: NodeId,
     /// From the access function to the semicolon.
+    pub site: Site,
+}
+
+/// A short across a branch whose final source is a zero potential
+/// contribution. Its two nets are one node while the collapse holds. Which
+/// instances it holds for is decided when they bind, from what cannot
+/// change during a simulation; the emitter writes that decision, and the
+/// circuit gives the two nets one unknown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Collapse {
+    /// An index into [`Model::branches`]: the shorted branch, whose two
+    /// terminals are nets.
+    pub branch: usize,
+    /// The condition under which the branch ends as a short. It cannot
+    /// change during a simulation. `None` means the short always holds.
+    pub guard: Option<NodeId>,
+    /// The access function of the contribution.
     pub site: Site,
 }
 
@@ -1199,11 +1229,35 @@ struct BranchBindings {
 /// A signal access, resolved: the branch it names, the direction the
 /// access writes that branch in, which can run against the branch's own,
 /// and the aspect of the discipline its access function is bound to.
+#[derive(Clone, Copy)]
 struct Access {
     branch: usize,
     plus: usize,
     minus: Option<usize>,
     aspect: Aspect,
+}
+
+/// A branch identity shared by source discovery and statement lowering.
+/// Named branches are declared before either pass. Unnamed branches are
+/// created on first access, so only their unordered endpoints are stable.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum BranchKey {
+    Named(usize),
+    Unnamed(usize, Option<usize>),
+}
+
+/// A branch's flow inside the module and its scaled stamp in the circuit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BranchFlow {
+    equation: NodeId,
+    stamp: NodeId,
+}
+
+/// The source type and value at a point in the analog statement list.
+#[derive(Clone, Default)]
+struct BranchState {
+    flow: Option<BranchFlow>,
+    short: Option<Collapse>,
 }
 
 /// Why the second argument of a `ddx` is no probe (LRM 4.5.6).
@@ -1221,6 +1275,9 @@ struct ModelRun<'a, 'b> {
     branch_bindings: Vec<Option<BranchBindings>>,
     /// The contributions of each open statement list, innermost last.
     frames: Vec<Vec<Contribution>>,
+    sources: Vec<BranchState>,
+    /// Flow reads that wait for the final branch equations, by node.
+    deferred: Vec<(NodeId, Access)>,
     /// The conditions that must hold to execute the current statement.
     guard: Option<NodeId>,
     variables: Vec<VariableUsage>,
@@ -1245,6 +1302,16 @@ struct ModelRun<'a, 'b> {
     /// The aliases declared so far, waiting for every module-level
     /// declaration to be read before their targets resolve.
     pending_aliases: Vec<(Name, AliasTarget)>,
+    /// For each branch, whether a contribution anywhere in the module
+    /// assigns its flow (LRM 5.4.2.2: a flow source).
+    flow_sources: HashSet<BranchKey>,
+    /// For each branch, whether a contribution anywhere in the module
+    /// assigns its potential (LRM 5.4.2.2: a potential source), whose flow
+    /// the circuit determines.
+    potential_sources: HashSet<BranchKey>,
+    /// Set while the source branches are found: their targets are resolved
+    /// without keeping what resolving creates or says.
+    quiet: bool,
     /// The symbolic derivatives built for the `ddx` calls so far.
     derivatives: Derivatives,
 }
@@ -1283,6 +1350,8 @@ struct ExpressionMark {
     branches: usize,
     voltages: usize,
     checks: usize,
+    discarded_flows: usize,
+    deferred: usize,
     derivatives: Derivatives,
 }
 
@@ -1292,7 +1361,7 @@ struct Checkpoint {
     names: Vec<(String, Binding)>,
     variables: Vec<VariableUsage>,
     parameters: usize,
-    flows: Vec<Option<NodeId>>,
+    sources: Vec<BranchState>,
     frame: usize,
 }
 
@@ -1312,6 +1381,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 aliases: Vec::new(),
                 mfactor_aliases: Vec::new(),
                 contributions: Vec::new(),
+                collapses: Vec::new(),
                 flows: Vec::new(),
                 currents: Vec::new(),
                 graph: Graph::new(),
@@ -1319,11 +1389,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 flow_parts: Vec::new(),
                 current_parts: Vec::new(),
                 statement_checks: Vec::new(),
+                discarded_flows: Vec::new(),
             },
             names: Vec::new(),
             marks: Vec::new(),
             branch_bindings: Vec::new(),
             frames: vec![Vec::new()],
+            sources: Vec::new(),
+            deferred: Vec::new(),
             guard: None,
             variables: Vec::new(),
             conditionals: 0,
@@ -1333,6 +1406,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             temperature: None,
             mfactor: None,
             pending_aliases: Vec::new(),
+            flow_sources: HashSet::new(),
+            potential_sources: HashSet::new(),
+            quiet: false,
             derivatives: Derivatives::new(),
         }
     }
@@ -1501,6 +1577,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 this.declare_block_names(&block.body);
             }
         }
+        this.find_sources(module);
         for item in &module.items {
             if let Item::Analog(block) = item {
                 this.check_attributes(&block.attributes);
@@ -1512,8 +1589,76 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         this.model
     }
 
+    /// Marks every branch a contribution anywhere in the module makes a
+    /// flow source or a potential source (LRM 5.4.2.2), so that a read of
+    /// a flow knows its branch for what it is wherever it stands. The target
+    /// of each contribution is resolved once; what resolving creates, and
+    /// what it would say of a bad target, is not kept.
+    fn find_sources(&mut self, module: &Module) {
+        let saved = self.checkpoint();
+        self.quiet = true;
+        for item in &module.items {
+            if let Item::Analog(block) = item {
+                self.sources_in(&block.body);
+            }
+        }
+        self.quiet = false;
+        self.restore(saved);
+    }
+
+    fn branch_key(&self, index: usize) -> BranchKey {
+        let branch = &self.model.branches[index];
+        if branch.name.is_some() {
+            return BranchKey::Named(index);
+        }
+        match branch.minus {
+            Some(minus) => BranchKey::Unnamed(branch.plus.min(minus), Some(branch.plus.max(minus))),
+            None => BranchKey::Unnamed(branch.plus, None),
+        }
+    }
+
+    fn sources_in(&mut self, statement: &Statement) {
+        match &statement.kind {
+            StatementKind::Contribution { target, .. } => {
+                let ExprKind::Call(call) = &ungroup(target).kind else {
+                    return;
+                };
+                let Some(access) = self.access(&call.callee, &call.arguments, &target.site, false)
+                else {
+                    return;
+                };
+                if self.model.branches[access.branch].port {
+                    return;
+                }
+                let key = self.branch_key(access.branch);
+                let sources = match access.aspect {
+                    Aspect::Flow => &mut self.flow_sources,
+                    Aspect::Potential => &mut self.potential_sources,
+                };
+                sources.insert(key);
+            }
+            StatementKind::Block(block) => {
+                for statement in &block.statements {
+                    self.sources_in(statement);
+                }
+            }
+            StatementKind::If(if_statement) => {
+                for (_, arm) in &if_statement.arms {
+                    self.sources_in(arm);
+                }
+                if let Some(otherwise) = &if_statement.otherwise {
+                    self.sources_in(otherwise);
+                }
+            }
+            StatementKind::While { body, .. } => self.sources_in(body),
+            _ => {}
+        }
+    }
+
     fn report(&mut self, kind: DiagnosticKind, site: &Site, message: impl Into<String>) {
-        self.run.report(kind, site, message);
+        if !self.quiet {
+            self.run.report(kind, site, message);
+        }
     }
 
     fn ty(&self, node: NodeId) -> Type {
@@ -2004,7 +2149,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// reference in the direction written there (LRM 5.4.1: one unnamed
     /// branch between any two nets). A new branch gets a voltage input
     /// unless `voltage` is false: a `ddx` probe to ground names the branch
-    /// without one, and the first read of its potential gives it one.
+    /// without one. A subsequent ordinary access needs the voltage for
+    /// reading the potential or stamping a flow contribution's gmin.
     fn unnamed_branch(
         &mut self,
         plus: usize,
@@ -2018,6 +2164,11 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             b.name.is_none()
                 && ((b.plus, b.minus) == (plus, minus) || Some((b.plus, b.minus)) == reversed)
         }) {
+            if voltage && self.model.branches[index].voltage.is_none() {
+                let bindings = self.branch_bindings[index]?;
+                self.model.branches[index].voltage =
+                    self.branch_voltage(plus, minus, bindings, site);
+            }
             return Some(index);
         }
         let bindings = self.resolve_terminals(plus, minus, access_site)?;
@@ -2771,6 +2922,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         } else {
             node
         };
+        let equation = value;
         // The simulator multiplies every contribution to a branch flow by
         // the multiplier of the instance, and a model cannot turn that off
         // (LRM 6.3.6).
@@ -2780,7 +2932,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             Type::Real,
             site.clone(),
         );
-        self.accumulate_flow(access.branch, value, site);
+        self.accumulate_flow(access.branch, equation, value, site);
         self.frames
             .last_mut()
             .expect("the root frame")
@@ -2807,19 +2959,6 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             return None;
         }
         let access = access?;
-        if access.aspect == Aspect::Potential {
-            let message = if is_zero_literal(value) {
-                format!(
-                    "a contribution to the potential {target} is zero: shorting a branch, which collapses its nodes into one, is not supported"
-                )
-            } else {
-                format!(
-                    "a contribution to the potential {target} fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'"
-                )
-            };
-            self.report(DiagnosticKind::ImplicitEquation, &target.site, message);
-            return None;
-        }
         for net in [Some(access.plus), access.minus].into_iter().flatten() {
             if self.model.nets[net].direction == Some(Direction::Input) {
                 self.report(
@@ -2833,7 +2972,64 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 return None;
             }
         }
+        if access.aspect == Aspect::Potential {
+            if is_zero_literal(value) {
+                self.collapse(access, target);
+                return None;
+            }
+            self.report(
+                DiagnosticKind::ImplicitEquation,
+                &target.site,
+                format!(
+                    "a contribution to the potential {target} fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'"
+                ),
+            );
+            return None;
+        }
         Some(access)
+    }
+
+    /// `V(a, b) <+ 0.0`: the branch is a potential source that shorts its
+    /// two nets into one node and discards any accumulated branch flow. A
+    /// varying condition would redraw the circuit as it solves.
+    /// A short to ground has no second net to merge and is refused.
+    fn collapse(&mut self, access: Access, target: &Expr) {
+        let branch = &self.model.branches[access.branch];
+        if branch.minus.is_none() {
+            self.report(
+                DiagnosticKind::ImplicitEquation,
+                &target.site,
+                format!(
+                    "a contribution to the potential {target} is zero: grounding a net is not supported, as a block has no terminal for the ground"
+                ),
+            );
+            return;
+        }
+        if let Some(guard) = self.guard {
+            if !self.model.graph.node(guard).constant {
+                self.report(
+                    DiagnosticKind::ImplicitEquation,
+                    &target.site,
+                    format!(
+                        "a contribution to the potential {target} is zero under a condition that can change during the simulation: a collapse must be decided when the instance binds"
+                    ),
+                );
+                return;
+            }
+        }
+        self.sources
+            .resize(self.model.branches.len(), BranchState::default());
+        if let Some(flow) = self.sources[access.branch].flow {
+            self.model.discarded_flows.push(flow.stamp);
+        }
+        self.sources[access.branch] = BranchState {
+            flow: None,
+            short: Some(Collapse {
+                branch: access.branch,
+                guard: None,
+                site: target.site.clone(),
+            }),
+        };
     }
 
     fn check_statement(&mut self, value: NodeId) {
@@ -2857,18 +3053,33 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         !self.loop_runs.is_empty()
     }
 
-    fn accumulate_flow(&mut self, branch: usize, value: NodeId, site: &Site) {
-        self.model.flows.resize(self.model.branches.len(), None);
-        let previous = self.model.flows[branch];
-        let updated = add(&mut self.model.graph, previous, value, site);
-        // A previous flow published by a reached statement is finite, so
-        // checking the update catches both an invalid term and overflow.
+    fn accumulate_flow(&mut self, branch: usize, equation: NodeId, stamp: NodeId, site: &Site) {
+        self.sources
+            .resize(self.model.branches.len(), BranchState::default());
+        let source = &mut self.sources[branch];
+        let equation = add(
+            &mut self.model.graph,
+            source.flow.map(|flow| flow.equation),
+            equation,
+            site,
+        );
+        let stamp = add(
+            &mut self.model.graph,
+            source.flow.map(|flow| flow.stamp),
+            stamp,
+            site,
+        );
+        // An executed statement must still be checked if a later potential
+        // contribution discards its flow (LRM 5.6.1.3).
         self.model.statement_checks.push(StatementCheck {
             guard: self.guard,
-            value: updated,
+            value: stamp,
             branch_assignment: Some(site.start),
         });
-        self.model.flows[branch] = Some(updated);
+        *source = BranchState {
+            flow: Some(BranchFlow { equation, stamp }),
+            short: None,
+        };
     }
 
     /// Conjoin a test with the enclosing path. The logical operator skips
@@ -2936,7 +3147,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         // Like variables, each arm starts with the incoming flows. Keep
         // the running sum in statement order within the arm, then select
         // the complete result. Guards still control the statement checks.
-        let incoming_flows = self.model.flows.clone();
+        let incoming_sources = self.sources.clone();
         let mut arms = Vec::new();
         for (test, body) in &statement.arms {
             let condition = self
@@ -2971,8 +3182,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 };
                 bindings.push((index, std::mem::replace(value, previous)));
             }
-            let flows = std::mem::replace(&mut self.model.flows, incoming_flows.clone());
-            arms.push((condition, bindings, contributions, flows));
+            let sources = std::mem::replace(&mut self.sources, incoming_sources.clone());
+            arms.push((condition, bindings, contributions, sources));
         }
         self.frames.push(Vec::new());
         if let Some(otherwise) = &statement.otherwise {
@@ -2981,12 +3192,12 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         self.names.truncate(scope);
         self.conditionals = depth;
         self.guard = enclosing_guard;
-        for (condition, then_bindings, then_contributions, then_flows) in arms.into_iter().rev() {
+        for (condition, then_bindings, then_contributions, then_sources) in arms.into_iter().rev() {
             self.merge_arm(
                 condition,
                 &then_bindings,
                 &then_contributions,
-                &then_flows,
+                &then_sources,
                 site,
             );
         }
@@ -3002,7 +3213,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         condition: Number,
         then_bindings: &[(usize, VariableValue)],
         then_contributions: &[Contribution],
-        then_flows: &[Option<NodeId>],
+        then_sources: &[BranchState],
         site: &Site,
     ) {
         let literal = condition.literal_condition(&self.model.graph);
@@ -3027,60 +3238,126 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         let Some(condition) = condition.node else {
             return;
         };
-        // Merge each affected flow and retain one inspection entry per branch.
-        let mut branches = then_contributions
+        // Merge the source state as well as the inspection entries. A
+        // potential contribution can change a branch even without a flow
+        // contribution in either arm.
+        let branches: HashSet<_> = then_contributions
             .iter()
+            .chain(&else_contributions)
             .map(|c| c.branch)
-            .chain(else_contributions.iter().map(|c| c.branch))
-            .collect::<Vec<_>>();
-        branches.sort_unstable();
-        branches.dedup();
-        self.model.flows.resize(self.model.branches.len(), None);
-        for branch in branches {
-            let then_flow = then_flows.get(branch).copied().flatten();
-            let else_flow = self.model.flows[branch];
-            let zero = self.model.graph.real(0.0, site.clone());
-            let mut total = |contributions: &[Contribution]| {
-                contributions.iter().filter(|c| c.branch == branch).fold(
-                    None,
-                    |total, contribution| {
-                        Some(add(
-                            &mut self.model.graph,
-                            total,
-                            contribution.value,
-                            &contribution.site,
-                        ))
-                    },
-                )
+            .collect();
+        self.sources
+            .resize(self.model.branches.len(), BranchState::default());
+        let empty = BranchState::default();
+        for branch in 0..self.sources.len() {
+            let then = then_sources.get(branch).unwrap_or(&empty);
+            let otherwise = self.sources[branch].clone();
+            let short = self.merge_short(condition, then.short.as_ref(), otherwise.short.as_ref());
+            let mut merged_contribution = None;
+            let flow = if branches.contains(&branch) || then.flow != otherwise.flow {
+                let graph = &mut self.model.graph;
+                let mut total = |contributions: &[Contribution]| {
+                    contributions.iter().filter(|c| c.branch == branch).fold(
+                        None,
+                        |total, contribution| {
+                            Some(add(graph, total, contribution.value, &contribution.site))
+                        },
+                    )
+                };
+                let terms = (total(then_contributions), total(&else_contributions));
+                merged_contribution = select_flow(graph, condition, terms, site);
+                let stamps = (then.flow.map(|f| f.stamp), otherwise.flow.map(|f| f.stamp));
+                let stamp = if stamps == terms {
+                    merged_contribution
+                } else {
+                    select_flow(graph, condition, stamps, site)
+                };
+                stamp.map(|stamp| {
+                    let equations = (
+                        then.flow.map(|f| f.equation),
+                        otherwise.flow.map(|f| f.equation),
+                    );
+                    let equation = select_flow(graph, condition, equations, site)
+                        .expect("a stamped flow has an equation");
+                    BranchFlow { equation, stamp }
+                })
+            } else {
+                otherwise.flow
             };
-            let then = total(then_contributions);
-            let otherwise = total(&else_contributions);
-            let mut select = |then: Option<NodeId>, otherwise: Option<NodeId>| {
-                self.model.graph.push(
+            self.sources[branch] = BranchState { flow, short };
+            if let Some(value) = merged_contribution {
+                self.frames
+                    .last_mut()
+                    .expect("the parent frame")
+                    .push(Contribution {
+                        branch,
+                        value,
+                        site: site.clone(),
+                    });
+            }
+        }
+    }
+
+    fn merge_short(
+        &mut self,
+        condition: NodeId,
+        then: Option<&Collapse>,
+        otherwise: Option<&Collapse>,
+    ) -> Option<Collapse> {
+        // The same short is already selected on both paths, including
+        // when no contribution changed the incoming source type.
+        if then.map(|c| c.guard) == otherwise.map(|c| c.guard) {
+            return then.cloned();
+        }
+        let mut short = then.or(otherwise)?.clone();
+        let graph = &mut self.model.graph;
+        match graph.node(condition).kind {
+            NodeKind::Integer(value) => return if value != 0 { then } else { otherwise }.cloned(),
+            NodeKind::Real(value) => return if value != 0.0 { then } else { otherwise }.cloned(),
+            _ => {}
+        }
+
+        let condition_site = graph.node(condition).site.clone();
+        let site = &condition_site;
+        let mut guard = |collapse: Option<&Collapse>| match collapse {
+            None => graph.integer(0, site.clone()),
+            Some(collapse) => collapse
+                .guard
+                .unwrap_or_else(|| graph.integer(1, site.clone())),
+        };
+        let then = guard(then);
+        let otherwise = guard(otherwise);
+        short.guard = Some(
+            match (&graph.node(then).kind, &graph.node(otherwise).kind) {
+                (NodeKind::Integer(1), NodeKind::Integer(0)) => {
+                    if graph.node(condition).ty == Type::Integer {
+                        condition
+                    } else {
+                        let zero = graph.real(0.0, site.clone());
+                        graph.push(
+                            NodeKind::Binary(BinaryOp::NotEqual, condition, zero),
+                            Type::Integer,
+                            site.clone(),
+                        )
+                    }
+                }
+                (NodeKind::Integer(0), NodeKind::Integer(1)) => graph.push(
+                    NodeKind::Unary(UnaryOp::LogicalNot, condition),
+                    Type::Integer,
+                    site.clone(),
+                ),
+                _ => graph.push(
                     NodeKind::Select {
                         condition,
-                        then: then.unwrap_or(zero),
-                        otherwise: otherwise.unwrap_or(zero),
+                        then,
+                        otherwise,
                     },
-                    Type::Real,
+                    Type::Integer,
                     site.clone(),
-                )
-            };
-            let merged = select(then, otherwise);
-            self.model.flows[branch] = Some(if (then_flow, else_flow) == (then, otherwise) {
-                merged
-            } else {
-                select(then_flow, else_flow)
-            });
-            self.frames
-                .last_mut()
-                .expect("the parent frame")
-                .push(Contribution {
-                    branch,
-                    value: merged,
-                    site: site.clone(),
-                });
-        }
+                ),
+            },
+        );
+        Some(short)
     }
 
     // ---- loops ----
@@ -3093,7 +3370,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             names: self.names.clone(),
             variables: self.variables.clone(),
             parameters: self.model.parameters.len(),
-            flows: self.model.flows.clone(),
+            sources: self.sources.clone(),
             frame: self.frames.last().map_or(0, Vec::len),
         }
     }
@@ -3106,7 +3383,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         self.names = saved.names;
         self.variables = saved.variables;
         self.model.parameters.truncate(saved.parameters);
-        self.model.flows = saved.flows;
+        self.sources = saved.sources;
         if let Some(frame) = self.frames.last_mut() {
             frame.truncate(saved.frame);
         }
@@ -3124,22 +3401,17 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// after the loop only if it was assigned on entry, or the first test
     /// is a literal true and every path through the body assigns it.
     fn while_statement(&mut self, condition: &Expr, body: &Statement, site: &Site) {
-        // Whether the loop is known to run: its test on the values the
-        // variables have on entry is a literal (5.9.1).
-        let first_test = {
-            let saved = self.checkpoint();
-            self.loop_runs.push(LoopRun {
-                carried: Vec::new(),
-                checks: Vec::new(),
-            });
-            let test = self
-                .resolve(condition, None)
-                .and_then(|test| test.literal_condition(&self.model.graph));
-            self.loop_runs.pop();
-            self.restore(saved);
-            test
-        };
         let saved = self.checkpoint();
+        // Resolve the first test before introducing the placeholders. Its
+        // literal truth controls definite assignment, and its expression lets
+        // binding decide a zero-trip loop from instance parameters.
+        self.loop_runs.push(LoopRun {
+            carried: Vec::new(),
+            checks: Vec::new(),
+        });
+        let entry_test = self.resolve(condition, None);
+        self.loop_runs.pop();
+        let first_test = entry_test.and_then(|test| test.literal_condition(&self.model.graph));
         let assigned = assigned_names(body);
         let first = self.model.graph.len();
         let mut run = LoopRun {
@@ -3289,6 +3561,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             NodeKind::Loop(Box::new(Loop {
                 first,
                 carried,
+                entry_condition: entry_test.and_then(|test| test.node).unwrap_or(condition),
                 condition,
                 checks: run.checks,
             })),
@@ -3622,7 +3895,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
 
     /// The value of a resolved signal access in an expression: a potential
     /// is an input of the graph, negated when the access runs against the
-    /// direction of its nets; a flow would need an implicit equation.
+    /// direction of its nets. A flow source reads its completed equation.
     fn signal(&mut self, access: &Access, site: &Site) -> Option<Number> {
         if self.reject_port_branch(access, site) {
             return Some(Number::unlowered(Type::Real, false));
@@ -3637,17 +3910,6 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
         match access.aspect {
             Aspect::Potential => {
-                // A ddx probe named a branch to ground without giving it a
-                // voltage input; the first read of its potential gives it one.
-                let bindings = self.branch_bindings[access.branch];
-                if self.model.branches[access.branch].voltage.is_none() {
-                    if let Some(bindings) = bindings {
-                        let branch = &self.model.branches[access.branch];
-                        let (plus, minus) = (branch.plus, branch.minus);
-                        let voltage = self.branch_voltage(plus, minus, bindings, site);
-                        self.model.branches[access.branch].voltage = voltage;
-                    }
-                }
                 let (node, plus, minus) = {
                     let voltage =
                         &self.model.voltages[self.model.branches[access.branch].voltage?];
@@ -3665,11 +3927,16 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 Some(Number::from_node(&self.model.graph, id))
             }
             Aspect::Flow => {
-                self.report(
-                    DiagnosticKind::ImplicitEquation,
-                    site,
-                    "a flow such as I(a, b) cannot be read in an expression: where nothing contributes to the branch it is a probe, which needs an implicit equation, and the value of a contribution is not available to expressions",
-                );
+                let key = self.branch_key(access.branch);
+                if self.flow_sources.contains(&key) {
+                    return Some(self.defer(*access, site));
+                }
+                let message = if self.potential_sources.contains(&key) {
+                    "this flow cannot be read in an expression: a contribution fixes the potential of its branch, so the circuit determines the flow, which needs an implicit equation"
+                } else {
+                    "a flow such as I(a, b) cannot be read in an expression: nothing contributes to the branch anywhere in the module, so it is a probe whose flow the circuit determines, and that needs an implicit equation"
+                };
+                self.report(DiagnosticKind::ImplicitEquation, site, message);
                 Some(Number::unlowered(Type::Real, false))
             }
         }
@@ -3811,6 +4078,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
         let node = value?.node?;
         self.analog_operators += 1;
+        if self.reads_deferred(node) {
+            self.report(
+                DiagnosticKind::UnsupportedOperation,
+                site,
+                "ddx of an expression that reads a branch flow is not supported: the flow is a probe of its own, which the branch equation that stands for it in the graph does not keep apart (LRM 4.5.6)",
+            );
+            return Some(Number::unlowered(Type::Real, false));
+        }
         let node = match self
             .derivatives
             .of(&mut self.model, node, access.plus, site)
@@ -3836,6 +4111,38 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
         };
         Some(Number::from_node(&self.model.graph, node))
+    }
+
+    fn defer(&mut self, value: Access, site: &Site) -> Number {
+        let node = self.model.graph.unresolved_real(site);
+        self.deferred.push((node, value));
+        Number::from_node(&self.model.graph, node)
+    }
+
+    fn reads_deferred(&self, root: NodeId) -> bool {
+        let Some(&(first, _)) = self.deferred.first() else {
+            return false;
+        };
+        let mut pending = vec![root];
+        let mut seen = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if id < first || !seen.insert(id) {
+                continue;
+            }
+            if self
+                .deferred
+                .binary_search_by_key(&id, |&(node, _)| node)
+                .is_ok()
+            {
+                return true;
+            }
+            self.model
+                .graph
+                .node(id)
+                .kind
+                .each_operand(|operand| pending.push(operand));
+        }
+        false
     }
 
     /// The branch probe of a `ddx`: a scalar node potential or a branch
@@ -3871,6 +4178,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             branches: self.model.branches.len(),
             voltages: self.model.voltages.len(),
             checks: self.model.statement_checks.len(),
+            discarded_flows: self.model.discarded_flows.len(),
+            deferred: self.deferred.len(),
             derivatives: self.derivatives.clone(),
         }
     }
@@ -3895,6 +4204,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
         }
         self.model.statement_checks.truncate(mark.checks);
+        self.model.discarded_flows.truncate(mark.discarded_flows);
+        self.deferred.truncate(mark.deferred);
         self.derivatives = mark.derivatives;
     }
 
@@ -4276,6 +4587,207 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
     }
 
+    /// Resolve branch reads against the completed equations and restore the
+    /// topological ordering required by every graph consumer. A forward
+    /// reference can introduce a cycle even through a condition, variable,
+    /// or derivative, so walk those edges together with ordinary operands.
+    fn resolve_deferred(&mut self) -> bool {
+        if self.deferred.is_empty() {
+            return true;
+        }
+        let old = std::mem::take(&mut self.model.graph);
+        let mut deferred = vec![None; old.len()];
+        for (node, value) in std::mem::take(&mut self.deferred) {
+            deferred[node.index()] = Some(value);
+        }
+        let mut remapped = vec![None; old.len()];
+        let mut active = vec![None; old.len()];
+        let mut path: Vec<NodeId> = Vec::new();
+        let mut stack = Vec::new();
+        for index in 0..old.len() {
+            stack.push((NodeId::from_index(index), false));
+            while let Some((id, emit)) = stack.pop() {
+                let index = id.index();
+                if remapped[index].is_some() {
+                    continue;
+                }
+                let node = old.node(id);
+                let pending = deferred[index];
+                let equation = match pending {
+                    Some(access) => {
+                        let state = self.sources.get(access.branch);
+                        if state.is_some_and(|source| source.short.is_some()) {
+                            self.report(
+                                DiagnosticKind::ImplicitEquation,
+                                &node.site,
+                                "this flow cannot be read in an expression: the branch can end as a short, so its flow requires an implicit equation",
+                            );
+                            return false;
+                        }
+                        state
+                            .and_then(|source| source.flow)
+                            .map(|flow| flow.equation)
+                    }
+                    None => None,
+                };
+                if !emit {
+                    if let Some(start) = active[index] {
+                        let read = path[start..]
+                            .iter()
+                            .copied()
+                            .find(|id| deferred[id.index()].is_some())
+                            .expect("only a flow read can refer to a later graph node");
+                        self.report(
+                            DiagnosticKind::ImplicitEquation,
+                            &old.node(read).site,
+                            "this flow read creates a circular branch dependency, which requires an implicit equation",
+                        );
+                        return false;
+                    }
+                    active[index] = Some(path.len());
+                    path.push(id);
+                    stack.push((id, true));
+                    if let Some(equation) = equation {
+                        stack.push((equation, false));
+                    } else if pending.is_none() {
+                        node.kind
+                            .each_operand(|operand| stack.push((operand, false)));
+                        // A read can pull a loop forward. What the loop takes
+                        // from before it goes first, then its own nodes in
+                        // their order, so that they stay one run.
+                        if let NodeKind::Loop(this) = &node.kind {
+                            let body = this.first..index;
+                            stack.extend(
+                                body.clone().rev().map(|at| (NodeId::from_index(at), false)),
+                            );
+                            for at in body.chain([index]) {
+                                old.node(NodeId::from_index(at))
+                                    .kind
+                                    .each_operand(|operand| {
+                                        if operand.index() < this.first {
+                                            stack.push((operand, false));
+                                        }
+                                    });
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                let mapped = |operand: NodeId| remapped[operand.index()].expect("resolved operand");
+                let new = match pending {
+                    Some(access) => match equation {
+                        Some(equation) => {
+                            let branch = &self.model.branches[access.branch];
+                            let value = mapped(equation);
+                            if (branch.plus, branch.minus) == (access.plus, access.minus) {
+                                value
+                            } else {
+                                self.model.graph.push(
+                                    NodeKind::Unary(UnaryOp::Minus, value),
+                                    Type::Real,
+                                    node.site.clone(),
+                                )
+                            }
+                        }
+                        None => self.zero(Type::Real, &node.site),
+                    },
+                    None => {
+                        let mut kind = node.kind.clone();
+                        kind.remap_operands(mapped);
+                        let graph = &mut self.model.graph;
+                        let new = match kind {
+                            NodeKind::Carried { index } => {
+                                graph.carried(index, node.ty, node.constant, node.site.clone())
+                            }
+                            kind => graph.push(kind, node.ty, node.site.clone()),
+                        };
+                        if !node.short_circuit {
+                            self.model.graph.require_all_operands(new);
+                        }
+                        new
+                    }
+                };
+                active[index] = None;
+                path.pop();
+                remapped[index] = Some(new);
+            }
+        }
+
+        let mapped = |id: NodeId| remapped[id.index()].expect("resolved graph");
+        // A loop is evaluated as the run of nodes from its first to itself,
+        // so its operations must stay together. A flow read can resolve to
+        // an earlier expression. A model input is shared by its users
+        // regardless of where it was first named: it can move out of a loop
+        // without moving any computation or loop-carried state.
+        let scope_bound = |at: usize| {
+            deferred[at].is_none() && !matches!(old.nodes()[at].kind, NodeKind::Input(_))
+        };
+        for (index, node) in old.nodes().iter().enumerate() {
+            let NodeKind::Loop(this) = &node.kind else {
+                continue;
+            };
+            let new = |at: usize| mapped(NodeId::from_index(at)).index();
+            let end = mapped(NodeId::from_index(index));
+            let first = (this.first..=index)
+                .filter(|&at| scope_bound(at))
+                .map(new)
+                .min()
+                .expect("a loop has its own node");
+            let apart = (0..old.len()).filter(|&at| scope_bound(at)).any(|at| {
+                (this.first..=index).contains(&at) != (first..=end.index()).contains(&new(at))
+            });
+            if apart {
+                self.report(
+                    DiagnosticKind::ImplicitEquation,
+                    &node.site,
+                    "a flow read in or through this loop refers to a contribution written after it, which cannot be moved ahead of the read",
+                );
+                return false;
+            }
+            self.model.graph.set_loop_first(end, first);
+        }
+        self.mfactor = self.mfactor.map(mapped);
+        for voltage in &mut self.model.voltages {
+            voltage.node = mapped(voltage.node);
+        }
+        for parameter in &mut self.model.parameters {
+            parameter.input = parameter.input.map(mapped);
+            if let ParameterDefault::Number(node) = &mut parameter.default {
+                *node = mapped(*node);
+            }
+            for range in &mut parameter.ranges {
+                match &mut range.bound {
+                    RangeBound::Single(node) => *node = mapped(*node),
+                    RangeBound::Interval(interval) => {
+                        for bound in [&mut interval.low, &mut interval.high] {
+                            if let Bound::Value(node) = bound {
+                                *node = mapped(*node);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for contribution in &mut self.model.contributions {
+            contribution.value = mapped(contribution.value);
+        }
+        for check in &mut self.model.statement_checks {
+            check.value = mapped(check.value);
+            check.guard = check.guard.map(mapped);
+        }
+        for flow in self.model.flows.iter_mut().flatten() {
+            *flow = mapped(*flow);
+        }
+        for flow in &mut self.model.discarded_flows {
+            *flow = mapped(*flow);
+        }
+        for collapse in &mut self.model.collapses {
+            collapse.guard = collapse.guard.map(mapped);
+        }
+        true
+    }
+
     // ---- the end of a module ----
 
     /// Checks for reads that require instance state and combines the branch
@@ -4291,7 +4803,33 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
         }
         self.model.contributions = self.frames.pop().expect("the root frame");
+        self.model.flows = self
+            .sources
+            .iter()
+            .map(|state| state.flow.map(|flow| flow.stamp))
+            .collect();
         self.model.flows.resize(self.model.branches.len(), None);
+        self.model.collapses = self
+            .sources
+            .iter()
+            .filter_map(|state| state.short.clone())
+            .collect();
+        if !self.resolve_deferred() {
+            return;
+        }
+        for index in 0..self.model.collapses.len() {
+            let short = &self.model.collapses[index];
+            if let Some(guard) = short.guard {
+                if !self.model.graph.node(guard).constant {
+                    let site = self.model.graph.node(guard).site.clone();
+                    self.report(
+                        DiagnosticKind::ImplicitEquation,
+                        &site,
+                        "the branch changes between a short and a flow under a condition that can change during the simulation: a collapse must be decided when the instance binds",
+                    );
+                }
+            }
+        }
         let mut net_terms: Vec<_> = self
             .model
             .nets
@@ -4430,6 +4968,29 @@ fn ungroup(mut expr: &Expr) -> &Expr {
 }
 
 /// `total + term`, or `term` when there is no total yet.
+fn select_flow(
+    graph: &mut Graph,
+    condition: NodeId,
+    (then, otherwise): (Option<NodeId>, Option<NodeId>),
+    site: &Site,
+) -> Option<NodeId> {
+    if then == otherwise {
+        return then;
+    }
+    let mut value = |node: Option<NodeId>| node.unwrap_or_else(|| graph.real(0.0, site.clone()));
+    let then = value(then);
+    let otherwise = value(otherwise);
+    Some(graph.push(
+        NodeKind::Select {
+            condition,
+            then,
+            otherwise,
+        },
+        Type::Real,
+        site.clone(),
+    ))
+}
+
 fn add(graph: &mut Graph, total: Option<NodeId>, term: NodeId, site: &Site) -> NodeId {
     match total {
         None => term,

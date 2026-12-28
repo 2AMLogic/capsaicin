@@ -1000,6 +1000,43 @@ fn an_instance_without_a_block_refuses_to_solve() {
 }
 
 #[test]
+fn shorts_require_valid_terminal_indices_and_can_share_ground() {
+    struct Short([(usize, usize); 1]);
+
+    impl Block for Short {
+        fn terminals(&self) -> usize {
+            3
+        }
+
+        fn shorts(&self, _lane: usize) -> &[(usize, usize)] {
+            &self.0
+        }
+
+        fn evaluate(&self, _v: &[f64], _gmin: f64, _out: &mut capsaicin::newton::Linearized) {}
+    }
+
+    let mut circuit = Circuit::new();
+    circuit.nonlinear("n1", ["a", "0", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    for pair in [(3, 2), (1, 3), (3, 4)] {
+        let block = Short([pair]);
+        let mut op = OperatingPoint::new(&assembly, &Options::default());
+        assert_eq!(
+            op.block(&block, &[0]),
+            Err(SetupError::ShortTerminal {
+                instance: 0,
+                terminal: 3
+            })
+        );
+    }
+    for pair in [(1, 2), (2, 1)] {
+        let block = Short([pair]);
+        let mut op = OperatingPoint::new(&assembly, &Options::default());
+        op.block(&block, &[0]).unwrap();
+    }
+}
+
+#[test]
 fn the_direct_path_is_the_first_tried() {
     let mut circuit = Circuit::new();
     circuit
