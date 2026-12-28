@@ -284,7 +284,14 @@ whose tests regenerate them, hold them to `Model::operating_point` and
 in time through `ChargeHistory`, and run decks built on them against the
 pinned ngspice.
 `cargo run -p capsaicin-verilog-a --example emit -- FILE` emits a file's
-module from the command line.
+module from the command line. A model whose source is pinned outside the
+repository, and whose Rust is therefore never committed here, names where it
+comes from: `--repository OWNER/NAME --revision SHA --command COMMAND`
+together make the header carry the three and the notice block each source
+file opens with, in place of the regeneration instruction of a committed
+device ([`emit_pinned`](https://docs.rs/capsaicin-verilog-a/latest/capsaicin_verilog_a/emit/fn.emit_pinned.html)).
+`tools/oracle/psp-device` in the repository generates the PSP block that
+way.
 
 The token stream, the syntax tree, the graph and its derivatives, the
 generated devices, the configuration and every diagnostic are documented in

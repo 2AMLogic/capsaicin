@@ -1682,11 +1682,14 @@ fn vendored_trees_hold_no_rust() {
 
 const ORACLE_MODELS: &str = "tools/oracle/osdi";
 const ORACLE_MODELS_TEST: &str = "tools/oracle/test-osdi.sh";
+const PSP_DEVICE_CHECK: &str = "tools/oracle/psp-device --check";
 
 /// Checks that the job of `oracle.yml` that runs the PSP and BSIM-CMG decks
 /// waits for the oracle job and shares its cached build, provides the pinned
 /// oracle and then its models, and only then runs the deck tests, on the
-/// x86-64 image alone, or names the first line that drifts.
+/// x86-64 image alone; and that the PSP block, which the pinned toolchain
+/// compiles, is generated and compared once the oracle has confirmed the
+/// expected file, or names the first line that drifts.
 fn check_models_job(name: &str, job: &Yaml) -> Result<(), String> {
     let steps = job_steps(job);
     let needs = job.get("needs");
@@ -1707,6 +1710,11 @@ fn check_models_job(name: &str, job: &Yaml) -> Result<(), String> {
         .ok_or_else(|| format!("{name} does not provide the pinned models"))?;
     let run = first_run_match(&steps, &[ORACLE_MODELS_TEST])
         .ok_or_else(|| format!("{name} does not run the deck tests"))?;
+    let toolchain = first_run_match(&steps, &[INSTALL_TOOLCHAIN]).ok_or_else(|| {
+        format!("{name} does not install the toolchain that compiles the PSP block")
+    })?;
+    let block = first_run_match(&steps, &[PSP_DEVICE_CHECK])
+        .ok_or_else(|| format!("{name} does not generate and compare the PSP block"))?;
     if key > provide.step {
         return Err(format!(
             "{name} restores the oracle cache at step {}, after the pinned oracle is provided at {}",
@@ -1726,6 +1734,18 @@ fn check_models_job(name: &str, job: &Yaml) -> Result<(), String> {
             "{name} runs the deck tests at {run_at}, before the models are provided at {models_at}"
         ));
     }
+    if toolchain > block {
+        let (block_at, toolchain_at) = block.locations(toolchain);
+        return Err(format!(
+            "{name} installs the toolchain at {toolchain_at}, after the PSP block is generated at {block_at}"
+        ));
+    }
+    if run > block {
+        let (block_at, run_at) = block.locations(run);
+        return Err(format!(
+            "{name} compares the PSP block at {block_at}, before the oracle confirmed the expected file at {run_at}"
+        ));
+    }
     Ok(())
 }
 
@@ -1743,6 +1763,8 @@ fn psp_and_bsimcmg_decks_run_under_the_pinned_oracle_and_its_models() {
 const MODELS_HEADER: &str = "    needs: oracle\n    runs-on: ubuntu-24.04\n";
 const PROVIDE_MODELS: &str = "      - run: tools/oracle/osdi --version";
 const MODELS_DECKS: &str = "      - run: tools/oracle/test-osdi.sh";
+const INSTALL_TOOL: &str = "      - run: rustup toolchain install";
+const PSP_BLOCK: &str = "      - run: tools/oracle/psp-device --check";
 
 fn deck_job_of(header: &str, steps: &[&str]) -> Result<(), String> {
     let job = fixture(&format!("{header}    steps:\n{}", steps.join("\n")));
@@ -1757,6 +1779,8 @@ fn model_decks_require_the_shared_oracle_build_on_x86_64() {
         PROVIDE_ORACLE,
         PROVIDE_MODELS,
         MODELS_DECKS,
+        INSTALL_TOOL,
+        PSP_BLOCK,
     ];
     assert_eq!(deck_job_of(MODELS_HEADER, &steps), Ok(()));
     let own_key = "oracle-${{ runner.os }}-${{ runner.arch }}-models";
@@ -1765,13 +1789,26 @@ fn model_decks_require_the_shared_oracle_build_on_x86_64() {
     own_steps[1] = &own_cache;
     let mut reversed = steps;
     reversed.swap(3, 4);
+    // The block generated before the toolchain is there, and before the
+    // oracle confirmed the expected file it is held to.
+    let mut uncompiled = steps;
+    uncompiled.swap(5, 6);
+    let mut premature = steps;
+    premature.swap(4, 6);
+    premature.swap(4, 5);
+    let no_block = [steps[0], steps[1], steps[2], steps[3], steps[4], steps[5]];
+    let no_toolchain = [steps[0], steps[1], steps[2], steps[3], steps[4], steps[6]];
     for (header, steps, drift) in [
-        ("    runs-on: ubuntu-24.04\n", steps, "does not wait for the oracle job, so it shares none of its build".into()),
-        ("    needs: oracle\n    runs-on: ubuntu-24.04-arm\n", steps, "runs off the x86-64 image, and the model compiler publishes no Linux arm64 binary".into()),
-        (MODELS_HEADER, own_steps, format!("keys the oracle cache `{own_key}`, so it shares no build with the oracle job: `{ORACLE_CACHE_KEY}`")),
-        (MODELS_HEADER, reversed, "runs the deck tests at step 4, line 1, before the models are provided at step 5, line 1".into()),
+        ("    runs-on: ubuntu-24.04\n", &steps[..], "does not wait for the oracle job, so it shares none of its build".into()),
+        ("    needs: oracle\n    runs-on: ubuntu-24.04-arm\n", &steps[..], "runs off the x86-64 image, and the model compiler publishes no Linux arm64 binary".into()),
+        (MODELS_HEADER, &own_steps[..], format!("keys the oracle cache `{own_key}`, so it shares no build with the oracle job: `{ORACLE_CACHE_KEY}`")),
+        (MODELS_HEADER, &reversed[..], "runs the deck tests at step 4, line 1, before the models are provided at step 5, line 1".into()),
+        (MODELS_HEADER, &uncompiled[..], "installs the toolchain at step 7, line 1, after the PSP block is generated at step 6, line 1".into()),
+        (MODELS_HEADER, &premature[..], "compares the PSP block at step 6, line 1, before the oracle confirmed the expected file at step 7, line 1".into()),
+        (MODELS_HEADER, &no_block[..], "does not generate and compare the PSP block".into()),
+        (MODELS_HEADER, &no_toolchain[..], "does not install the toolchain that compiles the PSP block".into()),
     ] {
-        assert_eq!(deck_job_of(header, &steps), Err(format!("{ORACLE_WORKFLOW} {drift}")));
+        assert_eq!(deck_job_of(header, steps), Err(format!("{ORACLE_WORKFLOW} {drift}")));
     }
 }
 
@@ -1785,7 +1822,16 @@ fn folded_deck_commands_must_provide_the_oracle_and_models_first() {
             &[CHECKOUT, CACHE_RESTORE, &folded_run(commands)],
         )
     };
-    assert_eq!(check(&[provide, models, ORACLE_MODELS_TEST]), Ok(()));
+    assert_eq!(
+        check(&[
+            provide,
+            models,
+            ORACLE_MODELS_TEST,
+            INSTALL_TOOLCHAIN,
+            PSP_DEVICE_CHECK
+        ]),
+        Ok(())
+    );
     for (wrapper, first, second, missing) in [
         (ORACLE, "cargo --version", models, "oracle"),
         (ORACLE_MODELS, provide, "cargo --version", "models"),
@@ -1800,12 +1846,44 @@ fn folded_deck_commands_must_provide_the_oracle_and_models_first() {
     }
     for (commands, expected) in [
         (
-            [models, provide, ORACLE_MODELS_TEST],
+            [
+                models,
+                provide,
+                ORACLE_MODELS_TEST,
+                INSTALL_TOOLCHAIN,
+                PSP_DEVICE_CHECK,
+            ],
             "before the oracle is provided",
         ),
         (
-            [provide, ORACLE_MODELS_TEST, models],
+            [
+                provide,
+                ORACLE_MODELS_TEST,
+                models,
+                INSTALL_TOOLCHAIN,
+                PSP_DEVICE_CHECK,
+            ],
             "before the models are provided",
+        ),
+        (
+            [
+                provide,
+                models,
+                ORACLE_MODELS_TEST,
+                PSP_DEVICE_CHECK,
+                INSTALL_TOOLCHAIN,
+            ],
+            "installs the toolchain at step 3, line 1, column",
+        ),
+        (
+            [
+                provide,
+                models,
+                INSTALL_TOOLCHAIN,
+                PSP_DEVICE_CHECK,
+                ORACLE_MODELS_TEST,
+            ],
+            "before the oracle confirmed the expected file",
         ),
     ] {
         let drift = check(&commands).expect_err(expected);

@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# The PSP block: generated from the pinned PSP source by capsaicin's own
+# compiler, and compiled beside its comparison with the oracle.
+#
+# usage: tools/oracle/psp-device [--check | --keep | --help]
+#
+#   (no option)   write the block, compile it with its comparison in a crate
+#                 outside the repository, and run the comparison
+#   --check       do all of that, and first check the command's contract: a
+#                 second block, generated from a copy of the source in
+#                 another directory, is byte-identical to the first; the
+#                 header names the source's repository and revision and the
+#                 command, and carries the source's notices; nothing of the
+#                 block is tracked in the repository
+#   --keep        leave the crate in place after the run and print its path
+#   --help        show this text
+#
+# The source is the checkout tools/oracle/osdi --source provides: PSP at the
+# revision tools/oracle/osdi.lock pins. The generated Rust is derived from
+# that source and is never committed (docs/verilog-a.md, "Licence
+# exposure"): the crate is written under CAPSAICIN_ORACLE_HOME and removed
+# after the run, unless --keep is given.
+#
+# What the command sets for itself, so that it succeeds from a default
+# shell: rustfmt lays out the 7 MB file on one stack, more than the default
+# 8 MB, so it runs with an unlimited stack; rustc dies with a segmentation
+# fault on the file's debug information and is killed for memory when it
+# optimizes the file, so the crate is built with debug information off and
+# unoptimized, whatever the environment asks for (CARGO_PROFILE_DEV_DEBUG
+# and CARGO_PROFILE_TEST_DEBUG override the profile of a manifest); and
+# rustfmt reads the configuration the command writes, so no rustfmt.toml
+# above the working directory changes the output.
+#
+# The comparison is tests/psp_block/compare.rs of
+# capsaicin-verilog-a-devices, compiled against the crate: the deck
+# tools/oracle/decks/psp103.sp.in against tools/oracle/expected/psp103.txt,
+# and the block held to itself. CI runs --check in
+# .github/workflows/oracle.yml.
+#
+#   CAPSAICIN_ORACLE_HOME   where the crate is written (default ~/.cache/capsaicin/oracle)
+
+set -euo pipefail
+
+SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+ROOT=$(cd "$SELF_DIR/../.." && pwd -P)
+OSDI=$SELF_DIR/osdi
+PIN_FILE=$SELF_DIR/osdi.lock
+MODULE=PSP103VA
+COMMAND=tools/oracle/psp-device
+ORACLE_HOME=${CAPSAICIN_ORACLE_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/capsaicin/oracle}
+CRATE=$ORACLE_HOME/psp-device
+COMPARE=$ROOT/capsaicin-verilog-a-devices/tests/psp_block/compare.rs
+
+die() { printf 'psp-device: %s\n' "$*" >&2; exit 1; }
+log() { printf 'psp-device: %s\n' "$*" >&2; }
+usage() {
+  awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
+}
+
+# lock_value KEY: the value of the KEY= line of the pin file.
+lock_value() {
+  local v
+  v=$(sed -n "s/^$1=//p" "$PIN_FILE") || die "cannot read $PIN_FILE"
+  v=${v%%$'\n'*}
+  [ -n "$v" ] || die "$PIN_FILE has no $1= line"
+  printf '%s\n' "$v"
+}
+
+# generate SOURCE-ROOT: write the block of the module to standard output,
+# from the checkout at SOURCE-ROOT. Every path is relative to that root, so
+# the header does not change with the directory the checkout is in. The
+# emitter's standard error is kept in $EMIT_ERR and must be empty: a
+# diagnostic or a refusal names a construct the compiler does not lower.
+generate() {
+  (
+    cd "$1"
+    cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p capsaicin-verilog-a --example emit -- \
+      "-I$PSP_DIR" "-I$PSP_INCLUDE" \
+      --repository "$PSP_REPO" --revision "$PSP_REF" --command "$COMMAND" \
+      --module "$MODULE" "$PSP_DIR/psp103.va" 2>"$WORK/emit.err" \
+      | (ulimit -s unlimited 2>/dev/null || ulimit -s "$(ulimit -H -s)"
+         exec rustfmt --edition 2021 --config-path "$CRATE/rustfmt.toml")
+  )
+}
+
+# write_crate: the crate that holds the block, without the block itself.
+# The block is never committed, so the crate is never written inside the
+# repository.
+write_crate() {
+  mkdir -p "$CRATE"
+  case $(cd "$CRATE" && pwd -P) in
+    "$ROOT"/*) die "$CRATE is inside the repository: set CAPSAICIN_ORACLE_HOME outside it" ;;
+  esac
+  rm -rf "$CRATE"
+  mkdir -p "$CRATE/src" "$CRATE/tests"
+  # rustfmt's defaults, stated by a file so that no configuration found
+  # above the working directory applies.
+  : >"$CRATE/rustfmt.toml"
+  cat >"$CRATE/Cargo.toml" <<EOF
+[workspace]
+[package]
+name = "psp-device"
+version = "0.0.0"
+edition = "2021"
+publish = false
+[dependencies]
+capsaicin = { path = "$ROOT/capsaicin" }
+capsaicin-verilog-a = { path = "$ROOT/capsaicin-verilog-a" }
+capsaicin-verilog-a-devices = { path = "$ROOT/capsaicin-verilog-a-devices" }
+[profile.dev]
+debug = 0
+[profile.test]
+debug = 0
+# The block's identifiers are the model's parameter names, which the
+# Verilog-A source writes in upper case.
+[lints.rust]
+non_snake_case = "allow"
+EOF
+  # The dependency versions are the repository's own.
+  cp "$ROOT/Cargo.lock" "$CRATE/Cargo.lock"
+  printf 'pub mod psp103va;\npub use capsaicin_verilog_a_devices::support;\n' >"$CRATE/src/lib.rs"
+  cp "$COMPARE" "$CRATE/tests/compare.rs"
+}
+
+# compare: build the crate and run the comparison, printing what each check
+# measured.
+compare() {
+  (
+    cd "$CRATE"
+    export CARGO_TARGET_DIR="$CRATE/target" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+    export CAPSAICIN_PSP_REPO="$ROOT"
+    cargo test --test compare -- --nocapture
+  )
+}
+
+CHECK=0
+KEEP=0
+for argument in "$@"; do
+  case $argument in
+    -h|--help) usage; exit 0 ;;
+    --check) CHECK=1 ;;
+    --keep) KEEP=1 ;;
+    *) usage >&2; die "unknown argument '$argument'" ;;
+  esac
+done
+[ -f "$COMPARE" ] || die "$COMPARE is missing"
+command -v cargo >/dev/null 2>&1 || die "cargo is not on PATH: https://rustup.rs"
+command -v rustfmt >/dev/null 2>&1 || die "rustfmt is not on PATH: rustup component add rustfmt"
+
+PSP_REPO=$(lock_value PSP_REPO)
+PSP_REF=$(lock_value PSP_REF)
+PSP_DIR=$(lock_value PSP_DIR)
+PSP_DISCIPLINE=$(lock_value PSP_DISCIPLINE)
+PSP_INCLUDE=$(dirname "$PSP_DISCIPLINE")
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/psp-device.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+
+SOURCE=$("$OSDI" --source)
+[ -f "$SOURCE/$PSP_DIR/psp103.va" ] || die "$SOURCE holds no $PSP_DIR/psp103.va"
+
+write_crate
+log "generating $MODULE from $PSP_REPO at $PSP_REF"
+generate "$SOURCE" >"$WORK/first.rs"
+[ -s "$WORK/first.rs" ] || die "the emitter wrote nothing: $(cat "$WORK/emit.err")"
+[ ! -s "$WORK/emit.err" ] || die "the emitter reported: $(cat "$WORK/emit.err")"
+
+if [ "$CHECK" = 1 ]; then
+  # A checkout in another directory gives the same bytes.
+  mkdir -p "$WORK/elsewhere"
+  cp -R "$SOURCE" "$WORK/elsewhere/pdk"
+  generate "$WORK/elsewhere/pdk" >"$WORK/second.rs"
+  if cmp -s "$WORK/first.rs" "$WORK/second.rs"; then
+    log "ok      a checkout in another directory gives the same bytes"
+  else
+    die "a checkout in another directory gives other bytes"
+  fi
+
+  header=$(awk '/^#!\[allow/ { exit } { print }' "$WORK/first.rs")
+  check_has() {
+    case $header in
+      *"$2"*) log "ok      $1" ;;
+      *) die "$1: '$2' is not in the header" ;;
+    esac
+  }
+  check_not() {
+    case $header in
+      *"$2"*) die "$1: '$2' is in the header" ;;
+      *) log "ok      $1" ;;
+    esac
+  }
+  check_has "the header names the source's repository" "of \`$PSP_REPO\` at"
+  check_has "the header names the source's revision" "\`$PSP_REF\`"
+  check_has 'the header names the command that writes the file again' "\`$COMMAND\` writes it again"
+  check_not 'the header gives no regeneration instruction for a committed device' 'regenerates the file'
+  check_not 'the header names no destination in the repository' 'src/generated/'
+
+  # notices FILE: the block of comment lines FILE opens with, one per line.
+  notices() {
+    awk 'NF == 0 { next } !/^\/\// { exit } { sub(/[ \t\r]+$/, ""); print }' "$1"
+  }
+  for file in "$PSP_DIR/psp103.va" "$PSP_DISCIPLINE"; do
+    notices "$SOURCE/$file" >"$WORK/notices"
+    [ "$(wc -l <"$WORK/notices")" -ge 3 ] || die "$file opens with no notice to carry"
+    missing=$(while IFS= read -r line; do
+      case $header in *"//! $line"*) ;; *) printf '%s\n' "$line" ;; esac
+    done <"$WORK/notices")
+    [ -z "$missing" ] || die "the header does not carry the notices of $file: $missing"
+    log "ok      the header carries the $(wc -l <"$WORK/notices") notice lines of $file"
+  done
+
+  # Nothing of the block is tracked: the Rust is derived from the source.
+  tracked=$(git -C "$ROOT" ls-files -- '*psp103va*' '*PSP103VA*')
+  [ -z "$tracked" ] || die "the repository tracks $tracked"
+  log "ok      no generated PSP block is tracked in the repository"
+fi
+
+cp "$WORK/first.rs" "$CRATE/src/psp103va.rs"
+log "the block is $(wc -l <"$CRATE/src/psp103va.rs") lines"
+log "compiling the block with its comparison, unoptimized and without debug information"
+if compare; then status=0; else status=$?; fi
+
+if [ "$KEEP" = 1 ]; then
+  log "the crate is kept at $CRATE"
+else
+  rm -rf "$CRATE"
+fi
+exit "$status"

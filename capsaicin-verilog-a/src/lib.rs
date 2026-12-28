@@ -192,7 +192,7 @@ pub use ast::{
 pub use config::{Config, Define, Limits};
 pub use diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
 pub use diff::{FlowJacobian, FlowParts, FlowSplitError, Jacobian, JacobianError, Tangents};
-pub use emit::{emit, EmitError};
+pub use emit::{emit, emit_pinned, EmitError, Provenance};
 pub use files::{FileProvider, FsProvider, MemProvider};
 pub use graph::{
     Carried, Constants, EvalError, Function, Graph, Input, Inputs, Loop, Node, NodeId, NodeKind,

@@ -74,6 +74,14 @@
 //! that writes a committed device; the generated crate runs both steps
 //! again in a test and fails on a difference.
 //!
+//! A model whose source is pinned outside the repository, and whose Rust
+//! is therefore never committed here, is written by [`emit_pinned`]: the
+//! header names the repository, the revision and the command that writes
+//! the file again, and carries the notices of the source's files, in place
+//! of the regeneration instruction of a committed device.
+//!
+//! [`emit_pinned`]: crate::emit::emit_pinned
+//!
 //! The generated code calls the support module of the generated crate
 //! (`crate::support`) for the functions of LRM 4.3 whose conventions
 //! differ from Rust's (`min`, `max`, `atan2(0, 0)`), for the choices of
@@ -164,6 +172,49 @@ pub fn emit_with_options(
     source: &str,
     options: &[String],
 ) -> Result<String, EmitError> {
+    emit_from(model, source, options, None)
+}
+
+/// Where a model outside this repository comes from, for a device that
+/// [`emit_pinned`] writes outside it too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Provenance {
+    /// The repository the source is from, as `owner/name`.
+    pub repository: String,
+    /// The revision of that repository the source is at, a full commit SHA.
+    pub revision: String,
+    /// The committed command that writes the file again.
+    pub command: String,
+    /// The notices the source's files carry, one per line, as their comment
+    /// lines state them.
+    pub notices: Vec<String>,
+}
+
+/// Emit a model from a pinned source outside this repository, for a file
+/// that is written outside it too and never committed: the Rust is derived
+/// from the source, under the terms the source's notices state, which the
+/// header carries in full. The header names the repository and the revision
+/// and the `command` that writes the file again, and gives no regeneration
+/// instruction for a file of `capsaicin-verilog-a-devices`.
+///
+/// `source` and `options` are recorded as given, so name them relative to
+/// the root of a checkout: two checkouts in different directories then give
+/// byte-identical text.
+pub fn emit_pinned(
+    model: &mut Model,
+    source: &str,
+    options: &[String],
+    provenance: &Provenance,
+) -> Result<String, EmitError> {
+    emit_from(model, source, options, Some(provenance))
+}
+
+fn emit_from(
+    model: &mut Model,
+    source: &str,
+    options: &[String],
+    provenance: Option<&Provenance>,
+) -> Result<String, EmitError> {
     let module = model.name.clone();
     let unsupported = |what: String, site: &Site| EmitError::Unsupported {
         module: module.clone(),
@@ -210,6 +261,7 @@ pub fn emit_with_options(
         variants: Vec::new(),
         queried: Vec::new(),
         named: Vec::new(),
+        provenance,
     };
     emitter.queried = vec![false; model.parameters.len()];
     emitter.named = vec![false; model.parameters.len()];
@@ -337,6 +389,9 @@ struct Emitter<'a> {
     /// the loop it stands in to the next: it reads a placeholder, or reads
     /// a node that does.
     variants: Vec<bool>,
+    /// Where a model outside this repository comes from, when the file is
+    /// written outside it too; `None` for a device of the generated crate.
+    provenance: Option<&'a Provenance>,
 }
 
 /// Locals emitted alongside node values on one pass through the graph.
@@ -1979,26 +2034,71 @@ impl<'a> Emitter<'a> {
         let command = args.join(" ");
         let filename = ident(module);
         let mut lines: Vec<String> = Vec::new();
-        lines.push(format!(
-            "//! The device `{module_doc}`, generated from `{source_doc}` by the `emit` example of"
-        ));
-        lines.push(
-            "//! `capsaicin-verilog-a`. Do not edit it: `tests/generated.rs` of this crate"
-                .to_owned(),
-        );
-        lines.push(
-            "//! regenerates the file and fails on a difference. From the repository root:"
-                .to_owned(),
-        );
-        lines.push("//!".to_owned());
-        lines.push("//! ```text".to_owned());
-        lines.push(format!(
-            "//! cargo run -p capsaicin-verilog-a --example emit -- {command} \\"
-        ));
-        lines.push(format!(
-            "//!   | rustfmt --edition 2021 > capsaicin-verilog-a-devices/src/generated/{filename}.rs"
-        ));
-        lines.push("//! ```".to_owned());
+        match self.provenance {
+            None => {
+                lines.push(format!(
+                    "//! The device `{module_doc}`, generated from `{source_doc}` by the `emit` example of"
+                ));
+                lines.push(
+                    "//! `capsaicin-verilog-a`. Do not edit it: `tests/generated.rs` of this crate"
+                        .to_owned(),
+                );
+                lines.push(
+                    "//! regenerates the file and fails on a difference. From the repository root:"
+                        .to_owned(),
+                );
+                lines.push("//!".to_owned());
+                lines.push("//! ```text".to_owned());
+                lines.push(format!(
+                    "//! cargo run -p capsaicin-verilog-a --example emit -- {command} \\"
+                ));
+                lines.push(format!(
+                    "//!   | rustfmt --edition 2021 > capsaicin-verilog-a-devices/src/generated/{filename}.rs"
+                ));
+                lines.push("//! ```".to_owned());
+            }
+            Some(provenance) => {
+                let repository = provenance.repository.escape_debug();
+                let revision = provenance.revision.escape_debug();
+                let pinned_command = provenance.command.escape_debug();
+                let arguments = if options.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " with the preprocessor arguments `{}`",
+                        options
+                            .iter()
+                            .map(|arg| shell_word(arg))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .escape_debug()
+                    )
+                };
+                lines.push(format!(
+                    "//! The device `{module_doc}`, generated from `{source_doc}` of `{repository}` at"
+                ));
+                lines.push(format!(
+                    "//! `{revision}` by the `emit` example of `capsaicin-verilog-a`{arguments} and laid out"
+                ));
+                lines.push(
+                    "//! by `rustfmt`. The Rust is derived from the source, so it is written outside the"
+                        .to_owned(),
+                );
+                lines.push(format!(
+                    "//! repository and never committed: `{pinned_command}` writes it again. The notices"
+                ));
+                lines.push("//! the source's files carry, as they state them:".to_owned());
+                lines.push("//!".to_owned());
+                lines.push("//! ```text".to_owned());
+                lines.extend(
+                    provenance
+                        .notices
+                        .iter()
+                        .map(|notice| format!("//! {notice}")),
+                );
+                lines.push("//! ```".to_owned());
+            }
+        }
         lines.push("#![allow(clippy::all)]".to_owned());
         lines.push(String::new());
         lines.push("use capsaicin::newton::{Block, Linearized};".to_owned());

@@ -7,6 +7,7 @@ use std::io::Write;
 
 mod common;
 
+use capsaicin_verilog_a::emit::{emit_pinned, emit_with_options, Provenance};
 use capsaicin_verilog_a::graph::{NodeId, NodeKind, MAX_LOOP_ITERATIONS};
 use capsaicin_verilog_a::{Config, EmitError, Lowerer, MemProvider, Model, Parser, Preprocessor};
 
@@ -113,6 +114,65 @@ fn a_resistive_module_named_charges_keeps_its_exported_names() {
     for name in ["Charges", "ChargesInstance", "ChargesColumns"] {
         assert!(text.contains(&format!("pub struct {name} {{")), "{text}");
     }
+}
+
+/// A model from a source pinned outside the repository, whose Rust is never
+/// committed here, is written by `emit_pinned` with a header that names the
+/// repository, the revision and the command that writes the file again, and
+/// carries the source's notices where a device of this crate carries its
+/// regeneration instruction, which names a destination in the crate. The
+/// code after the header is the same either way.
+#[test]
+fn a_pinned_source_is_emitted_with_where_it_comes_from() {
+    let provenance = Provenance {
+        repository: "owner/name".to_owned(),
+        revision: "0123456789abcdef".to_owned(),
+        command: "tools/write".to_owned(),
+        notices: vec![
+            "// Copyright (c) owner".to_owned(),
+            "// Version: 1".to_owned(),
+        ],
+    };
+    let options = ["-Isrc".to_owned()];
+    let mut pinned = lowered("", "I(p,n) <+ V(p,n);");
+    let text = emit_pinned(&mut pinned, "src/m.va", &options, &provenance).unwrap();
+    let header: Vec<&str> = text
+        .lines()
+        .take_while(|line| line.starts_with("//!"))
+        .collect();
+    let header = header.join("\n");
+    assert!(
+        header.contains(
+            "generated from `src/m.va` of `owner/name` at\n//! `0123456789abcdef` by the `emit` example of `capsaicin-verilog-a` with the preprocessor arguments `-Isrc` and laid out"
+        ),
+        "{header}"
+    );
+    assert!(header.contains("`tools/write` writes it again"), "{header}");
+    for notice in &provenance.notices {
+        assert!(header.contains(&format!("//! {notice}")), "{header}");
+    }
+    assert!(!header.contains("regenerates"), "{header}");
+    assert!(!header.contains("src/generated/"), "{header}");
+    assert!(
+        rustfmt(&text).contains("impl Block for M {"),
+        "rustfmt parses it"
+    );
+
+    // A device of this crate keeps its regeneration instruction.
+    let mut committed = lowered("", "I(p,n) <+ V(p,n);");
+    let plain = emit_with_options(&mut committed, "src/m.va", &options).unwrap();
+    assert!(plain.contains("regenerates the file"), "{plain}");
+    assert!(
+        plain.contains("> capsaicin-verilog-a-devices/src/generated/m.rs"),
+        "{plain}"
+    );
+    let after_header = |text: &str| {
+        text.split_once("#![allow(clippy::all)]")
+            .unwrap()
+            .1
+            .to_owned()
+    };
+    assert_eq!(after_header(&text), after_header(&plain));
 }
 
 #[test]

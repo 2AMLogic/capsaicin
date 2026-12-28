@@ -45,7 +45,8 @@ new dependency must be permissively licensed.
 is also derived from the Verilog-A. The compiler itself is written here from
 the Verilog-AMS language reference manual, a published standard that the
 `CONTRIBUTING.md` table lets anyone read. The simulator loads no third-party
-code at run time.
+code at run time. So a block generated from the PSP source is written
+outside the repository and never committed ([below](#the-psp-block)).
 
 Route B is the only route whose licence position is settled today.
 
@@ -1930,6 +1931,98 @@ closed-form currents and conductances, or the graph.
   the ramps and none of it is read, while the current into `x` carries it
   as a capacitor of `c` driven the same way does, within 1e-15 relative.
 
+#### The PSP block
+
+**Status, 2026-12-28 (#526).** The quasi-static module emits, and its
+block is held to the oracle. The Rust is derived from the PSP source, so
+it is never committed ([above](#licence-exposure)):
+[`tools/oracle/psp-device`](../tools/oracle/README.md#the-psp-block) writes
+it outside the repository, compiles it with its comparison, runs the
+comparison and removes the crate; CI runs it with `--check`.
+
+- **It emits with no diagnostic and no refusal.** From the checkout
+  `tools/oracle/osdi --source` provides, with `psp103/` and `mosvar/` as
+  its include paths and no define but the preprocessor's own, the `emit`
+  example writes about 141,000 lines, 7.4 MB, which `rustfmt` lays out as
+  156,741 lines. No construct of the module reaches a refusal of "What is
+  refused" above.
+- **The header names where the block comes from.** For a model whose
+  source is pinned outside the repository, `emit_pinned` writes, in place
+  of the regeneration instruction of a committed device, the repository
+  `IHP-GmbH/IHP-Open-PDK`, the revision `PSP_REF` names, the command that
+  writes the file again, and the block of `//` lines each file the
+  preprocessor read opens with, each block once: the CMC statement of the
+  PSP files and the Accellera statement of `discipline.h`. The `emit`
+  example takes the three as `--repository`, `--revision` and `--command`,
+  which go together.
+- **The bytes are the same from any checkout.** The command runs the
+  emitter from the root of the source checkout with every path relative to
+  it, and hands `rustfmt` a configuration file of its own, so that no
+  `rustfmt.toml` above the working directory applies. `--check` generates
+  a second block from a copy of the source in another directory and fails
+  on a difference in the bytes.
+- **What the command sets for itself.** `rustfmt` overflows the default
+  8 MB stack on the file and runs with an unlimited one. rustc does not
+  finish the file with debug information on: with `line-tables-only` it
+  ran a quarter of an hour and died with a segmentation fault, where the
+  dev profile with debug information off compiles the crate in about
+  25 s. So the crate is built that way, unoptimized, and the
+  environment's `CARGO_PROFILE_DEV_DEBUG` and `CARGO_PROFILE_TEST_DEBUG`,
+  which override the profile of a manifest, are set to `0`. An optimized
+  build does not complete in practice either (#550): with
+  `opt-level = 3` the kernel's OOM killer ended rustc at 57 GB of resident
+  memory after 2 min 23 s, on an `evaluate` of about 100,000 lines. The
+  comparison makes no speed claim.
+
+The comparison is `tests/psp_block/compare.rs` of
+`capsaicin-verilog-a-devices`, compiled against the crate. It builds
+`tools/oracle/decks/psp103.sp.in` with the block and holds the block to
+`tools/oracle/expected/psp103.txt` at the file's own tolerance, and to
+itself:
+
+- the fifteen drain currents of the deck, within the expected file's
+  `reltol` 1e-9 and floor 1e-12 A;
+- the same fifteen with the circuit's own gmin placed by the block, within
+  that tolerance and a floor of 1e-11 A, which covers the gmin term below;
+- the currents, and the charges, of every terminal of the device summing
+  to zero, within 1e-12 of the sum of their magnitudes;
+- every conductance and every capacitance against a central difference of
+  its current or charge with a step of 1e-6 V, within 1e-7 of the largest
+  of its kind at the point;
+- a lane of a block of six instances that differ in geometry, multiplier
+  and temperature equal to the instance evaluated alone, to the bit; and
+  the deck solved to the same currents and terminal voltages with its three
+  devices in one block and in three.
+
+Two conventions reconcile the deck, as those of the smoke decks do:
+
+- **gmin.** The oracle passes its `gmin` to the compiled model through
+  `$simparam("gmin", 0.0)`, and the model places it inside the device. The
+  block places the circuit's own `gmin` across the branches it contributes
+  to, which for this model are the internal node's, a different set. The
+  faithful comparison therefore carries `gmin` in the block's `simparams`
+  and sets the circuit's to zero; with the block placing it as well, the
+  currents differ from the oracle's by a term of the order of `gmin * V`,
+  4e-12 A at the deck's biases, which the sub-threshold points show.
+- **`$vt` constants.** The oracle's compiled model agrees with
+  `Constants::CODATA_2014`, as its built-in diode does.
+
+**One record, 2026-12-28.**
+
+| Item | Value |
+|---|---|
+| Circuit | `tools/oracle/decks/psp103.sp.in`, unmodified: three devices at five gate points |
+| Workload | the operating point of the deck at each gate voltage, and the block's currents, charges and derivatives at each |
+| Hardware | a shared cloud host with 8 vCPUs; nothing is timed |
+| Threads | one |
+| Toolchain | rustc 1.101.0; `rustfmt` of the same toolchain; the dev profile with debug information off |
+| Reference version | the ngspice of `tools/oracle/ngspice.lock` (ngspice 47), with the PSP 103.8.2 model OpenVAF-r v24.0.2mob compiled, as `tools/oracle/expected/psp103.txt` records |
+| Command | `tools/oracle/psp-device --check`, from the repository root |
+| Result | every current within the expected file's tolerance, the largest difference 2.6e-6 of it at `i(vds)` and `vga = 1.2 V`, which is 2.6e-15 relative; every point by the direct iteration in 3 iterations at `reltol` 1e-12. The terminal currents and charges sum to zero within 7.0e-17 and 4.0e-17 of their magnitudes; the conductances are within 6.7e-4 of the finite-difference tolerance and the capacitances within 9.0e-3; a lane of a mixed block and the instance alone differ by nothing, as the deck's currents and terminal voltages do between one block and three |
+| Date | 2026-12-28 |
+
+The full bias, geometry and temperature matrix is #284.
+
 ## What would change this
 
 - #25 finds that the models need language well beyond algebra and `ddt`
@@ -1973,8 +2066,13 @@ its own record.
   program; the PSP and BSIM-CMG Verilog-A at the revisions the oracle
   compiles, their headers read; and the pdks lock at the pinned commit. All
   registered in [`sources.md`](sources.md).
+- For the PSP block (#526): the same PSP source, at the revision
+  `tools/oracle/osdi.lock` pins, run through the emitter and read for the
+  notices its header carries; the oracle's expected file, which
+  `tools/oracle/test-osdi.sh` had confirmed. Registered in
+  [`sources.md`](sources.md).
 
 No copyleft simulator or compiler source was opened for this study, nor
 for the update. Nor for the token stream. Nor for the syntax tree. Nor for
 name resolution and the expression graph. Nor for the derivatives, the
-emitter or the charge.
+emitter or the charge. Nor for the PSP block.

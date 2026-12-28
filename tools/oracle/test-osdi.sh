@@ -136,6 +136,7 @@ pin_lock=$(sed -n 's/^PDKS_LOCK=//p' "$HERE/ngspice.lock")
 psp_repo=$(sed -n 's/^PSP_REPO=//p' "$PIN")
 psp_ref=$(sed -n 's/^PSP_REF=//p' "$PIN")
 psp_dir=$(sed -n 's/^PSP_DIR=//p' "$PIN")
+psp_discipline=$(sed -n 's/^PSP_DISCIPLINE=//p' "$PIN")
 psp_pin=$(sed -n 's/^PSP_VERSION=//p' "$PIN")
 case $(uname -s)/$(uname -m) in
   Darwin/arm64) plat=macos_aarch64 ;;
@@ -183,6 +184,22 @@ holds '--path bsimcmg is the file --version named' test "$bsimcmg_osdi" = "$(mod
 holds '--path bsimcmg names a file' test -s "$bsimcmg_osdi"
 fail 'osdi --path with an unknown model is refused' "$OSDI" --path hicum
 has 'the refusal names the model' "unknown model 'hicum'"
+
+# --- --source: the PSP source at its pin, for capsaicin's own compiler -----------
+
+# The checkout tools/oracle/psp-device generates the PSP block from: at the
+# pinned revision, and holding the top file and the discipline file it
+# includes, which capsaicin's compiler reads where the model compiler does not.
+pass 'osdi --source exits 0' "$OSDI" --source
+psp_source=$out
+holds '--source names a directory' test -d "$psp_source"
+holds '--source holds psp103.va' test -f "$psp_source/$psp_dir/psp103.va"
+holds '--source holds the discipline file psp103.va includes' \
+  test -f "$psp_source/$psp_discipline"
+holds '--source is at PSP_REF' \
+  test "$(git -C "$psp_source" rev-parse HEAD 2>/dev/null)" = "$psp_ref"
+pass 'a second --source exits 0' "$OSDI" --source
+holds '--source is stable across runs' test "$out" = "$psp_source"
 
 # --- the decks: what the oracle prints, against the expected files -----------------
 

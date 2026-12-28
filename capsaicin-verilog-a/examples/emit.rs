@@ -19,11 +19,28 @@
 //!   | rustfmt --edition 2021 > capsaicin-verilog-a-devices/src/generated/MODULE.rs
 //! ```
 //!
+//! A model from a source pinned outside the repository, whose Rust is
+//! never committed, names where it comes from:
+//!
+//! ```text
+//! cargo run -p capsaicin-verilog-a --example emit -- [-I DIR]... [-D NAME[=VALUE]]... \
+//!   --repository OWNER/NAME --revision SHA --command COMMAND [--module NAME] FILE
+//! ```
+//!
+//! The three options go together. The header then names the repository, the
+//! revision and the command that writes the file again, and carries the
+//! notice each file the preprocessor read opens with, each notice once, in
+//! place of the regeneration instruction of a committed device. Run it from
+//! the root of the checkout with paths relative to that root, so that two
+//! checkouts in different directories give the same text.
+//!
 //! An error names the module, the construct and where it stands.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use capsaicin_verilog_a::emit::Provenance;
+use capsaicin_verilog_a::source::SourceMap;
 use capsaicin_verilog_a::{Config, Define, FsProvider, Lowerer, Parser, Preprocessor};
 
 fn main() -> ExitCode {
@@ -31,8 +48,12 @@ fn main() -> ExitCode {
     let mut options = Vec::new();
     let mut files: Vec<PathBuf> = Vec::new();
     let mut module: Option<String> = None;
+    let mut repository: Option<String> = None;
+    let mut revision: Option<String> = None;
+    let mut command: Option<String> = None;
     let usage = || {
         eprintln!("usage: emit [-I DIR]... [-D NAME[=VALUE]]... [--module NAME] FILE");
+        eprintln!("       emit [-I DIR]... [-D NAME[=VALUE]]... --repository OWNER/NAME --revision SHA --command COMMAND [--module NAME] FILE");
     };
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
@@ -53,6 +74,16 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             };
             module = Some(value);
+        } else if ["--repository", "--revision", "--command"].contains(&argument.as_str()) {
+            let Some(value) = arguments.next() else {
+                eprintln!("{argument} needs a value");
+                return ExitCode::from(2);
+            };
+            match argument.as_str() {
+                "--repository" => repository = Some(value),
+                "--revision" => revision = Some(value),
+                _ => command = Some(value),
+            }
         } else if argument.starts_with('-') && argument != "-" {
             usage();
             return ExitCode::from(2);
@@ -64,6 +95,14 @@ fn main() -> ExitCode {
         usage();
         return ExitCode::from(2);
     };
+    match [repository.as_ref(), revision.as_ref(), command.as_ref()] {
+        [None, None, None] | [Some(_), Some(_), Some(_)] => {}
+        _ => {
+            eprintln!("--repository, --revision and --command go together");
+            usage();
+            return ExitCode::from(2);
+        }
+    }
     let source = file.to_string_lossy().into_owned();
     let stream = match Preprocessor::new(config, Box::new(FsProvider)).preprocess_file(file) {
         Ok(stream) => stream,
@@ -108,7 +147,23 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
-    match capsaicin_verilog_a::emit::emit_with_options(model, &source, &options) {
+    let text = match (repository, revision, command) {
+        (Some(repository), Some(revision), Some(command)) => {
+            capsaicin_verilog_a::emit::emit_pinned(
+                model,
+                &source,
+                &options,
+                &Provenance {
+                    repository,
+                    revision,
+                    command,
+                    notices: notices(&tree.sources),
+                },
+            )
+        }
+        _ => capsaicin_verilog_a::emit::emit_with_options(model, &source, &options),
+    };
+    match text {
         Ok(text) => {
             print!("{text}");
             ExitCode::SUCCESS
@@ -138,4 +193,27 @@ fn configure(config: &mut Config, argument: &str) {
         let (name, value) = define.split_once('=').unwrap_or((define, ""));
         config.defines.push(Define::with_value(name, value));
     }
+}
+
+/// The notices of every file the preprocessor read, each once, in the order
+/// it read them: the block of `//` lines a file opens with, after any blank
+/// lines, its trailing blanks removed; a file that opens with anything else
+/// adds none.
+fn notices(sources: &SourceMap) -> Vec<String> {
+    let mut blocks: Vec<Vec<String>> = Vec::new();
+    for file in sources.files() {
+        let block: Vec<String> = file
+            .text
+            .strip_prefix('\u{feff}')
+            .unwrap_or(&file.text)
+            .lines()
+            .skip_while(|line| line.trim().is_empty())
+            .take_while(|line| line.starts_with("//"))
+            .map(|line| line.trim_end().to_owned())
+            .collect();
+        if !block.is_empty() && !blocks.contains(&block) {
+            blocks.push(block);
+        }
+    }
+    blocks.into_iter().flatten().collect()
 }
