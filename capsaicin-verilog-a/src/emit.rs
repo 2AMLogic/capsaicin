@@ -614,35 +614,117 @@ impl Emitter<'_> {
         roots
     }
 
-    /// Whether `bind` can decide a condition: nothing it reads can change
-    /// during a simulation.
-    fn is_bound(&self, condition: NodeId) -> bool {
-        let needed = self.model.graph.reachable([condition]);
-        self.model
-            .graph
-            .nodes()
-            .iter()
-            .zip(needed)
-            .all(|(node, needed)| {
-                !needed
-                    || !matches!(
-                        node.kind,
-                        NodeKind::Input(Input::Voltage(_))
-                            | NodeKind::Simparam { .. }
-                            | NodeKind::SimparamAbsent { .. }
-                            | NodeKind::Ddt(_)
-                            | NodeKind::Carried { .. }
-                            | NodeKind::Loop(_)
-                            | NodeKind::LoopResult { .. }
-                    )
-            })
+    /// Emit the possible truth values of the conditions that guard a private
+    /// probe. A runtime value admits either outcome, but a logical expression
+    /// containing it can still be decided by the lane (e.g. `en && V(p)`).
+    fn bind_probe_conditions(
+        &self,
+        mut needed: Vec<[bool; 2]>,
+        lines: &mut Vec<String>,
+    ) -> Result<(), EmitError> {
+        let graph = &self.model.graph;
+        let mut bound = vec![false; graph.len()];
+        for (at, node) in graph.nodes().iter().enumerate() {
+            // Even an instance-constant expression may need loop evaluation
+            // or the physical constants that the block supplies to $vt.
+            let mut available = node.constant
+                && !matches!(
+                    node.kind,
+                    NodeKind::Call(Function::Vt, _)
+                        | NodeKind::Ddt(_)
+                        | NodeKind::Carried { .. }
+                        | NodeKind::Loop(_)
+                        | NodeKind::LoopResult { .. }
+                );
+            node.kind.each_operand(|id| available &= bound[id.index()]);
+            bound[at] = available;
+        }
+
+        // Walk from users to operands. Stop at an exact value or an opaque
+        // runtime expression. Name shared subexpressions once in the output.
+        let mut exact = Vec::new();
+        let mut partial = Vec::new();
+        for (at, node) in graph.nodes().iter().enumerate().rev() {
+            let id = NodeId::from_index(at);
+            for truth in [false, true] {
+                if !needed[at][usize::from(truth)] {
+                    continue;
+                }
+                if bound[at] {
+                    exact.push((id, truth));
+                    continue;
+                }
+                let mut may = |operand: NodeId, value: bool| {
+                    needed[operand.index()][usize::from(value)] = true;
+                    format!("may_{value}_{operand}")
+                };
+                let test = match node.kind {
+                    NodeKind::Unary(UnaryOp::LogicalNot, a) => may(a, !truth),
+                    NodeKind::Binary(op @ (BinaryOp::LogicalAnd | BinaryOp::LogicalOr), a, b) => {
+                        // AND needs both operands to be true. OR needs both to be false.
+                        let both = matches!(
+                            (op, truth),
+                            (BinaryOp::LogicalAnd, true) | (BinaryOp::LogicalOr, false)
+                        );
+                        let join = if both { "&&" } else { "||" };
+                        format!("{} {join} {}", may(a, truth), may(b, truth))
+                    }
+                    NodeKind::Select {
+                        condition,
+                        then,
+                        otherwise,
+                    } => format!(
+                        "({} && {}) || ({} && {})",
+                        may(condition, true),
+                        may(then, truth),
+                        may(condition, false),
+                        may(otherwise, truth)
+                    ),
+                    _ => "true".into(),
+                };
+                partial.push(format!("        let may_{truth}_{id} = {test};"));
+            }
+        }
+
+        let mut fallible = vec![false; graph.len()];
+        for (at, read) in graph
+            .reachable(exact.iter().map(|&(id, _)| id))
+            .into_iter()
+            .enumerate()
+        {
+            if read {
+                self.write_value(
+                    NodeId::from_index(at),
+                    Context::Bind(BindTarget::Collapse),
+                    "        ",
+                    &mut fallible,
+                    lines,
+                )?;
+            }
+        }
+        for (id, truth) in exact {
+            let compare = if truth { "!=" } else { "==" };
+            let zero = zero_of(graph.node(id).ty);
+            // An invalid bound value cannot rule out a path.
+            let bad = if fallible[id.index()] {
+                format!("bad_{id} || ")
+            } else {
+                String::new()
+            };
+            lines.push(format!(
+                "        let may_{truth}_{id} = {bad}{id} {compare} {zero};"
+            ));
+        }
+        lines.extend(partial.into_iter().rev());
+        Ok(())
     }
 
-    /// Writes into `bind` whether each probe of a private net is read by the
-    /// lane, as `live_n` for its voltage node `n`. A statement or an operand
-    /// that a bound condition skips reads nothing. A condition `bind` cannot
-    /// decide, or fails to evaluate, is taken to allow the read.
+    /// Writes into `bind` whether each probe of a private net can be read by
+    /// the lane, as `live_n` for its voltage node `n`.
     fn bind_probe_reads(&self, lines: &mut Vec<String>) -> Result<(), EmitError> {
+        if self.probe_nets.is_empty() {
+            return Ok(());
+        }
         let graph = &self.model.graph;
         let mut probing = vec![false; graph.len()];
         for &(_, _, node) in &self.probe_nets {
@@ -654,105 +736,80 @@ impl Emitter<'_> {
             probing[at] = reads;
         }
 
-        // The ways each such node is reached: a user's flag (`None` for a
-        // root) and the condition, with the truth it needs.
-        type Way = (Option<NodeId>, Option<(NodeId, bool)>);
-        let mut ways: Vec<Vec<Way>> = vec![Vec::new(); graph.len()];
-        for (id, guard) in self.evaluate_roots(&self.needs_check()) {
+        let mut conditions = vec![[false; 2]; graph.len()];
+        let mut may = |id: NodeId, truth: bool| {
+            conditions[id.index()][usize::from(truth)] = true;
+            format!("may_{truth}_{id}")
+        };
+        let mut ways: Vec<Vec<String>> = vec![Vec::new(); graph.len()];
+        for (id, guard) in self
+            .evaluate_roots(&self.needs_check())
+            .into_iter()
+            .chain(self.charge_roots().map(|id| (id, None)))
+        {
             if probing[id.index()] {
-                ways[id.index()].push((None, guard.map(|guard| (guard, true))));
+                ways[id.index()].push(guard.map_or_else(|| "true".into(), |id| may(id, true)));
             }
         }
-        for id in self.charge_roots() {
-            if probing[id.index()] {
-                ways[id.index()].push((None, None));
-            }
-        }
-        for at in (0..graph.len()).rev() {
+
+        // Propagate each user's liveness to the operands it would actually
+        // read. A loop tests its condition even if its body never executes.
+        let mut liveness = Vec::new();
+        for (at, node) in graph.nodes().iter().enumerate().rev() {
             if ways[at].is_empty() {
                 continue;
             }
             let id = NodeId::from_index(at);
-            let node = graph.node(id);
-            let mut read = |operand: NodeId, condition| {
+            let live = format!("live_{id}");
+            liveness.push(format!("        let {live} = {};", ways[at].join(" || ")));
+            let mut read = |operand: NodeId, guards: &[(NodeId, bool)]| {
                 if probing[operand.index()] {
-                    ways[operand.index()].push((Some(id), condition));
+                    let mut path = live.clone();
+                    for &(guard, truth) in guards {
+                        path.push_str(" && ");
+                        path.push_str(&may(guard, truth));
+                    }
+                    ways[operand.index()].push(path);
                 }
             };
-            match node.kind {
+            match &node.kind {
                 NodeKind::Select {
                     condition,
                     then,
                     otherwise,
                 } if node.short_circuit => {
-                    read(condition, None);
-                    read(then, Some((condition, true)));
-                    read(otherwise, Some((condition, false)));
+                    read(*condition, &[]);
+                    read(*then, &[(*condition, true)]);
+                    read(*otherwise, &[(*condition, false)]);
                 }
                 NodeKind::Binary(op @ (BinaryOp::LogicalAnd | BinaryOp::LogicalOr), a, b)
                     if node.short_circuit =>
                 {
-                    read(a, None);
-                    read(b, Some((a, op == BinaryOp::LogicalAnd)));
+                    read(*a, &[]);
+                    read(*b, &[(*a, *op == BinaryOp::LogicalAnd)]);
                 }
-                _ => node.kind.each_operand(|operand| read(operand, None)),
+                NodeKind::Loop(body) => {
+                    let enters = (body.condition, true);
+                    read(body.condition, &[]);
+                    for carried in &body.carried {
+                        read(carried.initial, &[]);
+                        read(carried.updated, &[enters]);
+                    }
+                    for check in &body.checks {
+                        if let Some(guard) = check.guard {
+                            read(guard, &[enters]);
+                            read(check.value, &[enters, (guard, true)]);
+                        } else {
+                            read(check.value, &[enters]);
+                        }
+                    }
+                }
+                _ => node.kind.each_operand(|operand| read(operand, &[])),
             }
         }
 
-        let mut conditions: Vec<NodeId> = ways
-            .iter()
-            .flatten()
-            .filter_map(|&(_, condition)| condition.map(|(id, _)| id))
-            .filter(|&id| self.is_bound(id))
-            .collect();
-        conditions.sort_by_key(|id| id.index());
-        conditions.dedup();
-        let mut fallible = vec![false; graph.len()];
-        for (at, needed) in graph
-            .reachable(conditions.iter().copied())
-            .into_iter()
-            .enumerate()
-        {
-            if needed {
-                self.write_value(
-                    NodeId::from_index(at),
-                    Context::Bind(BindTarget::Collapse),
-                    "        ",
-                    &mut fallible,
-                    lines,
-                )?;
-            }
-        }
-        for at in (0..graph.len()).rev() {
-            if ways[at].is_empty() {
-                continue;
-            }
-            let terms: Vec<_> = ways[at]
-                .iter()
-                .map(|&(user, condition)| {
-                    let user = user.map(|id| format!("live_{id}"));
-                    let condition =
-                        condition
-                            .filter(|(id, _)| conditions.contains(id))
-                            .map(|(id, truth)| {
-                                let zero = zero_of(graph.node(id).ty);
-                                let test = if truth { "!=" } else { "==" };
-                                if fallible[id.index()] {
-                                    format!("(bad_{id} || {id} {test} {zero})")
-                                } else {
-                                    format!("{id} {test} {zero}")
-                                }
-                            });
-                    match (user, condition) {
-                        (Some(user), Some(condition)) => format!("({user} && {condition})"),
-                        (Some(term), None) | (None, Some(term)) => term,
-                        (None, None) => "true".to_owned(),
-                    }
-                })
-                .collect();
-            let id = NodeId::from_index(at);
-            lines.push(format!("        let live_{id} = {};", terms.join(" || ")));
-        }
+        self.bind_probe_conditions(conditions, lines)?;
+        lines.extend(liveness);
         Ok(())
     }
 

@@ -1502,8 +1502,11 @@ checks that the active shorts connect the probe-only net to a port
 or stamped net and reports the probe position if they do not.
 A read that a parameter-bound condition skips for that instance needs no
 connection, and binding ties the unused terminal to terminal 0 so that it
-adds no unknown. A condition that can change during a simulation is taken
-to allow the read.
+adds no unknown. For example, in `if (en) if (V(p,n) > 0)` a lane with
+`en=0` skips the inner check at every bias. Loop bodies and their guarded
+statements follow the same rule. Binding allows either path when the lane's
+parameters leave the test undecided. Voltages and the physical constants
+used by `$vt` become available when the block evaluates.
 `OperatingPoint::block` returns a setup error if either terminal is
 missing or the terminals connect to distinct nodes.
 
@@ -1783,6 +1786,12 @@ share the input `V(k)`. At 1 V the oracle gives 1 mA at each flow output
 and 2 mA at the loop output with either declaration order. The compiled
 test checks each current to 1e-15 A and each slope with respect to `k`
 to 1e-15 S.
+
+Run the same commands with `probe_guards` to compare the guarded private
+voltage reads. At 2 V with zero gmin, ngspice draws 2 mA in each of five
+instances covering the nested and loop checks with each setting of `en`, and a
+current selected by `$vt` that reads a permanently shorted private node.
+The compiled tests use an absolute tolerance of 1e-15 A.
 
 The capacitor has one transient deck, in `tests/transient_decks/` beside
 them, which `tests/transient_oracle.rs` compares:

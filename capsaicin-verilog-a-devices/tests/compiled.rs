@@ -39,21 +39,17 @@ fn execute_freshly_emitted_devices() {
         fixtures.join("disciplines.va"),
     )
     .unwrap();
-    fs::write(
-        fixtures.join("flow_reads.va"),
-        include_str!("compiled/flow_reads.va"),
-    )
-    .unwrap();
-    fs::write(
-        fixtures.join("flow_reads.expected"),
-        include_str!("compiled/flow_reads.expected"),
-    )
-    .unwrap();
-    fs::write(
-        fixtures.join("loop_flow.va"),
-        include_str!("compiled/loop_flow.va"),
-    )
-    .unwrap();
+    for (name, contents) in [
+        ("flow_reads.va", include_str!("compiled/flow_reads.va")),
+        (
+            "flow_reads.expected",
+            include_str!("compiled/flow_reads.expected"),
+        ),
+        ("loop_flow.va", include_str!("compiled/loop_flow.va")),
+        ("probe_guards.va", include_str!("compiled/probe_guards.va")),
+    ] {
+        fs::write(fixtures.join(name), contents).unwrap();
+    }
     // Both the include path and define are required to read these modules.
     let source = "test's\nmodels.va";
     fs::write(
@@ -100,6 +96,9 @@ fn execute_freshly_emitted_devices() {
         ("off_short", "off_short"),
         ("checked_short", "checked_short"),
         ("guarded_check", "guarded_check"),
+        ("mixed_check", "mixed_check"),
+        ("loop_check", "loop_check"),
+        ("thermal_probe", "thermal_probe"),
         ("discarded_read", "discarded_read"),
         ("flow_reads", "flow_reads"),
         ("loop_flow", "loop_flow"),

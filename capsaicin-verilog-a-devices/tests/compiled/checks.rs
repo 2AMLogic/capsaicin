@@ -23,6 +23,9 @@ pub mod local_short;
 pub mod off_short;
 pub mod checked_short;
 pub mod guarded_check;
+pub mod mixed_check;
+pub mod loop_check;
+pub mod thermal_probe;
 pub mod discarded_read;
 pub mod loop_inputs;
 pub mod loop_flow;
@@ -912,14 +915,50 @@ fn a_disabled_check_needs_no_connection() {
     let bind = |en: i32| GuardedCheckInstance::bind(300.0, &[("en", en.into())]).unwrap();
     let block = GuardedCheck::from_instances(&[bind(0), bind(1)]).unwrap();
     assert_eq!(GuardedCheck::TERMINAL_NAMES, ["p", "n", "x"]);
-    assert_eq!(block.shorts(0), &[(2, 0)]);
-    assert_eq!(block.shorts(1), &[(2, 0)]);
     // The domain check runs in the enabled lane alone.
     let mut out = Linearized::new(3, 2);
     block.evaluate(&[-1.0, -1.0, 0.0, 0.0, -1.0, -1.0], 0.0, &mut out);
     assert!((out.current(0, 0) + 1e-3).abs() <= 1e-15);
     assert!(out.current(0, 1).is_nan());
 
+    solve_probe_lanes(&block);
+}
+
+#[test]
+fn mixed_and_loop_guards_preserve_the_instance_condition() {
+    use loop_check::{LoopCheck, LoopCheckInstance};
+    use mixed_check::{MixedCheck, MixedCheckInstance};
+    let on = [("en", 1.into())];
+    let disconnected = [("en", 1.into()), ("connected", 0.into())];
+    assert!(matches!(
+        MixedCheckInstance::bind(300.0, &disconnected),
+        Err(BindError::UndeterminedPotential { net: "x", .. })
+    ));
+    assert!(matches!(
+        LoopCheckInstance::bind(300.0, &disconnected),
+        Err(BindError::UndeterminedPotential { net: "x", .. })
+    ));
+    // With zero iterations the enabled check inside the loop is unreachable.
+    let skipped = [("en", 1.into()), ("connected", 0.into()), ("skip", 1.into())];
+    LoopCheckInstance::bind(300.0, &skipped).unwrap();
+    let mixed = MixedCheck::from_instances(&[
+        MixedCheckInstance::bind(300.0, &[]).unwrap(),
+        MixedCheckInstance::bind(300.0, &on).unwrap(),
+    ])
+    .unwrap();
+    let in_loop = LoopCheck::from_instances(&[
+        LoopCheckInstance::bind(300.0, &[]).unwrap(),
+        LoopCheckInstance::bind(300.0, &on).unwrap(),
+    ])
+    .unwrap();
+    solve_probe_lanes(&mixed);
+    solve_probe_lanes(&in_loop);
+}
+
+// Each probe shares its supply's node, so neither lane adds an unknown.
+fn solve_probe_lanes(block: &dyn Block) {
+    assert_eq!(block.shorts(0), &[(2, 0)]);
+    assert_eq!(block.shorts(1), &[(2, 0)]);
     let mut circuit = Circuit::new();
     for (source, instance) in [("v1", "off"), ("v2", "on")] {
         circuit
@@ -930,11 +969,23 @@ fn a_disabled_check_needs_no_connection() {
     let options = Options { gmin: 0.0, ..Options::default() };
     let mut op = OperatingPoint::new(&assembly, &options);
     let instance = |name| assembly.nonlinear.find(name).unwrap();
-    op.block(&block, &[instance("off"), instance("on")]).unwrap();
+    op.block(block, &[instance("off"), instance("on")]).unwrap();
     op.solve().unwrap();
     for source in ["v1", "v2"] {
         assert!((op.branch_current(source).unwrap() + 2e-3).abs() <= 1e-15);
     }
+}
+
+#[test]
+fn a_guard_reads_thermal_voltage_from_the_blocks_constants() {
+    use thermal_probe::{ThermalProbe, ThermalProbeInstance};
+    let instance = ThermalProbeInstance::bind(300.0, &[]).unwrap();
+    let mut block = ThermalProbe::from_instances(&[instance]).unwrap();
+    assert_eq!(block.shorts(0), &[(2, 0)]);
+    let v = &[2.0, 0.0, 2.0];
+    assert!((evaluated(&block, v).current(0, 0) - 2e-3).abs() <= 1e-15);
+    block.constants.boltzmann = 0.0;
+    assert_eq!(evaluated(&block, v).current(0, 0), 0.0);
 }
 
 /// The two instances of one model, one shorted and one resistive, solve as

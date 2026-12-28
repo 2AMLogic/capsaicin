@@ -1,0 +1,42 @@
+`include "disciplines.va"
+
+// Binding can decide the outer guard before the bias for the inner one exists.
+module mixed_check(p, n);
+  inout p, n;
+  electrical p, n, x;
+  parameter integer en = 0, connected = 1;
+  real y;
+  analog begin
+    if (en) begin
+      if (connected) V(x, p) <+ 0;
+      if (V(p, n) > 0) y = sqrt(V(x, n));
+    end
+    I(p, n) <+ V(p, n)/1k;
+  end
+endmodule
+
+module loop_check(p, n);
+  inout p, n;
+  electrical p, n, x;
+  parameter integer en = 0, connected = 1, skip = 0;
+  real y;
+  integer i;
+  analog begin
+    if (en && connected) V(x, p) <+ 0;
+    i = 0;
+    while (!(skip || i >= 2)) begin
+      if (en) y = sqrt(V(x, n));
+      i = i + 1;
+    end
+    I(p, n) <+ V(p, n)/1k;
+  end
+endmodule
+
+module thermal_probe(p, n);
+  inout p, n;
+  electrical p, n, x;
+  analog begin
+    V(x, p) <+ 0;
+    I(p, n) <+ ($vt > 0.0) ? V(x, n)/1k : 0.0;
+  end
+endmodule
