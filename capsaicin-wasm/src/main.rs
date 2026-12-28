@@ -190,6 +190,31 @@ mod tests {
     }
 
     #[test]
+    fn newton_trace_reports_limited_steps_and_the_raised_gmin() {
+        let req = r#"{
+            "mode": "newton",
+            "deck": "Hard-driven 30 V diode ladder\n.param vdd=30 r_in=10\nV1 in 0 {vdd}\nR1 in a {r_in}\nR2 a b 1.5k\nR3 b 0 4.7k\n* @block diode d1 a 0 is=1e-14 n=1.0\n* @block diode d2 b 0 is=2e-14 n=1.05\n.op\n",
+            "limiting": true,
+            "mc_samples": 16
+        }"#;
+        let out = run_request_json(req).expect("newton mode succeeds");
+        let parsed = JsonValue::parse(&out).expect("valid RFC 8259 JSON");
+        let Some(JsonValue::Array(strategies)) = parsed.get("strategies") else {
+            panic!("missing strategies array");
+        };
+        let trace = |idx: usize| match strategies[idx].get("trace") {
+            Some(JsonValue::Array(points)) => points,
+            _ => panic!("missing trace array"),
+        };
+        // The recorded limited expansion points flag the clamped steps, and
+        // the recorded gmin is the one gmin stepping raised.
+        assert!(trace(1)
+            .iter()
+            .any(|pt| pt.get_bool("limited") == Some(true)));
+        assert!(trace(2)[0].get_f64("gmin").unwrap() > 1.0e-3);
+    }
+
+    #[test]
     fn newton_negative_resistance_cycle_requires_source_stepping() {
         let req = r#"{
             "mode": "newton",
