@@ -343,6 +343,49 @@ fn a_zero_potential_contribution_is_bound_per_instance() {
 }
 
 #[test]
+fn a_port_connected_flag_is_a_column_the_collapse_binding_reads() {
+    // `$port_connected(dt)` is bound per instance as `$param_given` is: a
+    // column, a flag on the instance that `bind` sets, and a value the
+    // collapse binding reads where a short is decided.
+    let emit = |items: &str| {
+        let mut files = MemProvider::new();
+        files.add("disciplines.va", ELECTRICAL);
+        let stream = Preprocessor::new(Config::default(), Box::new(files))
+            .preprocess_str(
+                "m.va",
+                &format!(
+                    "`include \"disciplines.va\"\nmodule m(p, n, dt);\n  inout p, n, dt;\n  electrical p, n, dt;\n  {items}\n  analog begin\n    if ($port_connected(dt)) V(p, n) <+ 0.0; else I(p, n) <+ V(p, n);\n  end\nendmodule\n"
+                ),
+            )
+            .unwrap();
+        let tree = Parser::default().parse(stream).unwrap();
+        let mut model = Lowerer::new().lower(&tree).unwrap().remove(0);
+        capsaicin_verilog_a::emit(&mut model, "m.va").unwrap()
+    };
+    let text = emit("");
+    assert!(text.contains("pub dt_connected: bool,"), "{text}");
+    assert!(text.contains("pub dt_connected: Vec<bool>,"), "{text}");
+    assert!(text.contains("let dt_connected = true;"), "{text}");
+    assert!(
+        text.contains("let collapsed_0 = i32::from(dt_connected) != 0;"),
+        "{text}"
+    );
+    assert!(
+        text.contains("columns.dt_connected.push(instance.dt_connected);"),
+        "{text}"
+    );
+    assert!(rustfmt(&text).contains("impl Block for M {"));
+    // A parameter of the same name keeps its field; the flag takes another.
+    let text = emit("parameter real dt_connected = 1.0; ");
+    assert!(text.contains("pub dt_connected: f64,"), "{text}");
+    assert!(text.contains("pub dt_connected_: bool,"), "{text}");
+    assert!(
+        text.contains("let collapsed_0 = i32::from(dt_connected_) != 0;"),
+        "{text}"
+    );
+}
+
+#[test]
 fn shorts_through_eliminated_nets_connect_only_retained_terminals() {
     use capsaicin_verilog_a_devices::support::project_shorts;
     // The first two paths join terminals; the disconnected pair and the

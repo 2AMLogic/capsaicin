@@ -44,7 +44,7 @@ a crate, the stage is listed under `capsaicin` as its default home.
 
 | Crate or directory | Holds | Issues |
 |---|---|---|
-| `capsaicin` | The solver trait and its batched entry points; DC, AC and transient analyses (linear AC and transient analyses have landed, #436 and #435, and AC around the operating point of a nonlinear circuit, #542); BSIM4 in struct-of-arrays form; the sweep engine. The flattened circuit and MNA assembly with a fixed pattern have landed (#14) | #12, #14, #15, #16, #20 |
+| `capsaicin` | The solver trait and its batched entry points; DC, AC and transient analyses (linear AC and transient analyses have landed, #436 and #435, and AC around the operating point of a nonlinear circuit, #542, and transient analysis of circuits with device blocks, #541); BSIM4 in struct-of-arrays form; the sweep engine. The flattened circuit and MNA assembly with a fixed pattern have landed (#14) | #12, #14, #15, #16, #20 |
 | `capsaicin-verilog-a/` | The rest of the Verilog-A compiler on the compact-model subset: the models #25's inventory adds ([`verilog-a.md`](verilog-a.md)). The lexer and the preprocessor (#276), the parser of the smoke-model subset (#277), name resolution and lowering (#278), differentiation (#279), code generation for the resistor and the diode (#280), `ddt` with the capacitor's charge (#281) and `while` loops (#524) have landed | #24, #27, #249 |
 
 ## Data-flow: one run
@@ -174,13 +174,24 @@ backward Euler and restart at source corners. A caller can request a cut
 without a restart. The equations, error control and comparisons with the
 pinned oracle are in [`transient.md`](transient.md).
 
-`capsaicin::transient::ChargeHistory` is the device end of a nonlinear
-transient, which has no circuit end yet: it takes a `Block` that carries a
-charge, a `Block` whose `evaluate_charge` writes charges and capacitances
-beside the resistive current ([`newton.md`](newton.md)), over a prescribed
-voltage waveform and gives the terminal current at each trial point from
-the charge and the accepted history, by the same companion equations
-(`src/transient/charge.rs`; [`transient.md`](transient.md#the-device-path)).
+`TransientAnalysis::with_blocks` runs the same controller on a circuit
+whose nonlinear instances are device blocks
+([`newton.md`](newton.md)), placed as the operating point places them
+(`src/transient/blocks.rs`): the run starts at the nonlinear operating
+point, each trial time point is the Newton iteration over the linear part
+with its companion models and the blocks at their expansion points, and a
+point the iteration does not solve is a rejected step. Only an accepted
+point advances a block's history. The streaming step allocates nothing
+here as well
+([`transient.md`](transient.md#circuits-with-device-blocks)).
+
+`capsaicin::transient::ChargeHistory` is the device end of that path: it
+takes a `Block` that carries a charge, a `Block` whose `evaluate_charge`
+writes charges and capacitances beside the resistive current
+([`newton.md`](newton.md)), over a prescribed voltage waveform and gives
+the terminal current at each trial point from the charge and the accepted
+history, by the same companion equations (`src/transient/charge.rs`;
+[`transient.md`](transient.md#the-device-path)).
 
 ## Checking it against the oracle
 

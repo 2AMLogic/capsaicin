@@ -20,6 +20,7 @@ __pycache__/
 # Committed oracle outputs for the AC and transient differential tests.
 !/capsaicin/tests/ac_decks/*.raw
 !/capsaicin/tests/transient_decks/*.raw
+!/capsaicin/tests/transient_nonlinear_decks/*.raw
 *.osdi
 
 # Environment

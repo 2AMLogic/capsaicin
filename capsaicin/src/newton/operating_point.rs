@@ -43,7 +43,7 @@ use std::fmt;
 
 use crate::mna::{Assembly, Complex, Matrix, GROUND, NO_SLOT};
 
-use super::block::{Block, Charges, Limiter, Linearized};
+use super::block::{gather, predict_currents, Block, Charges, Linearized, Placed};
 use super::schedule::{GminSchedule, SourceSchedule};
 use super::solver::{DenseLu, LinearSolver, Singular};
 use super::tolerance::within;
@@ -342,14 +342,7 @@ impl std::error::Error for SolveError {}
 
 /// One block and the instances it evaluates.
 struct Group<'a> {
-    block: &'a dyn Block,
-    instances: Vec<usize>,
-    terminals: usize,
-    lanes: usize,
-    /// The unknown of every terminal of every instance: `[instance][terminal]`.
-    nodes: Vec<u32>,
-    /// The slot of `A[t_i][t_j]` of every instance: `[instance][i][j]`.
-    slots: Vec<u32>,
+    placed: Placed<'a>,
     /// The solution's terminal voltages while they are limited, then the
     /// expansion point before the last one: `[terminal][instance]`.
     present: Vec<f64>,
@@ -432,6 +425,9 @@ impl SmallSignal {
 /// ```
 pub struct OperatingPoint<'a, S = DenseLu> {
     assembly: &'a Assembly,
+    /// Full-strength source values for every path, including source stepping.
+    voltage: &'a [f64],
+    current: &'a [f64],
     options: Options,
     solver: S,
     groups: Vec<Group<'a>>,
@@ -475,6 +471,8 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         let n = assembly.dimension();
         Self {
             assembly,
+            voltage: &assembly.voltage_sources.dc,
+            current: &assembly.current_sources.dc,
             options: options.clone(),
             solver,
             groups: Vec::new(),
@@ -487,6 +485,16 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             saved: vec![0.0; n],
             converged: false,
         }
+    }
+
+    /// Uses the transient sources at time zero for the initial operating point.
+    pub(crate) fn with_source_values(mut self, voltage: &'a [f64], current: &'a [f64]) -> Self {
+        assert_eq!(voltage.len(), self.assembly.voltage_sources.len());
+        assert_eq!(current.len(), self.assembly.current_sources.len());
+        self.voltage = voltage;
+        self.current = current;
+        self.converged = false;
+        self
     }
 
     /// Starts every path from `guess`, one value per unknown in the
@@ -527,106 +535,21 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
     /// terminals, when a short names a missing terminal or connects distinct
     /// circuit nodes, or when a limiter does not fit the instances.
     pub fn block(&mut self, block: &'a dyn Block, instances: &[usize]) -> Result<(), SetupError> {
-        let nonlinear = &self.assembly.nonlinear;
-        let terminals = block.terminals();
-        for (index, &instance) in instances.iter().enumerate() {
-            if instances[..index].contains(&instance) {
-                return Err(SetupError::InstancePlacedTwice(instance));
-            }
-            if instance >= nonlinear.len() {
-                return Err(SetupError::UnknownInstance(instance));
-            }
-            if self.placed[instance].is_some() {
-                return Err(SetupError::InstancePlacedTwice(instance));
-            }
-            let nodes = nonlinear.terminals(instance);
-            if nodes.len() != terminals {
-                return Err(SetupError::TerminalCount {
-                    instance,
-                    block: terminals,
-                });
-            }
-            for &(a, b) in block.shorts(index) {
-                for terminal in [a, b] {
-                    if terminal >= terminals {
-                        return Err(SetupError::ShortTerminal { instance, terminal });
-                    }
-                }
-                if nodes[a] != nodes[b] {
-                    return Err(SetupError::UnmergedShort {
-                        instance,
-                        terminals: (a, b),
-                    });
-                }
-            }
-        }
-        for (index, limiter) in block.limiters().iter().enumerate() {
-            if let Some(got) = limiter.mismatched_length(instances.len()) {
-                return Err(SetupError::LimiterLength {
-                    limiter: index,
-                    expected: instances.len(),
-                    got,
-                });
-            }
-            for terminal in [limiter.terminals().0, limiter.terminals().1] {
-                if terminal >= terminals {
-                    return Err(SetupError::LimiterTerminal {
-                        limiter: index,
-                        terminal,
-                    });
-                }
-            }
-        }
-        // A limiter rewrites its positive terminal. One that rewrites a
-        // terminal an earlier limiter reads would change that limiter's
-        // voltage after it was limited, past the limit it declared. The
-        // junctions listed one after the other on the same terminal are
-        // limited as one, so they do not count against each other. A group
-        // rewrites the terminal of its first limiter, so that one is
-        // checked, against the limiters listed before the group.
-        let limiters = block.limiters();
-        let mut first = 0;
-        for together in limiters.chunk_by(Limiter::limited_with) {
-            let rewritten = together[0].terminals().0;
-            for (earlier, other) in limiters[..first].iter().enumerate() {
-                let (positive, negative) = other.terminals();
-                if rewritten == positive || rewritten == negative {
-                    return Err(SetupError::LimiterOrder {
-                        limiter: first,
-                        earlier,
-                    });
-                }
-            }
-            first += together.len();
-        }
-
-        let lanes = instances.len();
-        let mut nodes = Vec::with_capacity(lanes * terminals);
-        let mut slots = Vec::with_capacity(lanes * terminals * terminals);
-        for &instance in instances {
-            nodes.extend(nonlinear.terminals(instance));
-            for row in 0..terminals {
-                for col in 0..terminals {
-                    slots.push(nonlinear.slot(instance, row, col));
-                }
-            }
-        }
-        self.groups.push(Group {
+        let placed = Placed::new(
+            self.assembly,
             block,
-            instances: instances.to_vec(),
-            terminals,
-            lanes,
-            nodes,
-            slots,
-            present: vec![0.0; lanes * terminals],
-            expansion: vec![0.0; lanes * terminals],
-            predicted: vec![0.0; lanes * terminals],
-            output: Linearized::new(terminals, lanes),
+            instances,
+            &mut self.placed,
+            self.groups.len(),
+        )?;
+        let lanes = instances.len();
+        self.groups.push(Group {
+            placed,
+            present: vec![0.0; lanes * block.terminals()],
+            expansion: vec![0.0; lanes * block.terminals()],
+            predicted: vec![0.0; lanes * block.terminals()],
+            output: Linearized::new(block.terminals(), lanes),
         });
-        let group = self.groups.len() - 1;
-        for &instance in instances {
-            self.placed[instance] = Some(group);
-        }
         Ok(())
     }
 
@@ -657,9 +580,9 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         for group in &mut self.groups {
             gather(
                 &self.x,
-                &group.nodes,
-                group.terminals,
-                group.lanes,
+                &group.placed.nodes,
+                group.placed.terminals,
+                group.placed.lanes,
                 &mut group.expansion,
             );
         }
@@ -712,70 +635,48 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         matrix.clear();
         assembly.stamp_dc_passives(matrix);
         assembly.stamp_controlled(matrix);
-        assembly.stamp_dc_independent_with(|dc| source_scale * dc, matrix);
+        assembly
+            .voltage_sources
+            .stamp_scaled(self.voltage, source_scale, matrix);
+        assembly
+            .current_sources
+            .stamp_scaled(self.current, source_scale, matrix);
 
         let mut converged = check_currents;
         for group in &mut self.groups {
+            let (terminals, lanes) = (group.placed.terminals, group.placed.lanes);
             gather(
                 &self.x,
-                &group.nodes,
-                group.terminals,
-                group.lanes,
+                &group.placed.nodes,
+                terminals,
+                lanes,
                 &mut group.present,
             );
-            let lanes = group.lanes;
-            let mut limited = false;
-            let limiters = group.block.limiters();
-            // The junctions listed one after the other that rewrite the
-            // same terminal are limited together.
-            for together in limiters.chunk_by(Limiter::limited_with) {
-                let (positive, _) = together[0].terminals();
-                for lane in 0..lanes {
-                    let shared = group.present[positive * lanes + lane];
-                    let mut lowest = shared;
-                    let mut changed = false;
-                    for limiter in together {
-                        let (_, negative) = limiter.terminals();
-                        let present = group.present[negative * lanes + lane];
-                        let new = shared - present;
-                        let old = group.expansion[positive * lanes + lane]
-                            - group.expansion[negative * lanes + lane];
-                        let voltage = limiter.limit(lane, new, old);
-                        if voltage != new {
-                            let request = present + voltage;
-                            lowest = if changed {
-                                lowest.min(request)
-                            } else {
-                                request
-                            };
-                            changed = true;
-                        }
-                    }
-                    if changed {
-                        group.present[positive * lanes + lane] = lowest;
-                        limited = true;
-                    }
-                }
-            }
+            let limited = group.placed.limit(&mut group.present, &group.expansion);
             converged &= !limited;
             if converged {
-                converged = group.predict_currents(&self.options);
+                converged = predict_currents(
+                    &group.output,
+                    &group.present,
+                    &group.expansion,
+                    &mut group.predicted,
+                    &self.options,
+                );
             }
             // The solution's voltages, limited where a limiter applied, are
             // the new expansion point; the one before becomes history.
             std::mem::swap(&mut group.present, &mut group.expansion);
 
             group.output.clear();
-            (group.block).evaluate(&group.expansion, gmin, &mut group.output);
+            (group.placed.block).evaluate(&group.expansion, gmin, &mut group.output);
             for lane in 0..lanes {
                 if !group.output.is_finite(lane) {
                     return Err(Reason::NonFinite {
-                        instance: Some(group.instances[lane]),
+                        instance: Some(group.placed.instances[lane]),
                     });
                 }
             }
 
-            let terminals = group.terminals;
             let output = &group.output;
             for lane in 0..lanes {
                 for row in 0..terminals {
@@ -787,17 +688,14 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                             self.options.abstol,
                         );
                     }
-                    let node = group.nodes[lane * terminals + row];
+                    let node = group.placed.node(lane, row);
                     if node == NO_SLOT {
                         continue;
                     }
                     let mut rhs = 0.0;
                     for col in 0..terminals {
                         let conductance = output.conductance(row, col, lane);
-                        matrix.add(
-                            group.slots[(lane * terminals + row) * terminals + col],
-                            conductance,
-                        );
+                        matrix.add(group.placed.slot(lane, row, col), conductance);
                         rhs += conductance * group.expansion[col * lanes + lane];
                     }
                     matrix.add_rhs(node, rhs - output.current(row, lane));
@@ -886,14 +784,16 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         }
         let mut small_signal = SmallSignal::default();
         for group in &self.groups {
-            let (terminals, lanes) = (group.terminals, group.lanes);
+            let (terminals, lanes) = (group.placed.terminals, group.placed.lanes);
             let mut v = vec![0.0; lanes * terminals];
-            gather(&self.x, &group.nodes, terminals, lanes, &mut v);
+            gather(&self.x, &group.placed.nodes, terminals, lanes, &mut v);
             let mut output = Linearized::new(terminals, lanes);
-            (group.block).evaluate(&v, self.options.gmin, &mut output);
+            (group.placed.block).evaluate(&v, self.options.gmin, &mut output);
             let mut charges = Charges::new(terminals, lanes);
-            (group.block).evaluate_charge(&v, &mut charges);
-            small_signal.slots.extend(group.slots.iter().copied());
+            (group.placed.block).evaluate_charge(&v, &mut charges);
+            small_signal
+                .slots
+                .extend(group.placed.slots.iter().copied());
             for lane in 0..lanes {
                 for row in 0..terminals {
                     for col in 0..terminals {
@@ -1065,41 +965,5 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             }
         }
         Err(SolveError::NonConvergence(NonConvergence { attempts }))
-    }
-}
-
-impl Group<'_> {
-    /// Check how far the old tangent moves each current and save its prediction
-    /// for comparison with the device evaluation at the candidate.
-    fn predict_currents(&mut self, options: &Options) -> bool {
-        for lane in 0..self.lanes {
-            for row in 0..self.terminals {
-                let old = self.output.current(row, lane);
-                let mut current = old;
-                for col in 0..self.terminals {
-                    let index = col * self.lanes + lane;
-                    current += self.output.conductance(row, col, lane)
-                        * (self.present[index] - self.expansion[index]);
-                }
-                self.predicted[row * self.lanes + lane] = current;
-                if !within(current, old, options.reltol, options.abstol) {
-                    return false;
-                }
-            }
-        }
-        true
-    }
-}
-
-/// Reads every instance's terminal voltages out of the solution into the
-/// `[terminal][instance]` layout; the ground reads as zero.
-fn gather(x: &[f64], nodes: &[u32], terminals: usize, lanes: usize, out: &mut [f64]) {
-    for lane in 0..lanes {
-        for terminal in 0..terminals {
-            out[terminal * lanes + lane] = match nodes[lane * terminals + terminal] {
-                NO_SLOT => 0.0,
-                node => x[node as usize],
-            };
-        }
     }
 }

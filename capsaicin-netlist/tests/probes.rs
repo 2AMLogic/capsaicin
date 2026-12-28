@@ -17,6 +17,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use capsaicin_netlist::{expand, FlatElement, Parser};
 
+#[path = "../../capsaicin/tests/rederive/mod.rs"]
+mod rederive;
+use rederive::rederive;
+
 fn probes_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/probes")
 }
@@ -151,44 +155,8 @@ fn every_probe_value_is_listed_once() {
 #[test]
 #[ignore = "needs ngspice; run with CAPSAICIN_NGSPICE set"]
 fn committed_expected_files_match_a_live_ngspice() {
-    let ngspice = PathBuf::from(
-        std::env::var_os("CAPSAICIN_NGSPICE")
-            .expect("set CAPSAICIN_NGSPICE to the pinned oracle, tools/oracle/ngspice"),
-    );
-    // The generator runs in a temporary directory, so a repository-relative
-    // path is resolved from the checkout first. A bare executable name still
-    // uses PATH.
-    let ngspice = if ngspice.is_relative() && ngspice.components().count() > 1 {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join(ngspice)
-    } else {
-        ngspice
-    };
-    let work = std::env::temp_dir().join(format!("capsaicin-probes-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&work);
-    fs::create_dir_all(&work).unwrap();
     let source = probes_dir();
-    for entry in fs::read_dir(&source).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|e| e == "sp" || e == "sh") {
-            fs::copy(&path, work.join(path.file_name().unwrap())).unwrap();
-        }
-    }
-    let lib = source.join("lib");
-    fs::create_dir_all(work.join("lib")).unwrap();
-    for entry in fs::read_dir(&lib).unwrap() {
-        let path = entry.unwrap().path();
-        fs::copy(&path, work.join("lib").join(path.file_name().unwrap())).unwrap();
-    }
-    let script = work.join("update_expected.sh");
-    let status = Command::new("bash")
-        .arg(&script)
-        .env("NGSPICE", &ngspice)
-        .current_dir(&work)
-        .status()
-        .expect("run update_expected.sh");
-    assert!(status.success(), "update_expected.sh failed");
+    let work = rederive(&source, "capsaicin-probes");
     for deck_path in probes() {
         let name = deck_path
             .file_name()

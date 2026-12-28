@@ -56,6 +56,10 @@ use capsaicin_verilog_a_devices::{Argument, Constants};
 mod oracle_check;
 use oracle_check::{check_expected_file, check_operating_point};
 
+#[path = "../../capsaicin/tests/rederive/mod.rs"]
+mod rederive;
+use rederive::rederive;
+
 fn decks_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/oracle_decks")
 }
@@ -237,38 +241,7 @@ fn compare_decks(options: &Options) {
 #[test]
 #[ignore = "needs ngspice; run with CAPSAICIN_NGSPICE set"]
 fn committed_expected_files_match_a_live_ngspice() {
-    let ngspice = PathBuf::from(
-        std::env::var_os("CAPSAICIN_NGSPICE").expect("set CAPSAICIN_NGSPICE to a ngspice"),
-    );
-    // Cargo runs this test from the crate. Resolve repository-relative
-    // paths before starting the generator in its temporary directory.
-    // A bare executable name still uses PATH.
-    let ngspice = if ngspice.is_relative() && ngspice.components().count() > 1 {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join(ngspice)
-    } else {
-        ngspice
-    };
-    let work =
-        std::env::temp_dir().join(format!("capsaicin-va-oracle-decks-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&work);
-    fs::create_dir_all(&work).unwrap();
-    for entry in fs::read_dir(decks_dir()).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap();
-        if name.to_string_lossy().ends_with(".sp") || name.to_string_lossy().ends_with(".sh") {
-            fs::copy(&path, work.join(name)).unwrap();
-        }
-    }
-    let script = work.join("update_expected.sh");
-    let status = std::process::Command::new("bash")
-        .arg(&script)
-        .env("NGSPICE", &ngspice)
-        .current_dir(&work)
-        .status()
-        .expect("run update_expected.sh");
-    assert!(status.success(), "update_expected.sh failed");
+    let work = rederive(&decks_dir(), "capsaicin-va-oracle-decks");
     for deck in decks() {
         let name = deck
             .file_name()

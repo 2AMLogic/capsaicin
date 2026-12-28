@@ -566,7 +566,7 @@ diode under `tests/fixtures/smoke/` need:
 | Variables | `real` and `integer` declarations with initialisers, at module level and at the head of a named block | 3.2, 5.3 |
 | Attributes | `(* name = value, flag *)` before a module, a module item, a declaration or a statement; a reserved word can be an attribute name, as `units` is one of the standard attributes (crate's rule) | 2.9 |
 | Analog block | `analog` and one statement: a block, an assignment, a contribution, an `if` or a system task | 5.2 |
-| Statements | `x = v;`, `V(a, b) <+ v;` (the left side an identifier, `potential` or `flow` of one branch or net, or of two nets), `begin ... end`, `begin : name ... end` with optional local declarations, `if (...) s else if (...) s else s`, `$strobe("...", x);`, and a `;` that stands for no statement | A.6.4 |
+| Statements | `x = v;`, `V(a, b) <+ v;` (the left side an identifier, `potential` or `flow` of one branch or net, or of two nets), `begin ... end`, `begin : name ... end` with optional local declarations, `if (...) s else if (...) s else s`, `$strobe("...", x);`, `$warning("...", x);`, `$error("...", x);`, `$fatal(n, "...", x);`, `$finish(n);`, `$stop(n);`, and a `;` that stands for no statement | A.6.4, 9.7 |
 | Loops | `while (c) s`, the statement `s` any statement, loops included; an `else` after a loop binds to the nearest `if` | 5.9.1, A.6.8 |
 | Aliases | `aliasparam name = parameter;` at module level, one alias per declaration, with attributes; `aliasparam name = $mfactor;` names a hierarchical parameter system function | 3.4.7, 9.18, A.2.1.1 |
 | Expressions | numbers as written (a size before a based constant is part of it), strings, identifiers, every operator of Table 4-1 with the precedence of Table 4-3, parentheses, and `?:` | 4.2 |
@@ -811,8 +811,8 @@ parameters with their identities, and a `graph::Graph`: the typed
 expression graph of the parameter defaults and the analog block, in the
 order its nodes were built, the input to automatic differentiation
 ("Derivatives" below). The stage is written from the Verilog-AMS LRM 2.4.0, clauses 3.2,
-3.4, 3.6, 3.11, 3.12, 3.13, 4.2, 4.3, 4.4, 4.5, 5.4, 5.5, 5.6, 5.8, 7.3.2.1, 9.15 and
-Annex D.2 ([`sources.md`](sources.md)); every rule below that it does not
+3.4, 3.6, 3.11, 3.12, 3.13, 4.2, 4.3, 4.4, 4.5, 5.4, 5.5, 5.6, 5.8, 7.3.2.1, 9.7, 9.15,
+9.19 and Annex D.2 ([`sources.md`](sources.md)); every rule below that it does not
 state is the crate's own and is marked so.
 
 #### What resolves
@@ -864,8 +864,8 @@ a retained value.
 Environment functions
 such as `$temperature` and `$vt` are diagnosed in constant expressions,
 including `$vt(t)` with an explicit temperature, and so are the instance
-inputs `$mfactor`, `$simparam` and `$param_given`: a constant expression
-holds constant numbers and parameters only (3.4). `Model::parameter_values`
+inputs `$mfactor`, `$simparam`, `$param_given` and `$port_connected`: a
+constant expression holds constant numbers and parameters only (3.4). `Model::parameter_values`
 evaluates defaults in declaration order using the final values of earlier
 parameters. An override reaches every default that reads it, including
 string defaults. Binding reads only the requested defaults and range bounds. A value must belong to at least one `from`
@@ -959,20 +959,26 @@ What each construct does:
 | `$mfactor` | a system function | takes no argument, and is an input of the graph, `Input::Mfactor`, the multiplier of the instance (9.18), 1.0 for one instance. Every contribution to a branch flow is multiplied by it, as the simulator applies that scaling automatically and no model can turn it off (6.3.6); a model that multiplies by `$mfactor` itself is scaled twice, which the lowering does not detect |
 | `$simparam(name [, fallback])` | a system function | one or two arguments; the first a string literal or a string parameter, the fallback a number (9.15). The call is a node that reads the simulation parameters of `Inputs`: a supplied value wins, an absent one takes the fallback, and a call naming an absent parameter with no fallback has no operating point, with `EvalError::MissingSimparam` naming it |
 | `$param_given(p)` | a system function | one argument, the name of a parameter of the module; a net, a variable, a parameter of a named block or an alias is `invalid_type` and an unknown name `unknown_symbol` (9.19). The call is an input of the graph, `Input::Given`, that reads whether the instance overrides the parameter: 1 or 0, the same for an override equal to the default as for any other, and 0 for a `localparam` |
-| `$mfactor`, `$simparam`, `$param_given` in a parameter default, a range bound or an initialiser | as above | `invalid_declaration`: a constant expression holds constant numbers and parameters only (3.4), and these read the instance or the simulator. The value keeps its type as a deferred one, so the uses that follow still check |
+| `$port_connected(p)` | a system function | one argument, the name of a port of the module; a net that is not a port, a variable or a parameter is `invalid_type` and an unknown name `unknown_symbol` (9.19). The call is an input of the graph, `Input::Connected`, that reads whether the instance connects the port to a net: 1 or 0, and 1 for a port connected to a net nothing else touches, as the LRM says. The value is fixed at elaboration, so it cannot change during a simulation and may guard an analog operator (4.5.15) |
+| `$strobe`, `$warning`, `$error` | system tasks | no effect on the graph or on any value or derivative. The first argument of `$strobe` is a format string literal, and the other arguments are lowered for the names they use; `$warning` and `$error` take the same form, or no argument at all (9.7.3). Nothing is printed: the block has no output channel |
+| `$finish [ (n) ]`, `$stop [ (n) ]` | system tasks | at most one argument, a number, lowered for the names it uses (9.7.1, 9.7.2). The statement records a check that carries the task: a reached one ends the evaluation with `EvalError::Control`, which names `$finish` or `$stop` and the statement, and a reached `$stop` is the same result with the task named, as the simulator has no interactive mode to resume from |
+| `$fatal [ (n [, message...]) ]` | a system task | no argument, a number, or a number then a message in the form of `$strobe` (9.7.3). Like `$finish`, and it ends the simulation as an implicit `$finish` does |
+| `$mfactor`, `$simparam`, `$param_given`, `$port_connected` in a parameter default, a range bound or an initialiser | as above | `invalid_declaration`: a constant expression holds constant numbers and parameters only (3.4), and these read the instance or the simulator. The value keeps its type as a deferred one, so the uses that follow still check |
 | `V(a, b) <+ 0.0` | a contribution | a collapse when the branch ends as a zero-potential source. The emitter binds the final source type per instance ("The interface" below). A condition that can change, a short to ground and a nonzero potential contribution are `implicit_equation` |
 | `I(NOII)` in an expression | a signal access | the retained flow of the branch, zero here because its noise contribution is zero outside noise analysis. A probe, or the flow of a branch whose potential a contribution fixes, is `implicit_equation` ("Branches, voltages and contributions") |
 
-In a parameter default the three are refused, as `$temperature` is, and
+In a parameter default the four are refused, as `$temperature` is, and
 the PSP uses each of them in the analog block alone.
 
 **The instance inputs and the noise functions (#522).** `Inputs` carries
 what an instance adds to the voltages and the parameters: `given`, whether
 the instance overrides each parameter, as `$param_given` reads it (9.19);
-`mfactor`, the multiplier of the instance (9.18), 1.0 for one; and
-`simparams`, the simulation parameters `$simparam` reads by name (9.15).
-`Inputs::new` gives none of them: nothing overridden, one instance, no
-simulation parameter. A `$simparam` call is one node, with the fallback for
+`connected`, whether the instance connects each port to a net, in the order
+of `Model::ports`, as `$port_connected` reads it (9.19); `mfactor`, the
+multiplier of the instance (9.18), 1.0 for one; and `simparams`, the
+simulation parameters `$simparam` reads by name (9.15).
+`Inputs::new` gives none of them: nothing overridden, every port connected,
+one instance, no simulation parameter. A `$simparam` call is one node, with the fallback for
 operand; the fallback is evaluated whether or not the simulator supplies
 the parameter, so an error in it is reported, and the derivative of the
 call is zero when the parameter is supplied and the fallback's otherwise.
@@ -988,6 +994,31 @@ at an operating point and in the charges it adds nothing to any value or
 derivative. Compiled models do not support small-signal noise analysis, so
 the power and the exponent of a source are read for their names alone.
 
+**The simulation control tasks and `$port_connected` (#549).** The LRM
+counts five simulation control tasks for the analog context (9.7, Table
+9-4). Two end the simulation: `$finish`, after the current solution is
+complete (9.7.1), and `$fatal`, which is an implicit `$finish` (9.7.3).
+One suspends it: `$stop`, at a converged timepoint, and the mechanism for
+resuming is the implementation's (9.7.2). Two are non-fatal, a run-time
+error and a run-time warning: `$error` and `$warning` (9.7.3). Nothing
+here prints a message, so the non-fatal tasks and `$strobe` have no effect
+at all. The three that stop or end are not dropped: the statement records
+a check whose `control` names the task and its site, and the argument of
+the task is the check's value, read for its errors alone as any reached
+statement is. `Model::operating_point` and `Model::jacobian` return
+`EvalError::Control` for a reached one, the interpreter's typed result;
+`Model::controls` lists the checks outside every loop. A `$finish` under a
+false condition, or the whole task in a lane that does not reach it, is
+nothing. A generated block cannot end a simulation, so it marks the lane
+invalid where the interpreter returns the error, and the circuit's
+iteration then fails for that lane: that is what the caller of a compiled
+device sees ("The generated devices" below). The LRM says a `$finish`
+called during a rejected iteration has no effect and that `$stop`
+suspends; neither is a distinction an evaluation can make, so each call
+reports. `$port_connected(p)` is `Input::Connected`, the place of the port
+in `Model::ports`: constant, as the LRM fixes the value at elaboration
+(9.19), so it may guard an analog operator, and of derivative zero.
+
 Before #523 lowered `ddx`, the module produced eight "may read a value
 retained from a previous analog evaluation" diagnostics (`css`, `csd`,
 `cgs`, `cgd`, `cds`, `cdd`, `cbs`, `cbd`) that were not retention: each
@@ -1000,6 +1031,32 @@ likewise retains its resolved type so that later expressions can check uses
 of the parameter. Now that the `ddx` calls lower, each capacitance is a
 node of the graph, and the pinned diagnostic list contains no
 retained-value errors either way.
+
+#### What R3_CMC and MOSVAR are still refused for
+
+**Status, 2026-12-28 (#549).** The same front end reads `r3_cmc.va` and
+`mosvar.va` of the same revision, at
+`ihp-sg13g2/libs.tech/verilog-a/r3_cmc/` and `mosvar/`. The simulation
+control tasks and `$port_connected` lower (#549): of the 25 diagnostics
+`r3_cmc.va` gave at `2fc1b5a`, the 19 that were `$warning` (11), `$error`
+(7), `$port_connected` (1) and of the 2 of `mosvar.va` the one that was
+`$finish` are gone, and no diagnostic took their place. What remains is
+out of the issue's scope, and [`pdk-models.md`](pdk-models.md) section 6
+lists it with the output: `$simparam` in a parameter default
+(`invalid_declaration`, four in R3_CMC) and contributions that fix a branch
+potential or the flow read of such a branch (`implicit_equation`: two in
+R3_CMC, one in MOSVAR). The files are not committed, so CI cannot check
+this; the commands, from a checkout of that revision, are
+
+```sh
+cargo run -p capsaicin-verilog-a --example resolve -- \
+  -I<IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/r3_cmc \
+  -I<IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/mosvar \
+  <IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/r3_cmc/r3_cmc.va
+cargo run -p capsaicin-verilog-a --example resolve -- \
+  -I<IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/mosvar \
+  <IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/mosvar/mosvar.va
+```
 
 #### Branches, voltages and contributions
 
@@ -1068,7 +1125,8 @@ of nets of incompatible disciplines, a net with no discipline, a parameter as a 
 A node is one of: an input, `Input::Voltage(i)` for the `i`th voltage,
 `Input::Parameter(i)` for the `i`th parameter, `Input::Temperature` for
 `$temperature`, `Input::Given(i)` for `$param_given` of the `i`th
-parameter or `Input::Mfactor` for `$mfactor`; an integer or a real
+parameter, `Input::Connected(i)` for `$port_connected` of the `i`th port of
+`Model::ports` or `Input::Mfactor` for `$mfactor`; an integer or a real
 constant; a unary or binary operator
 over the `UnaryOp` and `BinaryOp` of the tree, with parentheses gone;
 `ToReal` or `ToInteger`, the conversions of 4.2.1; a call to a
@@ -1384,9 +1442,11 @@ below is the crate's own except where it cites the LRM.
 
 #### What is a diagnostic
 
-Nothing the parser accepts is dropped without one. `$strobe` is the one
-construct with no effect on the graph: its format must be a string
-literal, and its other arguments are lowered for the names they use. The
+Nothing the parser accepts is dropped without one. `$strobe`, `$warning`
+and `$error` have no effect on the graph: a format must be a string
+literal, and the other arguments are lowered for the names they use;
+`$finish`, `$fatal` and `$stop` record the check that ends the evaluation
+where they are reached ("What resolves" above). The
 attributes of a module, an item, a declaration or a statement (`desc`,
 `units`, `abstol`) are kept by the tree; an attribute of a port or a net
 reads the parameters declared before it. The lowering diagnostics are listed
@@ -1396,10 +1456,10 @@ below.
 |---|---|---|
 | `unknown_symbol` | a name no declaration binds; a name that is neither an access function of the discipline nor a supported function; an undeclared discipline or nature | `'x' is not declared`; `'Q' is neither an access function of the discipline 'electrical' (V for the potential and I for the flow) nor a supported function` |
 | `duplicate_symbol` | a name declared twice in one scope; a nature or a discipline declared twice; a net with two disciplines | `'x' is declared twice in one scope` |
-| `invalid_declaration` | a nonconstant parameter default, range bound or variable initialiser, `$temperature`, `$vt`, `$mfactor`, `$simparam` and `$param_given` in one included; numeric range syntax on a string parameter; a derived nature that declares `access` or `units`; a discipline that binds one nature to both aspects or overrides an unbound one; an `abstol` that is not a numeric constant or cannot be evaluated, or a `ddt_nature` or `idt_nature` that is not a name; a nature that derives from itself | `a parameter default must be a constant expression: 'v' is a variable (LRM 3.4)` |
+| `invalid_declaration` | a nonconstant parameter default, range bound or variable initialiser, `$temperature`, `$vt`, `$mfactor`, `$simparam`, `$param_given` and `$port_connected` in one included; numeric range syntax on a string parameter; a derived nature that declares `access` or `units`; a discipline that binds one nature to both aspects or overrides an unbound one; an `abstol` that is not a numeric constant or cannot be evaluated, or a `ddt_nature` or `idt_nature` that is not a name; a nature that derives from itself | `a parameter default must be a constant expression: 'v' is a variable (LRM 3.4)` |
 | `invalid_branch` | a terminal or a branch reference that names no branch; terminals of incompatible disciplines; a net with no discipline; a generic access to an absent aspect; a contribution touching an `input` port | `'x' is not a net or a branch` |
-| `invalid_type` | a string in arithmetic or as the default of a numeric parameter; a bitwise operator over a real; a parameter that is assigned; a wrong number of arguments; a based constant with an unknown digit or an unsupported width or signedness | `the operator '&' needs integer operands (LRM Table 4-2)` |
-| `unsupported_operation` | an analog operator other than `ddt` and `ddx` (`limexp`, `transition`, `idt`); a noise function other than `white_noise` and `flicker_noise` (`noise_table`, `noise_table_log`); a system task other than `$strobe`; a system function other than `$temperature`, `$vt`, `$mfactor`, `$simparam` and `$param_given`; a reduction operator, an arithmetic shift or a case equality in an analog expression; a `time` or `realtime` parameter; `ddt` in a conditional whose condition can change; a `ddx` with respect to a branch flow, or of a real remainder; a net of a discrete discipline | `'limexp' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt`; `ddx with respect to the branch flow I(a, b) is not supported: a flow is not an input of the graph, so there is no derivative with respect to one; differentiate with respect to the potential of a net, as V(a) (LRM 4.5.6)` |
+| `invalid_type` | a string in arithmetic or as the default of a numeric parameter; a bitwise operator over a real; a parameter that is assigned; a wrong number of arguments, or a wrong argument form: a `$strobe`, `$warning`, `$error` or `$fatal` message that does not start with a string literal, a string where `$finish`, `$stop` or `$fatal` take their number, or a name that is not a port in `$port_connected`; a based constant with an unknown digit or an unsupported width or signedness | `the operator '&' needs integer operands (LRM Table 4-2)` |
+| `unsupported_operation` | an analog operator other than `ddt` and `ddx` (`limexp`, `transition`, `idt`); a noise function other than `white_noise` and `flicker_noise` (`noise_table`, `noise_table_log`); a system task other than `$strobe`, `$warning`, `$error`, `$fatal`, `$finish` and `$stop` (`$display`, `$info`); a system function other than `$temperature`, `$vt`, `$mfactor`, `$simparam`, `$param_given` and `$port_connected`; a reduction operator, an arithmetic shift or a case equality in an analog expression; a `time` or `realtime` parameter; `ddt` in a conditional whose condition can change; a `ddx` with respect to a branch flow, or of a real remainder; a net of a discrete discipline | `'limexp' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt`; `ddx with respect to the branch flow I(a, b) is not supported: a flow is not an input of the graph, so there is no derivative with respect to one; differentiate with respect to the potential of a net, as V(a) (LRM 4.5.6)` |
 | `implicit_equation` | a flow read in an expression (`I(a, b)`, `flow(a, b)`) where nothing contributes to the branch anywhere, a probe, or where a contribution fixes its potential; a port probe `I(<p>)` and a port branch's flow; a nonzero contribution to a potential, which would fix a branch voltage; a zero one under a condition that can change during the simulation, or to ground; a circular dependency between branch flow equations or a source type that can switch to or from a short during the simulation | `a flow such as I(a, b) cannot be read in an expression: nothing contributes to the branch anywhere in the module, so it is a probe whose flow the circuit determines, and that needs an implicit equation`; `a contribution to the potential V(p, n) fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'` |
 
 The circuit determines a probe's flow (5.4.2.1). The resistor of the LRM,
@@ -1458,19 +1518,25 @@ One module gives three types, named after it in upper camel case
   as `Vec<Simparam>`, empty until the circuit supplies them.
 - **The columns**, `SmokeDiodeColumns`: the per-instance data as a struct
   of arrays, one public `Vec` per overridable numeric parameter, one for
-  temperature and one for the multiplier, with one entry per lane, and a
+  temperature and one for the multiplier, with one entry per lane, a
   `Vec<bool>` per parameter some `$param_given` reads, whether the lane
-  overrides it. `SmokeDiode::new(columns)` checks that every column
+  overrides it, and a `Vec<bool>` per port some `$port_connected` reads,
+  whether the lane connects it (9.19). `SmokeDiode::new(columns)` checks that every column
   has the length of the temperature column and every value of every lane
   against the ranges of its parameter, and gives the block. A string
   parameter has no column unless `$simparam` names it, as no expression
   reads it.
 - **The instance**, `SmokeDiodeInstance`: the value of each overridable
   parameter, the temperature in kelvin and the multiplier `mfactor`, with a
-  `bool` per parameter `$param_given` reads. `SmokeDiodeInstance::bind(temperature,
+  `bool` per parameter `$param_given` reads and a public `bool` per port
+  `$port_connected` reads, `<port>_connected`. `SmokeDiodeInstance::bind(temperature,
   &[(name, value)])` evaluates the defaults in declaration order with the
   overrides applied by name, checks every value and gives the instance;
   `SmokeDiode::from_instances(&[instance])` gives a block of a list of them.
+  `bind` counts every port connected, as a terminal of a block always
+  connects to a node of the circuit; a caller that instantiates the model
+  with a port left open sets the instance's flag to `false` before
+  `from_instances`, or fills the column itself.
 
 The first `PORTS` terminals of the block are the ports of the module, in
 its order. The remaining terminals are the internal nets used by the
@@ -1648,9 +1714,10 @@ biases, parameters, temperatures and constant selections in `tests/agreement.rs`
 (2026-12-27), the largest difference from the graph was one unit in the last
 place. The test uses a relative tolerance of 1e-12.
 
-**The instance inputs.** `Input::Mfactor` reads `columns.mfactor[lane]`
-and `Input::Given` a `given` column, so the block scales each contribution
-and selects on `$param_given` as the graph does, lane by lane. A
+**The instance inputs.** `Input::Mfactor` reads `columns.mfactor[lane]`,
+`Input::Given` a `given` column and `Input::Connected` a `<port>_connected`
+column, so the block scales each contribution and selects on
+`$param_given` and on `$port_connected` as the graph does, lane by lane. A
 `$simparam` call reads `self.simparams` by its literal or by the string
 parameter of the lane: `support::simparameter` gives the supplied value or
 the fallback, and a call with no fallback and no supplied parameter marks
@@ -1662,6 +1729,18 @@ writes no fallback also has `missing_simparameter(v, lane)`, which repeats
 the lane's evaluation and names the parameter the lane reaches and lacks.
 Inside nested loops it checks the condition at each test and the guarded
 statements on each executed iteration.
+
+**The simulation control tasks.** A reached `$finish`, `$fatal` or `$stop`
+marks the lane invalid, under its guard, as a statement in error does: the
+block has no channel to end or suspend a simulation, and this is what the
+caller sees, the circuit's iteration failing for that lane with no
+operating point, where the interpreter returns `EvalError::Control` naming
+the task. The task's argument is read for its errors alone, under the same
+guard. `$warning`, `$error` and `$strobe` compile to nothing: the block
+prints no message. The generated device `controlled` of
+`tests/compiled/models.va` holds one lane per task and the test
+`a_reached_simulation_control_task_marks_the_lane_invalid` compares each
+with the graph.
 
 A `ddx` needs no rule of its own: the lowering has written it as ordinary
 nodes (`src/derivative.rs`), whose values the block computes like any

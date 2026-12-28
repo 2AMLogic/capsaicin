@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 
 use capsaicin_verilog_a::ast::RangeKeyword;
 use capsaicin_verilog_a::graph::{
-    Constants, EvalError, Function, Input, Inputs, NodeId, NodeKind, SimparamName, Type, Value,
+    Constants, ControlTask, EvalError, Function, Input, Inputs, NodeId, NodeKind, SimparamName,
+    Type, Value,
 };
 use capsaicin_verilog_a::lower::{Bound, Model, ParameterDefault, ParameterError, RangeBound};
 use capsaicin_verilog_a::{Config, FsProvider, Lowerer, Parser, Preprocessor, SyntaxTree};
@@ -140,6 +141,10 @@ fn write_shape(model: &Model, node: NodeId, text: &mut String) {
         NodeKind::Input(Input::Given(index)) => {
             text.push_str(&format!("(given {})", model.parameters[*index].name))
         }
+        NodeKind::Input(Input::Connected(index)) => text.push_str(&format!(
+            "($port_connected {})",
+            model.nets[model.ports[*index]].name
+        )),
         NodeKind::Integer(i) => text.push_str(&format!("{i}")),
         NodeKind::Real(x) => text.push_str(&format!("{x:?}")),
         NodeKind::Unary(op, a) => {
@@ -256,6 +261,7 @@ fn the_resistor_capacitor_and_diode_lower_with_no_diagnostic() {
                         assert!(*index < model.parameters.len())
                     }
                     Input::Temperature | Input::Mfactor => {}
+                    Input::Connected(index) => assert!(*index < model.ports.len()),
                 }
             }
         }
@@ -2223,4 +2229,213 @@ fn ddx_lowers_to_the_symbolic_derivative_of_its_expression() {
         model.operating_point(&inputs).unwrap().flows,
         [Some(Value::Real(1.0))]
     );
+}
+
+/// The module `r(p, n, dt)` with an optional third port, as R3_CMC declares
+/// its thermal node: `body` stands in its analog block.
+fn optional_port(body: &str) -> Model {
+    one_model(&common::tree(&format!(
+        "{ELECTRICAL}module r(p, n, dt);\n  inout p, n, dt;\n  electrical p, n, dt;\n  parameter real c = 1.0e-12;\n  analog begin\n{body}\n  end\nendmodule\n"
+    )))
+}
+
+/// `$port_connected(dt)` is an instance input, fixed at elaboration (LRM
+/// 9.19): 1 when the instance connects the port and 0 when it does not,
+/// the same for a lane that connects it to a net nothing else touches.
+#[test]
+fn port_connected_reads_whether_the_instance_connects_the_port() {
+    let model = optional_port(
+        "    if ($port_connected(dt)) I(p, n) <+ 2.0 * V(p, n); else I(p, n) <+ V(p, n);",
+    );
+    let dt = model
+        .ports
+        .iter()
+        .position(|&net| net == model.net("dt").unwrap());
+    assert_eq!(dt, Some(2), "the third port");
+    let inputs = model
+        .graph
+        .nodes()
+        .iter()
+        .filter_map(|node| match node.kind {
+            NodeKind::Input(input @ Input::Connected(_)) => Some(input),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        inputs,
+        [Input::Connected(2)],
+        "one node, for the port's place"
+    );
+    assert!(model.graph.to_string().contains("($port_connected 2)"));
+    // The current out of p at V(p, n) = 1 V, for each way the instance
+    // binds dt: the branch flow runs from p to n.
+    let at = |connected: &[bool]| {
+        let point = model
+            .operating_point(&Inputs {
+                connected,
+                ..Inputs::new(&[1.0, 0.0, 0.0], &[], 300.0)
+            })
+            .unwrap();
+        point.currents[model.net("p").unwrap()].clone()
+    };
+    assert_eq!(
+        at(&[]),
+        Some(Value::Real(2.0)),
+        "a port the inputs do not name counts as connected"
+    );
+    assert_eq!(at(&[true, true, true]), Some(Value::Real(2.0)));
+    assert_eq!(at(&[true, true, false]), Some(Value::Real(1.0)));
+    // The input cannot change during a simulation, so the derivative is
+    // the selected branch's, and it may guard an analog operator (4.5.15).
+    let model = optional_port(
+        "    if ($port_connected(dt)) I(p, n) <+ ddt(c * V(p, n)); else I(p, n) <+ V(p, n) / 1.0e3;",
+    );
+    let parameters = model.parameter_values(300.0, &[]).unwrap();
+    let conductance = |connected: &[bool]| {
+        let jacobian = model
+            .clone()
+            .jacobian(&Inputs {
+                connected,
+                ..Inputs::new(&[0.5, 0.0, 0.0], &parameters, 300.0)
+            })
+            .unwrap();
+        jacobian.currents[model.net("p").unwrap()]
+            .as_ref()
+            .unwrap()
+            .charge[model.net("p").unwrap()]
+    };
+    close(conductance(&[]), 1.0e-12);
+    close(conductance(&[true, true, false]), 0.0);
+    // The form R3_CMC writes: the condition of an `if` over an empty
+    // statement, which keeps the input and changes nothing.
+    let model = optional_port("    if ($port_connected(dt));\n    I(p, n) <+ V(p, n);");
+    assert!(model.graph.to_string().contains("($port_connected 2)"));
+    assert_eq!(model.contributions.len(), 1);
+    assert_eq!(
+        model
+            .operating_point(&Inputs::new(&[1.0, 0.0, 0.0], &[], 300.0))
+            .unwrap()
+            .currents[model.net("p").unwrap()],
+        Some(Value::Real(1.0))
+    );
+}
+
+/// The simulation control tasks (LRM 9.7). `$warning` and `$error` are
+/// non-fatal: reached or not, they change no value or derivative.
+/// `$finish`, `$fatal` and `$stop` end or suspend the simulation: a
+/// reached one ends the evaluation with the task named, and one under a
+/// false condition does not.
+#[test]
+fn the_simulation_control_tasks_change_nothing_and_a_reached_one_ends_the_evaluation() {
+    let model = module(
+        "  parameter real r = 0.5;\n\
+         \x20   analog begin\n\
+         \x20     if (r > 0.0) begin $warning(\"w\"); $error(\"e\"); end\n\
+         \x20     if (r > 1.0 && r < 2.0) $finish;\n\
+         \x20     if (r > 2.0 && r < 3.0) $fatal(1, \"f\");\n\
+         \x20     if (r > 3.0 && r < 4.0) $stop(0);\n\
+         \x20     I(p, n) <+ V(p, n) / r;\n\
+         \x20   end",
+    );
+    assert_eq!(model.contributions.len(), 1);
+    // The severity tasks leave no check; each control task is one, with
+    // the task and the node of its argument.
+    let controls: Vec<_> = model.controls().collect();
+    assert_eq!(controls.len(), 3, "one check per control task");
+    assert_eq!(
+        controls
+            .iter()
+            .map(|(control, _)| control.task)
+            .collect::<Vec<_>>(),
+        [ControlTask::Finish, ControlTask::Fatal, ControlTask::Stop]
+    );
+    // The plain model the tasks stand in, and the inputs at each value of
+    // r the conditions select on.
+    let plain = module("  parameter real r = 0.5; analog I(p, n) <+ V(p, n) / r;");
+    let values = |r: f64| {
+        model
+            .parameter_values(300.0, &[Some(Value::Real(r))])
+            .unwrap()
+    };
+    // The severity tasks change nothing whether their condition is false
+    // (r < 0) or true (0 < r < 1): the point equals the plain model's, and
+    // so does the derivative. The control tasks are false at both.
+    for r in [-0.5, 0.5] {
+        let values = values(r);
+        let inputs = Inputs::new(&[0.25], &values, 300.0);
+        assert_eq!(
+            model.operating_point(&inputs).unwrap(),
+            plain.operating_point(&inputs).unwrap()
+        );
+        let jacobian = model.clone().jacobian(&inputs).unwrap();
+        let p = model.net("p").unwrap();
+        close(jacobian.currents[p].as_ref().unwrap().resistive[p], 1.0 / r);
+    }
+    // A control task under a true condition ends the evaluation, naming
+    // the task and its argument; under a false one it does not.
+    for (r, task) in [
+        (1.5, ControlTask::Finish),
+        (2.5, ControlTask::Fatal),
+        (3.5, ControlTask::Stop),
+    ] {
+        let (control, value) = controls
+            .iter()
+            .copied()
+            .find(|(control, _)| control.task == task)
+            .unwrap();
+        let values = values(r);
+        let inputs = Inputs::new(&[0.25], &values, 300.0);
+        assert_eq!(
+            model.operating_point(&inputs),
+            Err(EvalError::Control {
+                task,
+                node: value,
+                span: control.span,
+            }),
+            "{task} at r = {r}"
+        );
+        assert!(plain.operating_point(&inputs).is_ok());
+    }
+    // The argument is read for its errors, under the task's condition.
+    let model = module(
+        "  integer z = 0;\n\
+         \x20   analog begin\n\
+         \x20     if (V(p, n) > 0.5) $finish(1 / z);\n\
+         \x20     I(p, n) <+ V(p, n);\n\
+         \x20   end",
+    );
+    let (_, argument) = model.controls().next().unwrap();
+    assert!(
+        argument.index() < model.graph.len(),
+        "the argument is a node of the graph"
+    );
+    assert_eq!(
+        model
+            .operating_point(&Inputs::new(&[0.25, 0.0], &[], 300.0))
+            .unwrap()
+            .flows,
+        [Some(Value::Real(0.25))],
+        "a false condition does not read the argument"
+    );
+    assert!(matches!(
+        model.operating_point(&Inputs::new(&[0.75, 0.0], &[], 300.0)),
+        Err(EvalError::DivideByZero(_))
+    ));
+    // A task in a loop body ends the evaluation where the loop reaches it.
+    let model = module(
+        "  analog begin : evaluate \
+           real i; \
+           i = 0.0; \
+           while (i < 3.0) begin i = i + 1.0; if (i == 2.0) $finish; end \
+           I(p, n) <+ i * V(p, n); \
+         end",
+    );
+    assert_eq!(model.controls().count(), 0, "the check belongs to the loop");
+    assert!(matches!(
+        model.operating_point(&Inputs::new(&[1.0, 0.0], &[], 300.0)),
+        Err(EvalError::Control {
+            task: ControlTask::Finish,
+            ..
+        })
+    ));
 }

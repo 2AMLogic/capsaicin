@@ -8,6 +8,10 @@ implements a block yet: the BSIM4 blocks are the model issues of epic #16
 until the sparse solver lands (#15); `LinearSolver` is what the iteration
 needs, so that solver plugs in through an adapter. Everything below was
 written and measured on 2026-12-16 against the pinned oracle, ngspice-47.
+The [transient analysis](transient.md#circuits-with-device-blocks) runs
+the same iteration at every time point over the same placement (#541),
+and takes its initial point from this page's `OperatingPoint` with the
+independent sources evaluated at time zero.
 
 ## The iteration
 
@@ -165,8 +169,21 @@ does, it reports every solve that failed and why: the iteration limit, a
 singular Jacobian (naming the unknown), or a current that is not finite
 (naming the instance). This is the order the oracle documents (manual,
 section 11.3.5). The two stepping aids are also callable on their own, and
-`iterate` runs one solve at a given gmin and source scale, which is what
-the transient analysis will call at every time point.
+`iterate` runs one solve at a given gmin and source scale.
+
+**The transient iteration.** The transient analysis
+([`transient.md`](transient.md#circuits-with-device-blocks),
+`src/transient/blocks.rs`) places the same blocks over the circuit:
+`Placed` is the placement of both paths, with the connection checks of
+`OperatingPoint::block`, and the limiters and the current check above are
+the same functions. What differs is what the system holds, the companion
+models of the step and, for a block with a charge, the companion of its
+charge history, and the limits: ten rounds at a trial point, the oracle's
+`itl4`, no stepping aids, and a point the iteration does not solve is a
+step the controller rejects and retries shorter, from the histories of
+the last accepted point. A block the iteration can never solve at a
+point ends the run with `NonConvergence`, as fifteen failed attempts here
+do.
 
 The solution is the operating point of the circuit as it is only when an
 iteration converged at the options' gmin with unscaled sources, which
@@ -193,6 +210,14 @@ operating point was worked out before the code ran:
 | A latch of two behavioural inverters | by symmetry, both nodes at 0.9 V | gmin stepping and source stepping each find the metastable point the direct iteration cycles around |
 | The same latch from a guess near a stable state | that node at the supply, the other at the ground | `with_initial_guess` selects the state |
 | A diode fed through a resistor and an inductor, a capacitor across it, and a controlled source beside it | each linear element's DC stamp by hand | every linear element beside a block; a circuit with no block converges in two iterations |
+
+**In a transient** (`capsaicin/tests/transient_nonlinear.rs`). The initial
+point of a circuit with blocks is this page's `OperatingPoint` over the
+same blocks, to 1e-12; a block in no block or one that does not fit is
+refused with this page's `SetupError`; and a block the iteration can
+never solve past a point is the typed `NonConvergence` after fifteen
+rejected trials. The step and its histories are
+[`transient.md`](transient.md#circuits-with-device-blocks).
 
 **The oracle** (`capsaicin/tests/newton_oracle.rs`, decks under
 `capsaicin/tests/newton_decks/`). Nine decks of the oracle's own devices,
