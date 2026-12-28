@@ -629,3 +629,37 @@ module loop_inputs(p, n);
     I(p, n) <+ acc + ddt(acc);
   end
 endmodule
+
+// A port `$port_connected` reads (LRM 9.19): the third port is optional,
+// as the thermal node of R3_CMC is, and selects the conductance.
+module connected(p, n, dt);
+  inout p, n, dt;
+  electrical p, n, dt;
+  parameter real r = 1.0k from (0:inf);
+  analog begin : conductance
+    if ($port_connected(dt))
+      I(p, n) <+ 2.0 * V(p, n) / r;
+    else
+      I(p, n) <+ V(p, n) / r;
+  end
+endmodule
+
+// The simulation control tasks (LRM 9.7): the severity tasks under one
+// condition, true below r = 1, and each of $finish, $fatal and $stop under
+// its own, so that every task has a lane that reaches it and one that
+// does not.
+module controlled(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real r = 0.5 from (0:inf);
+  analog begin : checks
+    if (r < 1.0) begin
+      $warning("w");
+      $error("e");
+    end
+    if (r > 1.0 && r < 2.0) $finish;
+    if (r > 2.0 && r < 3.0) $fatal(1, "f");
+    if (r > 3.0 && r < 4.0) $stop(0);
+    I(p, n) <+ V(p, n) / r;
+  end
+endmodule

@@ -1512,6 +1512,9 @@ mod tests {
             NodeKind::Input(Input::Given(index)) => {
                 format!("(given {})", model.parameters[*index].name)
             }
+            NodeKind::Input(Input::Connected(index)) => {
+                format!("($port_connected {})", model.nets[model.ports[*index]].name)
+            }
             NodeKind::Simparam { name, fallback } => format!(
                 "($simparam {}{})",
                 match name {

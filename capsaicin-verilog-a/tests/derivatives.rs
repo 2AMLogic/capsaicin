@@ -200,6 +200,9 @@ fn shape(model: &Model, node: NodeId) -> String {
             capsaicin_verilog_a::Input::Given(index) => {
                 format!("(given {})", model.parameters[*index].name)
             }
+            capsaicin_verilog_a::Input::Connected(index) => {
+                format!("($port_connected {})", model.nets[model.ports[*index]].name)
+            }
         },
         NodeKind::Integer(i) => i.to_string(),
         NodeKind::Real(x) => format!("{x:?}"),

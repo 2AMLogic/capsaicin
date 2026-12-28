@@ -632,17 +632,19 @@ fn a_construct_the_lowering_does_not_read_is_an_unsupported_operation() {
             &format!("error[unsupported_operation]: '{name}' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt"),
         );
     }
-    let source = module("", "$finish;");
-    one_at(
-        &source,
-        "$finish",
-        "error[unsupported_operation]: the system task '$finish' is not supported",
-    );
     let source = module("", "$display(\"%g\", 1.0);");
     one_at(
         &source,
         "$display",
         "error[unsupported_operation]: the system task '$display' is not supported",
+    );
+    // The severity tasks of the LRM that the models do not use stay
+    // unsupported: $info.
+    let source = module("", "$info(\"m\");");
+    one_at(
+        &source,
+        "$info",
+        "error[unsupported_operation]: the system task '$info' is not supported",
     );
     let source = module("", "I(p, n) <+ $limit(V(p, n), 1.0);");
     one_at(
@@ -854,6 +856,148 @@ fn strobe_takes_a_format_string() {
     let tree = parse(&[], &source).unwrap();
     let models = Lowerer::new().lower(&tree).unwrap();
     assert_eq!(models[0].contributions.len(), 1);
+}
+
+#[test]
+fn the_simulation_control_tasks_take_their_argument_forms() {
+    // `$finish [ ( n ) ]`, `$stop [ ( n ) ]` and `$fatal [ ( n [ , message ] ) ]`
+    // (LRM 9.7.1 to 9.7.3); `$warning` and `$error` an optional message.
+    for statement in [
+        "$warning;",
+        "$error;",
+        "$fatal;",
+        "$finish;",
+        "$stop;",
+        "$finish(1);",
+        "$stop(0);",
+        "$fatal(2, \"m\");",
+        "$fatal(1, \"v = %g\", V(p, n));",
+        "$warning(\"m\");",
+        "$error(\"v = %g\", V(p, n));",
+    ] {
+        lowers(&module("", statement));
+    }
+    // A name in an argument is resolved, whatever the form.
+    let source = module("", "$warning(\"m\", nope);");
+    one_at(
+        &source,
+        "nope",
+        "error[unknown_symbol]: 'nope' is not declared",
+    );
+    let source = module("", "$fatal(1, \"m\", nope);");
+    one_at(
+        &source,
+        "nope",
+        "error[unknown_symbol]: 'nope' is not declared",
+    );
+    let source = module("", "$finish(nope);");
+    one_at(
+        &source,
+        "nope",
+        "error[unknown_symbol]: 'nope' is not declared",
+    );
+    // The number of $finish, $stop and $fatal, and the format of a message.
+    for task in ["$finish", "$stop"] {
+        let source = module("", &format!("{task}(1, 2);"));
+        one_at(
+            &source,
+            task,
+            &format!("error[invalid_type]: '{task}' takes at most one argument, a number, 2 given"),
+        );
+        let source = module("", &format!("{task}(\"m\");"));
+        one_at(
+            &source,
+            "\"m\"",
+            &format!("error[invalid_type]: the argument of '{task}' is a number, as {task}(1)"),
+        );
+    }
+    let source = module("", "$fatal(\"m\");");
+    one_at(
+        &source,
+        "\"m\"",
+        "error[invalid_type]: the argument of '$fatal' is a number, as $fatal(1)",
+    );
+    let source = module("", "$fatal(1, 2.0);");
+    one_at(
+        &source,
+        "2.0",
+        "error[invalid_type]: the format of '$fatal' is a string literal",
+    );
+    for task in ["$warning", "$error"] {
+        let source = module("", &format!("{task}(1.0);"));
+        one_at(
+            &source,
+            "1.0",
+            &format!("error[invalid_type]: the format of '{task}' is a string literal"),
+        );
+    }
+}
+
+#[test]
+fn port_connected_takes_one_port_of_the_module() {
+    const IDENTIFIER: &str = "error[invalid_type]: the argument of $port_connected is a port identifier, as $port_connected(dt) (LRM 9.19)";
+    const NOT_A_PORT: &str =
+        "error[invalid_type]: '{}' is not a port: $port_connected takes a port identifier (LRM 9.19)";
+    // A port of the module is an input of the graph, in a condition or in
+    // an expression, and the form R3_CMC writes, an `if` over an empty
+    // statement, lowers.
+    for analog in [
+        "I(p, n) <+ $port_connected(p);",
+        "begin if ($port_connected(n)); I(p, n) <+ 1.0; end",
+    ] {
+        lowers(&module("", analog));
+    }
+    lowers(&format!(
+        "{ELECTRICAL}module r3(a, b, dt); inout a, b, dt; electrical a, b, dt; analog begin if ($port_connected(dt)); I(a, b) <+ 1.0; end endmodule\n"
+    ));
+    // The argument names a port: not an internal net, an unknown name, a
+    // variable, or an expression.
+    let source = module("electrical q; ", "I(p, n) <+ $port_connected(q);");
+    one_at(
+        &source,
+        "q)",
+        "error[invalid_type]: 'q' is a net of the module, and $port_connected names a port (LRM 9.19)",
+    );
+    let source = module("", "I(p, n) <+ $port_connected(nope);");
+    one_at(
+        &source,
+        "nope",
+        "error[unknown_symbol]: 'nope' is not declared",
+    );
+    let source = module("real v; ", "I(p, n) <+ $port_connected(v);");
+    one_at(&source, "v)", &NOT_A_PORT.replace("{}", "v"));
+    let source = module("parameter real r = 1.0; ", "I(p, n) <+ $port_connected(r);");
+    one_at(&source, "r)", &NOT_A_PORT.replace("{}", "r"));
+    for argument in ["p + 1.0", "1.0", "\"p\""] {
+        let source = module("", &format!("I(p, n) <+ $port_connected({argument});"));
+        assert_eq!(
+            one(&source),
+            format!("{}: {IDENTIFIER}", after(&source, "$port_connected(", 16)),
+            "{argument}"
+        );
+    }
+    // One argument.
+    for (arguments, count) in [("", "0"), ("p, n", "2")] {
+        let source = module("", &format!("I(p, n) <+ $port_connected({arguments});"));
+        one_at(
+            &source,
+            "$port_connected(",
+            &format!(
+                "error[invalid_type]: $port_connected takes 1 argument, a port, {count} given (LRM 9.19)"
+            ),
+        );
+    }
+    // The value is fixed at elaboration, not at declaration, so it is not
+    // a constant expression (LRM 3.4, 9.19).
+    let source = module(
+        "parameter real r = 1.0; parameter real q = $port_connected(p) ? 1.0 : 2.0; ",
+        "",
+    );
+    one_at(
+        &source,
+        "$port_connected(",
+        "error[invalid_declaration]: a parameter default must be a constant expression: $port_connected is not one (LRM 3.4)",
+    );
 }
 
 #[test]
