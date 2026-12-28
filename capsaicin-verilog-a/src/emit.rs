@@ -22,7 +22,7 @@
 //!   rule of the derivative stage, as one `let` each; then the currents
 //!   into the terminals and the conductances, in the `Linearized` layout.
 //!   A `while` loop is a Rust `loop` over the lane: the variables it
-//!   carries are `mut` locals it reads in place of the placeholders, the
+//!   carries are locals it reads in place of the placeholders, the
 //!   test breaks out of the loop, each iteration runs the body and updates
 //!   them, and a count stops the loop at
 //!   [`MAX_LOOP_ITERATIONS`](crate::graph::MAX_LOOP_ITERATIONS) with the
@@ -83,7 +83,7 @@ use std::collections::HashMap;
 use crate::ast::{BinaryOp, Direction, ParameterKeyword, RangeKeyword, Site, UnaryOp};
 use crate::diff::FlowSplitError;
 use crate::graph::{
-    Function, Input, Loop, NodeId, NodeKind, SimparamName, StatementCheck, Type,
+    Carried, Function, Input, Loop, NodeId, NodeKind, SimparamName, StatementCheck, Type,
     MAX_LOOP_ITERATIONS,
 };
 use crate::lower::{Bound, Model, Parameter, ParameterDefault, RangeBound};
@@ -235,7 +235,6 @@ pub fn emit_with_options(
         depends: Vec::new(),
         slopes: Vec::new(),
         loops: Vec::new(),
-        loop_slopes: Vec::new(),
         carried_of: HashMap::new(),
         results_of: HashMap::new(),
         variants: Vec::new(),
@@ -339,9 +338,9 @@ struct Emitter<'a> {
     reads_ddt: Vec<bool>,
     /// For each node, whether it reads a voltage input that touches each net.
     depends: Vec<Vec<bool>>,
-    /// The derivative of each real node with respect to each net, as Rust
-    /// text, or `None` where that derivative is zero by construction.
-    slopes: Vec<Vec<Option<String>>>,
+    /// The derivative of each real node with respect to each net, or `None`
+    /// where that derivative is zero by construction.
+    slopes: Vec<Vec<Option<Slope>>>,
     /// For each parameter, whether a `$param_given` reads it, so that the
     /// instance and the columns carry whether it was overridden.
     queried: Vec<bool>,
@@ -351,10 +350,6 @@ struct Emitter<'a> {
     /// Every `while` loop of the graph, by its node: `first`, its carried
     /// variables and its checks.
     loops: Vec<(NodeId, &'a Loop)>,
-    /// For each loop node, whether the derivative of each carried variable
-    /// with respect to each net can be nonzero: what the body reads through
-    /// the placeholder and the result reads after the loop.
-    loop_slopes: Vec<Option<Vec<Vec<bool>>>>,
     /// For each placeholder and each result, its loop and the place of its
     /// carried variable there.
     carried_of: HashMap<NodeId, (NodeId, usize)>,
@@ -397,6 +392,15 @@ struct Open<'a> {
     live: Vec<bool>,
     /// Whether the test has been written.
     tested: bool,
+}
+
+/// The derivative of one node with respect to the potential of one net: its
+/// Rust text, and the node IDs whose derivatives it needs at that net.
+/// A carried local needs the derivatives used to initialize and update it.
+#[derive(Clone, PartialEq)]
+struct Slope {
+    text: String,
+    reads: Vec<NodeId>,
 }
 
 /// Where the block reads the value of a string parameter.
@@ -673,19 +677,12 @@ impl Emitter<'_> {
         self.depends = depends;
     }
 
-    /// The derivative of every node with respect to every net, as text, and
-    /// for each loop the derivatives of the variables it carries. A
-    /// placeholder's derivative is the local of its carried variable, which
-    /// exists when the entry value or the updated value has a derivative;
-    /// the body's derivatives are settled before the second is known, so
-    /// the pass repeats until none changes.
+    /// The derivative of every node with respect to every net. A loop's
+    /// placeholder reads the derivative of its updated value, which may
+    /// itself depend on a placeholder. Repeat until those edges settle.
     fn find_slopes(&mut self) {
         let nets = self.model.nets.len();
-        let mut slopes: Vec<Vec<Option<String>>> = vec![vec![None; nets]; self.model.graph.len()];
-        let mut loop_slopes: Vec<Option<Vec<Vec<bool>>>> = vec![None; self.model.graph.len()];
-        for (of, this) in &self.loops {
-            loop_slopes[of.index()] = Some(vec![vec![false; nets]; this.carried.len()]);
-        }
+        let mut slopes = vec![vec![None; nets]; self.model.graph.len()];
         let mut changed = true;
         while changed {
             changed = false;
@@ -694,124 +691,53 @@ impl Emitter<'_> {
                     continue;
                 }
                 for net in 0..nets {
-                    let text =
-                        self.slope_rule(NodeId::from_index(index), net, &slopes, &loop_slopes);
-                    if text != slopes[index][net] {
-                        slopes[index][net] = text;
+                    let slope = self.slope_rule(NodeId::from_index(index), net, &slopes);
+                    if slope != slopes[index][net] {
+                        slopes[index][net] = slope;
                         changed = true;
-                    }
-                }
-                if let Some(carried_slopes) = &mut loop_slopes[index] {
-                    let this = self
-                        .loops
-                        .iter()
-                        .find(|(id, _)| id.index() == index)
-                        .expect("a loop node")
-                        .1;
-                    for (place, carried) in this.carried.iter().enumerate() {
-                        for net in 0..nets {
-                            let varies = slopes[carried.initial.index()][net].is_some()
-                                || slopes[carried.updated.index()][net].is_some();
-                            if varies && !carried_slopes[place][net] {
-                                carried_slopes[place][net] = true;
-                                changed = true;
-                            }
-                        }
                     }
                 }
             }
         }
         self.slopes = slopes;
-        self.loop_slopes = loop_slopes;
     }
 
     /// The variable holding the derivative of `operand` with respect to `net`,
     /// when that derivative is not zero by construction.
-    fn slope_of(operand: NodeId, net: usize, slopes: &[Vec<Option<String>>]) -> Option<String> {
+    fn slope_of(operand: NodeId, net: usize, slopes: &[Vec<Option<Slope>>]) -> Option<String> {
         slopes[operand.index()][net]
             .as_ref()
             .map(|_| format!("d{net}_n{}", operand.index()))
     }
 
-    /// Which derivative variables `text` reads: the `d<net>_n<node>` names.
-    fn slope_variables(text: &str) -> Vec<String> {
-        fn digits(text: &str) -> bool {
-            !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
-        }
-        text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .filter(|token| {
-                token
-                    .strip_prefix('d')
-                    .and_then(|rest| rest.split_once("_n"))
-                    .is_some_and(|(net, node)| digits(net) && digits(node))
-            })
-            .map(str::to_owned)
-            .collect()
-    }
-
-    /// Which derivatives the roots, or a derivative they read, need: the
-    /// resistive currents of the ports for `evaluate`, their charges for
-    /// `evaluate_charge`. A derivative reads the derivatives of lower
-    /// nodes, so one pass from the last node settles it, except through a
-    /// loop: the derivative of a result reads the local of its carried
-    /// variable, which reads the derivative of the updated value, a node
-    /// the pass had passed. The pass repeats until none is added.
+    /// Which derivatives the current or charge roots need, including the
+    /// entry and update derivatives of any carried locals they read.
     fn kept_slopes(&self, roots: impl Iterator<Item = NodeId>) -> Vec<Vec<bool>> {
         let nets = self.model.nets.len();
-        let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut kept = vec![vec![false; nets]; self.model.graph.len()];
+        let mut pending = Vec::new();
         for root in roots {
             for (net, slope) in self.slopes[root.index()].iter().enumerate() {
                 if slope.is_some() {
-                    used.insert(format!("d{net}_n{}", root.index()));
+                    pending.push((root, net));
                 }
             }
         }
-        let mut kept = vec![vec![false; nets]; self.model.graph.len()];
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for index in (0..self.model.graph.len()).rev() {
-                for net in 0..nets {
-                    if used.contains(&format!("d{net}_n{index}")) && !kept[index][net] {
-                        kept[index][net] = true;
-                        changed = true;
-                        if let Some(text) = &self.slopes[index][net] {
-                            used.extend(Self::slope_variables(text));
-                        }
-                        // The local of a carried variable changes as the
-                        // body updates it, and starts as its entry value.
-                        if let Some((id, place)) = self.carried_of.get(&NodeId::from_index(index)) {
-                            let this = self
-                                .loops
-                                .iter()
-                                .find(|(of, _)| *of == *id)
-                                .expect("a loop")
-                                .1;
-                            let carried = &this.carried[*place];
-                            for end in [carried.initial, carried.updated] {
-                                if self.slopes[end.index()][net].is_some() {
-                                    used.insert(format!("d{net}_n{}", end.index()));
-                                }
-                            }
-                        }
-                    }
-                }
+        while let Some((id, net)) = pending.pop() {
+            if kept[id.index()][net] {
+                continue;
             }
+            kept[id.index()][net] = true;
+            let slope = self.slopes[id.index()][net].as_ref().expect("a kept slope");
+            pending.extend(slope.reads.iter().map(|&operand| (operand, net)));
         }
         kept
     }
 
     /// The derivative of `id` with respect to the potential of `net`, by the
     /// rules of the derivative stage in plain arithmetic: `None` where it is
-    /// zero by construction. `slopes` holds the derivatives of the lower
-    /// nodes and `loop_slopes` those of the variables each loop carries.
-    fn slope_rule(
-        &self,
-        id: NodeId,
-        net: usize,
-        slopes: &[Vec<Option<String>>],
-        loop_slopes: &[Option<Vec<Vec<bool>>>],
-    ) -> Option<String> {
+    /// zero by construction. `slopes` holds the derivatives found so far.
+    fn slope_rule(&self, id: NodeId, net: usize, slopes: &[Vec<Option<Slope>>]) -> Option<Slope> {
         fn either(text: String, varies: bool) -> Option<String> {
             varies.then_some(text)
         }
@@ -819,7 +745,14 @@ impl Emitter<'_> {
         if !self.depends[index][net] || self.model.graph.node(id).ty == Type::Integer {
             return None;
         }
-        let d = |operand: NodeId| Self::slope_of(operand, net, slopes);
+        let mut reads = Vec::new();
+        let mut d = |operand: NodeId| {
+            let slope = Self::slope_of(operand, net, slopes);
+            if slope.is_some() {
+                reads.push(operand);
+            }
+            slope
+        };
         let term = |slope: Option<String>, partial: String| {
             slope.map(|slope| format!("support::term({slope}, {partial})"))
         };
@@ -836,7 +769,7 @@ impl Emitter<'_> {
         };
         let zero = |slope: Option<String>| slope.unwrap_or_else(|| "0.0".to_owned());
         let node = self.model.graph.node(id);
-        match &node.kind {
+        let text = match &node.kind {
             NodeKind::Input(Input::Voltage(k)) => {
                 let voltage = &self.model.voltages[*k];
                 Some(if voltage.plus == net {
@@ -899,7 +832,7 @@ impl Emitter<'_> {
                 let x = real(args[0]);
                 let dx = d(args[0]);
                 let y = || real(args[1]);
-                let dy = || d(args[1]);
+                let mut dy = || d(args[1]);
                 let own = value(id);
                 match function {
                     Function::Ln => over(dx, x),
@@ -1004,23 +937,29 @@ impl Emitter<'_> {
             // derivative of the local the loop keeps it in.
             NodeKind::Carried { .. } | NodeKind::LoopResult { .. } => {
                 let (of, place) = self.carried_of[&id];
-                loop_slopes[of.index()].as_ref().expect("a loop")[place][net]
-                    .then(|| format!("d{net}_c{}", self.placeholder(of, place).index()))
+                let carried = self.carried(of, place);
+                // An identity update keeps the derivative in the same local.
+                reads.extend(
+                    [carried.initial, carried.updated]
+                        .into_iter()
+                        .filter(|&end| {
+                            end != carried.placeholder && slopes[end.index()][net].is_some()
+                        }),
+                );
+                (!reads.is_empty()).then(|| format!("d{net}_c{}", carried.placeholder.index()))
             }
             // A loop counts its iterations.
             NodeKind::Loop(_) => None,
-        }
+        };
+        text.map(|text| Slope { text, reads })
     }
 
-    /// The placeholder of the `place`th carried variable of loop `of`.
-    fn placeholder(&self, of: NodeId, place: usize) -> NodeId {
-        self.loops
-            .iter()
-            .find(|(id, _)| *id == of)
-            .expect("a loop")
-            .1
-            .carried[place]
-            .placeholder
+    /// The `place`th carried variable of loop `of`.
+    fn carried(&self, of: NodeId, place: usize) -> &Carried {
+        let NodeKind::Loop(this) = &self.model.graph.node(of).kind else {
+            unreachable!("a loop");
+        };
+        &this.carried[place]
     }
 
     /// Whether the derivative of the `place`th carried variable of a loop
@@ -1033,7 +972,7 @@ impl Emitter<'_> {
         net: usize,
         kept: &[Vec<bool>],
     ) -> bool {
-        kept[self.placeholder(of, place).index()][net]
+        kept[self.carried(of, place).placeholder.index()][net]
             || self.results_of[&of]
                 .iter()
                 .any(|(at, result)| *at == place && kept[result.index()][net])
@@ -1141,7 +1080,7 @@ impl Emitter<'_> {
                 Context::Bind { .. } => return Err(self.no_loop(context, &node.site)),
             },
             NodeKind::LoopResult { of, index: place } => match context {
-                Context::Evaluate => format!("c{}", self.placeholder(*of, *place).index()),
+                Context::Evaluate => format!("c{}", self.carried(*of, *place).placeholder.index()),
                 Context::Bind { .. } => return Err(self.no_loop(context, &node.site)),
             },
             NodeKind::Loop(_) => match context {
@@ -2364,7 +2303,10 @@ impl<'a> Emitter<'a> {
         }
         for (net, kept) in kept[id.index()].iter().enumerate() {
             if *kept {
-                let slope = self.slopes[id.index()][net].as_ref().expect("a kept slope");
+                let slope = &self.slopes[id.index()][net]
+                    .as_ref()
+                    .expect("a kept slope")
+                    .text;
                 lines.push(format!("{pad}let d{net}_{} = {slope};", Self::var(id)));
             }
         }
@@ -2419,16 +2361,22 @@ impl<'a> Emitter<'a> {
             if !read {
                 continue;
             }
+            let mutable = if carried.updated == carried.placeholder {
+                ""
+            } else {
+                "mut "
+            };
             lines.push(format!(
-                "{pad}let mut c{placeholder} = {};",
+                "{pad}let {mutable}c{placeholder} = {};",
                 Self::var(carried.initial)
             ));
             for net in 0..self.model.nets.len() {
                 if self.carried_slope_needed(of, place, net, kept) {
-                    let slope = self.slopes[carried.initial.index()][net]
-                        .clone()
+                    let slope = Self::slope_of(carried.initial, net, &self.slopes)
                         .unwrap_or_else(|| "0.0".to_owned());
-                    lines.push(format!("{pad}let mut d{net}_c{placeholder} = {slope};"));
+                    lines.push(format!(
+                        "{pad}let {mutable}d{net}_c{placeholder} = {slope};"
+                    ));
                 }
             }
         }
@@ -2580,20 +2528,17 @@ impl<'a> Emitter<'a> {
             ));
         }
         for (place, carried) in top.this.carried.iter().enumerate() {
-            if !top.live[place] {
+            if !top.live[place] || carried.updated == carried.placeholder {
                 continue;
             }
             let placeholder = carried.placeholder.index();
-            let identity = carried.updated == carried.placeholder;
-            if !identity {
-                lines.push(format!(
-                    "{pad}c{placeholder} = {};",
-                    Self::var(carried.updated)
-                ));
-            }
+            lines.push(format!(
+                "{pad}c{placeholder} = {};",
+                Self::var(carried.updated)
+            ));
             for net in 0..self.model.nets.len() {
                 if self.carried_slope_needed(of, place, net, kept) {
-                    let slope = if identity || !kept[carried.updated.index()][net] {
+                    let slope = if !kept[carried.updated.index()][net] {
                         "0.0".to_owned()
                     } else {
                         format!("d{net}_{}", Self::var(carried.updated))

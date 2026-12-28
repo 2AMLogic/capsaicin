@@ -1533,9 +1533,9 @@ alone, to the bit; the loop groups lanes in no fixed width, so there is no
 partially occupied last block to check.
 
 **`while` loops.** A loop of the graph is a Rust `loop` per lane. The
-variables it carries are `mut` locals that stand in for their
-placeholders, with a `mut` local for each derivative a root keeps; the
-test of the loop follows its condition, as three `if`s in the order the
+variables it carries and the derivatives a root keeps are locals.
+They are mutable when the body updates their values. The test of the loop
+follows its condition, as three `if`s in the order the
 interpreter runs them: a condition in error marks the lane invalid and
 leaves the loop, a false condition leaves it, and a true one past
 `MAX_LOOP_ITERATIONS`, 10 000, iterations marks the lane invalid and

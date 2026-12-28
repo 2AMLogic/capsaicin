@@ -948,11 +948,10 @@ fn a_voltage_first_read_by_ddx_in_a_loop_is_written_before_the_loop_opens() {
     }
 }
 
-/// A charge that reads a loop's result: `evaluate_charge` runs the loop
-/// as `evaluate` does, and the charge of each lane is 1p * count * v with
-/// the capacitance 1p * count, the graph's.
+/// The derivative of a voltage that the loop carries unchanged is needed
+/// inside the loop for the charge and after the loop for the current.
 #[test]
-fn a_charge_that_reads_a_loop_matches_the_graph() {
+fn an_unchanged_loop_carry_keeps_its_current_and_charge_slopes() {
     use charged::{Charged, ChargedInstance};
     let mut reference = model("charged");
     let cases: [(f64, f64); 5] = [(1.0, 0.0), (-1.5, 1.0), (0.25, 3.0), (2.0, 6.0), (0.5, 2.5)];
@@ -960,7 +959,7 @@ fn a_charge_that_reads_a_loop_matches_the_graph() {
     let mut parameters = Vec::new();
     let biases: Vec<[f64; 2]> = cases.iter().map(|(v, _)| [*v, 0.0]).collect();
     let lanes: Vec<&[f64]> = biases.iter().map(|b| &b[..]).collect();
-    for (volts, count) in cases {
+    for (_, count) in cases {
         instances.push(ChargedInstance::bind(300.0, &[("count", count.into())]).unwrap());
         parameters.push(
             reference
@@ -971,10 +970,17 @@ fn a_charge_that_reads_a_loop_matches_the_graph() {
     let block = Charged::from_instances(&instances).unwrap();
     assert!(block.has_charge());
     compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+    let voltages = layout(&lanes);
+    let mut current = Linearized::new(2, cases.len());
     let mut out = Charges::new(2, cases.len());
-    block.evaluate_charge(&layout(&lanes), &mut out);
+    block.evaluate(&voltages, 0.0, &mut current);
+    block.evaluate_charge(&voltages, &mut out);
     for (lane, (volts, count)) in cases.iter().enumerate() {
-        let expected = 1.0e-12 * count.ceil() * volts;
+        assert_eq!(current.current(0, lane), *volts);
+        assert_eq!(current.conductance(0, 0, lane), 1.0);
+        let capacitance = 1.0e-12 * count.ceil();
+        near(out.capacitance(0, 0, lane), capacitance, "the loop's capacitance");
+        let expected = capacitance * volts;
         assert!(
             (out.charge(0, lane) - expected).abs() <= 1e-12 * expected.abs().max(1e-300),
             "{volts} V, {count}: {} against {expected}",

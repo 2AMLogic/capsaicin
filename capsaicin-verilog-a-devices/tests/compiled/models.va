@@ -242,20 +242,24 @@ module hoisted(p, n);
   end
 endmodule
 
-// A charge that reads a loop's result: the charge path runs the loop too,
-// and the charge is 1p * count * v with the capacitance 1p * count.
+// The identity assignment carries the voltage unchanged through each
+// iteration. Its slope is needed by both the current and the accumulated
+// charge, which is 1p * count * v with capacitance 1p * count.
 module charged(p, n);
   inout p, n;
   electrical p, n;
   parameter real count = 3.0;
   analog begin : evaluate
-    real acc, i;
+    real acc, i, v;
+    v = V(p, n);
     acc = 0.0;
     i = 0.0;
     while (i < count) begin
-      acc = acc + V(p, n);
+      v = v;
+      acc = acc + v;
       i = i + 1.0;
     end
+    I(p, n) <+ v;
     I(p, n) <+ ddt(1.0p * acc);
   end
 endmodule
