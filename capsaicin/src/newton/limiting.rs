@@ -15,6 +15,8 @@
 
 use std::f64::consts::SQRT_2;
 
+use super::block::Limiter;
+
 const BOLTZMANN: f64 = 1.380649e-23;
 const ELEMENTARY_CHARGE: f64 = 1.602176634e-19;
 
@@ -90,4 +92,51 @@ pub fn fet(vnew: f64, vold: f64, reference: f64) -> f64 {
     } else {
         vnew
     }
+}
+
+/// Applies the `limiters` of a block of `lanes` instances to the solution's
+/// terminal voltages in `present`, `[terminal][instance]`, each against
+/// the expansion point `expansion`: a limited voltage replaces its entry
+/// in `present`. The result says whether any limiter changed a voltage.
+///
+/// The junction limiters listed one after the other that rewrite the same
+/// terminal are limited together: each asks for the shared terminal from
+/// its own junction, and the lowest request wins, so the shared terminal
+/// sits at or below every limit.
+pub(crate) fn apply_limiters(
+    limiters: &[Limiter],
+    lanes: usize,
+    present: &mut [f64],
+    expansion: &[f64],
+) -> bool {
+    let mut limited = false;
+    for together in limiters.chunk_by(Limiter::limited_with) {
+        let (positive, _) = together[0].terminals();
+        for lane in 0..lanes {
+            let shared = present[positive * lanes + lane];
+            let mut lowest = shared;
+            let mut changed = false;
+            for limiter in together {
+                let (_, negative) = limiter.terminals();
+                let present_negative = present[negative * lanes + lane];
+                let new = shared - present_negative;
+                let old = expansion[positive * lanes + lane] - expansion[negative * lanes + lane];
+                let voltage = limiter.limit(lane, new, old);
+                if voltage != new {
+                    let request = present_negative + voltage;
+                    lowest = if changed {
+                        lowest.min(request)
+                    } else {
+                        request
+                    };
+                    changed = true;
+                }
+            }
+            if changed {
+                present[positive * lanes + lane] = lowest;
+                limited = true;
+            }
+        }
+    }
+    limited
 }

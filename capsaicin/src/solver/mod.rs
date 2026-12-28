@@ -301,6 +301,12 @@ pub trait SparseLu {
     /// [`AnalyzeError`] when the pattern is structurally singular.
     fn analyze(pattern: &Pattern) -> Result<Self::Symbolic, AnalyzeError>;
 
+    /// Maps a [`FactorizeError::Singular`] column back to the input pattern.
+    /// Solvers that report pivots in a reordered system override this.
+    fn original_column(_symbolic: &Self::Symbolic, column: usize) -> usize {
+        column
+    }
+
     /// Factors a value set, choosing the pivots. This allocates the numeric
     /// factors and their workspace; [`SparseLu::refactor`] reuses them.
     ///

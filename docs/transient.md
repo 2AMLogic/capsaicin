@@ -1,18 +1,26 @@
-# Linear transient analysis
+# Transient analysis
 
-`capsaicin::transient` integrates one linear [MNA assembly](mna.md).
-`TransientAnalysis::new` takes the assembly, a `Tran` card, independent
-source waveforms and initial conditions. `step` lends the initial point
-and then one point per accepted step. `run` collects the remaining points
-as `TranResult`, including the accepted and rejected counts for the run.
+`capsaicin::transient` integrates one [MNA assembly](mna.md).
+`TransientAnalysis::new` takes a linear assembly, a `Tran` card,
+independent source waveforms and initial conditions, and
+[`with_blocks`](#circuits-with-device-blocks) a circuit whose nonlinear
+instances are device blocks. `step` lends the initial point and then one
+point per accepted step. `run` collects the remaining points as
+`TranResult`, including the accepted and rejected counts for the run.
 A caller can name an impending time with `cut_at`. It survives intervening
 steps and retries and leaves the integration order unchanged unless the
 time is also a source corner.
 
-The same companion equations give the device path of a block that carries
-a charge ([below](#the-device-path)): `ChargeHistory` turns the block's
-charge at the points of a prescribed voltage waveform into its terminal
-current, from the history of the accepted points.
+A circuit without blocks solves its linear system once per step; the
+sections up to "The device path" describe that path, which is unchanged
+from the linear analysis of #435. The same companion equations give the
+device path of a block that carries a charge
+([below](#the-device-path)): `ChargeHistory` turns the block's charge at
+the points of a prescribed voltage waveform into its terminal current,
+from the history of the accepted points. The circuit with blocks runs
+the same controller with each trial point solved by the Newton iteration
+of [`newton.md`](newton.md) over the placed blocks
+([below](#circuits-with-device-blocks)).
 
 The method, history, step proposal and pending cut belong to one run
 ([sweeps, §6](sweeps.md#6-diverging-time-steps)). The sparse solver
@@ -108,7 +116,7 @@ error weight for each branch current when capacitor currents cancel.
 `capsaicin::transient::ChargeHistory` gives the terminal current of one
 block that carries a charge over a prescribed voltage waveform, without a
 circuit around it: the device end of a nonlinear transient analysis, whose
-circuit end is not built yet. The block is a
+circuit end is [below](#circuits-with-device-blocks). The block is a
 [`Block`](https://docs.rs/capsaicin/latest/capsaicin/newton/trait.Block.html)
 whose `evaluate_charge` writes the charge into each terminal and the
 capacitances `dQ_i/dV_j`, beside the resistive current and conductance of
@@ -236,9 +244,9 @@ takes more steps than the waveform needs.
 1. Start at zero and restart at each source corner. Take two backward
    Euler steps before using order two. The first step has no predictor:
    solve it again as two half steps and take $E$ from twice the
-   difference of the two results, over the capacitor voltages and
-   inductor currents, each weighted by the larger of its old and new
-   magnitude. The whole step is the one kept. Other unknowns are left out
+   difference of the two results, over the capacitor voltages, inductor
+   currents and block terminal charges, weighted by the larger of each
+   state’s old and new magnitudes. The whole step is the one kept. Other unknowns are left out
    because a jump forced by an inconsistent initial state does not shrink
    with the step. A step too short to halve is accepted unchecked. The
    second step has a linear predictor. When a source jumps just after a
@@ -282,6 +290,123 @@ once this solve succeeds, and the history restarts.
 A `PULSE` time within four machine
 epsilons (relative) of a period boundary is that boundary.
 
+## Circuits with device blocks
+
+`TransientAnalysis::with_blocks` takes the circuit with its blocks, each
+as the block and the indices of the instances it evaluates, and runs the
+controller above on it. A circuit with a nonlinear instance and no block
+is refused with `TranError::Nonlinear`; a block that does not fit its
+instances, or an instance in no block, with the `SetupError` of the
+operating point ([`newton.md`](newton.md)), as `TranError::OperatingPoint`.
+
+**Startup.** Without `uic`, the initial point is the nonlinear operating
+point with each source at its waveform value at time zero, or its DC
+value when it has no waveform. The Newton solver uses those values on
+every path, scaling them during source stepping. It runs once with the
+dense `LinearSolver` described in [`newton.md`](newton.md). The charge of every block is
+then seeded at the converged voltages, as an operating point where the
+derivative of a charge is zero whatever the charge is. The block's
+resistive part is evaluated with the circuit's `gmin`, so a block whose
+only conductance is that gmin moves the operating point by it: the
+divider of the clamp deck, 10 kΩ across a block, by 4 nV. With `uic`,
+the unknowns are the `.ic` node voltages and the `ic=` inductor currents
+over zero, each block's charge is the charge of those voltages, and the
+first point is solved as a linear `uic` start is. A block whose current or
+charge is not a number at the initial solution fails the construction with
+`TranError::NonConvergence` at time zero, naming the instance. `.ic` nodes on a
+circuit with blocks need `uic`: forcing a node of a nonlinear circuit is
+an operating point with clamps, which this path does not take.
+
+**The solve of a trial point.** The linear part is stamped with the
+companion models of the step as above, and the circuit is solved for the
+Newton update `J dx = b - J x` from absolute voltages: the iterate starts
+at the predictor, or at the last accepted point where a step has none,
+and the block's limiters and the current check of
+[`newton.md`](newton.md) decide when it has settled. The residual `b - J x`
+is formed with each capacitor, inductor, coupling and block term as a
+difference from the iterate, so a large companion of a very short step
+does not round a static current away. The accepted capacitor current is
+the same difference-form current used in the residual, including on the
+last pass of a jump. This keeps the small current of a slow ramp on a
+large DC bias in the trapezoidal history. A block that carries
+a charge is linearised through its `ChargeHistory`, which adds the
+companion of the step to its resistive current and `a0 dQ/dV` to its
+conductance; the history is read, never written, by a trial. The system
+has the circuit's own pattern, factored by the sparse solver the linear
+path uses, in the same storage. The iteration stops after ten rounds, the
+oracle's `itl4`, and a point that is not solved by then, whose Jacobian
+is singular or whose device is not a number, is a trial the controller
+rejects. Fifteen such trials in a row, or one at the floor of the time,
+end the run with `TranError::NonConvergence`, naming the time and the
+instance or the unknown in assembly order. A failure in either half of
+the first-step check follows the same rejection path as a whole-step
+failure. The block's limiter makes a forward junction solvable where the
+oracle's does, and a block without one, as an ideal Shockley diode far
+into conduction is, needs the step cut until the iteration's walk down
+by a thermal voltage a round reaches the solution in ten.
+
+**Accepted history.** Each Newton trial reads the history of its starting
+point. The first-step check saves the whole endpoint trial before solving
+either half. The second half reads a staged copy of the midpoint history.
+If the check passes, the controller commits the whole endpoint's voltage,
+charge and derivative together. The passes across a source jump also use
+staged histories. A failed pass leaves the accepted solution and histories
+available for a retry. The staging buffers are allocated once per run.
+
+**Error control.** With a predictor, the controller weighs the correction
+of every unknown, including each block node. At startup and after a
+restart it compares a backward Euler step with two half steps. The norm
+includes the built-in capacitor voltages and inductor currents and the
+terminal charges that enter the circuit equations. For a block charge
+`Q_i`, the absolute tolerance in coulombs is the larger of
+`vntol * max_j |dQ_i/dV_j|` at the whole endpoint and `h * abstol` over
+the step. A terminal with constant charge and zero
+differential capacitance contributes no state to the norm. The magnitude
+the relative term weighs is `sum_j (dQ_i/dV_j) V_j` at the accepted and the
+whole-step voltages, not the charge: it is the charge of a linear
+capacitor, and a constant added to a block's charge does not change it.
+On a retry,
+the linear and block companions both use backward Euler.
+
+The iteration converges within the card's tolerances, so right after a corner,
+where the correction the estimate weighs is of `vntol`, the estimate
+carries the iteration's own error as well: the step sequence of a block
+that stands for a linear capacitor agrees with the linear circuit's to
+that extent, and the solutions at the times the two share agree within
+the card's tolerance.
+
+At a discontinuity the step integrates up to the jump with the old
+source values. Newton then uses the new values at the same timestamp.
+The initial backward Euler duration gives the smallest nonzero capacitance
+a conductance of at least 1e6 S and the smallest nonzero inductance an
+impedance of at least 1e6 ohms. Larger elements cannot lengthen it.
+With neither, the initial duration is `1e-10 * max_step`. The duration
+enters the linear and block companions directly, even below the spacing
+of representable timestamps.
+
+Each refinement divides the duration by 16 and solves again from the
+same pre-jump history. A voltage source can redistribute charge around a
+capacitor loop, but the charge supplied through a finite resistance tends
+to zero. For `Q = k V |V|` at zero bias, the initial differential
+capacitance vanishes and the voltage change scales as the square root of
+the duration. The controller checks the change in every node voltage
+between successive solves against `vntol`. If the check fails after
+16 refinements it reports `NonConvergence`. Otherwise one last solve
+starts from the redistributed state to obtain the currents without the
+impulse and the history for the restart.
+
+For the restart prediction of voltage-source currents, the circuit with
+blocks uses the Jacobian at the corner. Two linear solves use the change
+in source slopes times their respective durations, `h` and `h/2`. Twice
+the shorter response minus the longer one cancels the resistive current
+proportional to duration. Adding the result to the published currents
+gives the predictor its right-hand history.
+
+The generated devices take this path as any block does:
+`capsaicin-verilog-a-devices/tests/transient_circuit.rs` runs the
+generated diode as the clamp and the generated capacitor as the
+capacitor of a lowpass.
+
 ## Independent sources
 
 The waveform definitions follow the independent-source section of the
@@ -304,6 +429,8 @@ to repeat the analytic and differential checks. Both methods are checked
 against the same reference waveform. `capsaicin-diff` interpolates on the
 union of the two grids over their common interval. At each sample the
 bound is `atol + rtol * abs(reference)`, in volts or amperes.
+`CAPSAICIN_TRAN_PRINT_DEVIATION=1` prints the worst sample of each
+signal of the decks with blocks.
 
 | Deck | `atol` / `rtol` | Reason |
 |---|---|---|
@@ -320,6 +447,27 @@ bound is `atol + rtol * abs(reference)`, in volts or amperes.
 | `coupled-inductors-tran` | 5e-9 / 0.02 | A quadratic start on the 1 ns edge has very small third derivative. Limit growth to 1.25 to keep the linear interpolation error below 2%. In the first picoseconds the oracle's unchecked backward Euler start is about twice the analytic value, and interpolating its grid differs from ours by up to 3.4 nV and 0.17 nA. |
 | `balanced-capacitor-currents` | 1e-10 / 0 | Check the ammeter on a sinusoidal RC load through 100 ns while two driven capacitors supply equal and opposite currents. The reference uses a 1 ps ceiling and retains every twentieth point after the first 100, plus the last. |
 | `narrow-pulse-tran` | 1e-5 / 0.01 | A 100 ns pulse under a 1 µs ceiling charges the output to about 10.9 mV. Disabling breakpoints misses the pulse entirely and fails the same comparison. |
+
+The decks with device blocks are under `capsaicin/tests/transient_nonlinear_decks`,
+regenerated the same way and compared by
+`CAPSAICIN_TRAN_PRINT_DEVIATION=1 cargo test -p capsaicin --test transient_nonlinear_oracle -- --nocapture`. Each circuit
+is built here from the blocks in `tests/common` and placed with
+`with_blocks`. All three carry `reltol=1e-6 vntol=1e-9 abstol=1e-15` and
+their `Tran` here the same: at the defaults the integration error of
+either simulator at a diode's turn-on is several times the difference of
+the two interpolated grids, at these it is below it, so the tolerances
+bound interpolation alone. The largest differences over both methods:
+
+| Deck | `atol` / `rtol` | Reason |
+|---|---|---|
+| `rectifier-rc-load` | 1e-4 / 1e-3, current 1e-8 / 0.2 | The sine sampled off the grid differs by up to 99 µV on the input. The output and the source current, which rise six decades at each turn-on, differ by up to 0.89 mV and 0.142 mA where the diode conducts; the current's relative term covers its peaks, and the absolute floor its zeros. |
+| `diode-clamp-pulse` | 5e-4 / 1e-3, current 1e-6 / 1e-3 | The 1 µs edges move the input by 10 V. The output differs by up to 0.751 mV and the source current by 0.751 µA at the output's zero crossings. |
+| `nonlinear-charge-bias` | 1e-6 / 1e-3, current 1e-8 / 1e-3, charge 1e-15 / 1e-3 | The 10 µs edges: the output differs by up to 0.132 mV, the charge by 0.85 pC and the source current by 13.2 nA. Although the source is specified as 0 V DC, the initial solution follows the 2 V waveform and stores 5.9 nC at 1.98 V. |
+
+The oracle expands a behavioural capacitor into an internal inductor
+whose current is the charge and a node whose voltage is its current; the
+block's charge at the accepted voltages is compared with that current as
+`q(out)`, and the node is left out.
 
 The coupled-inductor and narrow-pulse decks use `reltol=1e-6 chgtol=1e-18`
 to resolve fast edges in the reference. The sine-capacitor startup test

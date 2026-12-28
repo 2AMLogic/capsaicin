@@ -10,6 +10,9 @@ changed, and why it matters. The format is set out in
 
 - Verilog-A user-defined analog functions with `input` arguments, which
   compact models such as BSIM-CMG call throughout (#548).
+- `TransientAnalysis::with_blocks` integrates nonlinear device currents and
+  charges alongside linear elements, starting from the time-zero operating
+  point or caller-supplied initial conditions (#546).
 - The `capsaicin` crate and the Cargo workspace it sits in (#2).
 - `capsaicin-diff`, which reads ngspice's raw files and compares waveforms
   against tolerances; the tests against ngspice are made with it (#41).
