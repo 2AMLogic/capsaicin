@@ -47,10 +47,10 @@ use std::sync::Arc;
 
 use crate::ast::{
     AliasDeclaration, AliasTarget, Aspect, Attribute, BinaryOp, Block, BranchDeclaration, Callee,
-    Declaration, Description, Direction, DisciplineItem, Expr, ExprKind, IfStatement, Item, Module,
-    Name, NetDeclaration, ParameterAssignment, ParameterDeclaration, ParameterKeyword,
-    ParameterType, Parent, PortDeclaration, RangeKeyword, Site, Statement, StatementKind,
-    SyntaxTree, Terminal, UnaryOp, ValueRange, VariableType,
+    CaseStatement, Declaration, Description, Direction, DisciplineItem, Expr, ExprKind,
+    IfStatement, Item, Module, Name, NetDeclaration, ParameterAssignment, ParameterDeclaration,
+    ParameterKeyword, ParameterType, Parent, PortDeclaration, RangeKeyword, Site, Statement,
+    StatementKind, SyntaxTree, Terminal, UnaryOp, ValueRange, VariableType,
 };
 use crate::derivative::{DerivativeError, Derivatives};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
@@ -1316,6 +1316,19 @@ struct ModelRun<'a, 'b> {
     derivatives: Derivatives,
 }
 
+/// What selects one arm of an `if` chain or a `case`.
+#[derive(Clone, Copy)]
+enum Test<'a> {
+    /// The condition written for an `if`.
+    Condition(&'a Expr),
+    /// The selector of a `case` equals one of an item's expressions.
+    Matches {
+        written: &'a Expr,
+        selector: Number,
+        values: &'a [Expr],
+    },
+}
+
 /// A `while` loop whose body is being lowered.
 struct LoopRun {
     /// The variables the loop carries or was to carry, in the order of
@@ -1648,6 +1661,11 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 }
                 if let Some(otherwise) = &if_statement.otherwise {
                     self.sources_in(otherwise);
+                }
+            }
+            StatementKind::Case(case) => {
+                for body in case_bodies(case) {
+                    self.sources_in(body);
                 }
             }
             StatementKind::While { body, .. } => self.sources_in(body),
@@ -2772,6 +2790,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
             StatementKind::Block(block) => self.block(block),
             StatementKind::If(if_statement) => self.if_statement(if_statement, &statement.site),
+            StatementKind::Case(case) => self.case_statement(case, &statement.site),
             StatementKind::While { condition, body } => {
                 self.while_statement(condition, body, &statement.site)
             }
@@ -2801,6 +2820,11 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 }
                 if let Some(otherwise) = &if_statement.otherwise {
                     self.declare_block_names(otherwise);
+                }
+            }
+            StatementKind::Case(case) => {
+                for body in case_bodies(case) {
+                    self.declare_block_names(body);
                 }
             }
             StatementKind::While { body, .. } => self.declare_block_names(body),
@@ -3129,7 +3153,114 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     fn if_statement(&mut self, statement: &IfStatement, site: &Site) {
-        // The parser stores else-if chains flat. Lower in source order so
+        let arms = statement
+            .arms
+            .iter()
+            .map(|(test, body)| (Test::Condition(test), &**body))
+            .collect::<Vec<_>>();
+        self.arms(&arms, statement.otherwise.as_deref(), site);
+    }
+
+    /// Lowers `case` as the `if` chain it stands for (LRM 5.8.3): one arm
+    /// per item, taken when the selector equals any of its expressions, and
+    /// the `default` as the final `else`. The selector is lowered once.
+    fn case_statement(&mut self, statement: &CaseStatement, site: &Site) {
+        let selector = self.resolve(&statement.selector, None);
+        if let Some(node) = selector.and_then(|selector| selector.node) {
+            self.check_statement(node);
+        }
+        let selector = selector.unwrap_or(Number::unlowered(Type::Integer, false));
+        let arms = statement
+            .items
+            .iter()
+            .map(|item| {
+                let test = Test::Matches {
+                    written: &statement.selector,
+                    selector,
+                    values: &item.values,
+                };
+                (test, &*item.body)
+            })
+            .collect::<Vec<_>>();
+        self.arms(&arms, statement.default.as_deref(), site);
+    }
+
+    /// Whether the selector equals one of the values, as the condition
+    /// `s == a || s == b` would be lowered.
+    fn matches(&mut self, written: &Expr, selector: Number, values: &[Expr]) -> Option<Number> {
+        let operators = self.analog_operators;
+        let mut test: Option<Number> = None;
+        // Every value is resolved, so that each one's problems are reported.
+        let mut failed = false;
+        for value in values {
+            let number = self.resolve(value, None);
+            let equal = number
+                .and_then(|number| self.equality(written, selector, value, number, &value.site));
+            test = match (test, equal) {
+                (None, equal) => equal,
+                (Some(left), Some(right)) => {
+                    self.binary(BinaryOp::LogicalOr, left, right, &value.site)
+                }
+                (left, None) => left,
+            };
+            failed |= equal.is_none();
+        }
+        if values.len() > 1 && operators != self.analog_operators {
+            if let Some(id) = test.and_then(|test| test.node) {
+                self.model.graph.require_all_operands(id);
+            }
+        }
+        test.filter(|_| !failed)
+    }
+
+    /// `==` or `!=` between two resolved operands, which also refuses the
+    /// mix of a truth value and an integer (see [`mixes_truth`]).
+    fn equality(
+        &mut self,
+        left: &Expr,
+        left_number: Number,
+        right: &Expr,
+        right_number: Number,
+        site: &Site,
+    ) -> Option<Number> {
+        if mixes_truth(left, right)
+            && self.refuses_truth_mix(BinaryOp::Equal, left_number, right_number, site)
+        {
+            return None;
+        }
+        self.binary(BinaryOp::Equal, left_number, right_number, site)
+    }
+
+    /// Reports, and returns true for, a truth value compared with an integer.
+    fn refuses_truth_mix(
+        &mut self,
+        op: BinaryOp,
+        left: Number,
+        right: Number,
+        site: &Site,
+    ) -> bool {
+        let refused = left.ty == Type::Integer && right.ty == Type::Integer;
+        if refused {
+            self.report(
+                DiagnosticKind::UnsupportedOperation,
+                site,
+                format!(
+                    "one operand of '{}' is a comparison or logical result and the other an integer: convert the first through an integer variable or parameter",
+                    op.symbol()
+                ),
+            );
+        }
+        refused
+    }
+
+    /// Lowers the arms of an `if` chain or a `case` and merges what they do.
+    fn arms(
+        &mut self,
+        chain: &[(Test<'_>, &Statement)],
+        otherwise: Option<&Statement>,
+        site: &Site,
+    ) {
+        // Else-if chains and case items are stored flat. Lower in source order so
         // earlier conditions guard later operators, then merge backwards
         // so each false arm selects the remainder of the chain.
         let scope = self.names.len();
@@ -3149,17 +3280,23 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         // the complete result. Guards still control the statement checks.
         let incoming_sources = self.sources.clone();
         let mut arms = Vec::new();
-        for (test, body) in &statement.arms {
-            let condition = self
-                .resolve(test, None)
-                .unwrap_or(Number::unlowered(Type::Integer, false));
+        for (test, body) in chain {
+            let (condition, test_site) = match *test {
+                Test::Condition(test) => (self.resolve(test, None), &test.site),
+                Test::Matches {
+                    written,
+                    selector,
+                    values,
+                } => (self.matches(written, selector, values), &values[0].site),
+            };
+            let condition = condition.unwrap_or(Number::unlowered(Type::Integer, false));
             // A varying condition restricts analog operators even when
             // the condition itself has no graph node yet.
             self.conditionals += usize::from(!condition.constant);
             let before_test = self.guard;
             if let Some(node) = condition.node {
                 self.check_statement(node);
-                self.guard = Some(self.extend_guard(before_test, node, &test.site));
+                self.guard = Some(self.extend_guard(before_test, node, test_site));
             }
             self.frames.push(Vec::new());
             self.statement(body);
@@ -3167,9 +3304,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 let failed = self.model.graph.push(
                     NodeKind::Unary(UnaryOp::LogicalNot, node),
                     Type::Integer,
-                    test.site.clone(),
+                    test_site.clone(),
                 );
-                self.guard = Some(self.extend_guard(before_test, failed, &test.site));
+                self.guard = Some(self.extend_guard(before_test, failed, test_site));
             }
             let contributions = self.frames.pop().expect("the arm's frame");
             // Save variable values only. Nets, branches and parameters
@@ -3186,7 +3323,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             arms.push((condition, bindings, contributions, sources));
         }
         self.frames.push(Vec::new());
-        if let Some(otherwise) = &statement.otherwise {
+        if let Some(otherwise) = otherwise {
             self.statement(otherwise);
         }
         self.names.truncate(scope);
@@ -3716,15 +3853,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 let left = self.resolve(left, None);
                 let right = self.resolve(right, None);
                 let (left, right) = (left?, right?);
-                if mixed && left.ty == Type::Integer && right.ty == Type::Integer {
-                    self.report(
-                        DiagnosticKind::UnsupportedOperation,
-                        site,
-                        format!(
-                            "one operand of '{}' is a comparison or logical result and the other an integer: convert the first through an integer variable or parameter",
-                            op.symbol()
-                        ),
-                    );
+                if mixed && self.refuses_truth_mix(*op, left, right, site) {
                     return None;
                 }
                 self.binary(*op, left, right, site)
@@ -4860,6 +4989,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 }
 
+/// The statements of the items of a `case`, the `default` last.
+fn case_bodies(case: &CaseStatement) -> impl Iterator<Item = &Statement> {
+    case.items
+        .iter()
+        .map(|item| &*item.body)
+        .chain(case.default.as_deref())
+}
+
 /// The names the statement assigns, the statements of its blocks, arms and
 /// loops included.
 fn assigned_names(statement: &Statement) -> HashSet<String> {
@@ -4881,6 +5018,11 @@ fn assigned_names(statement: &Statement) -> HashSet<String> {
                 }
                 if let Some(otherwise) = &if_statement.otherwise {
                     walk(otherwise, names);
+                }
+            }
+            StatementKind::Case(case) => {
+                for body in case_bodies(case) {
+                    walk(body, names);
                 }
             }
             StatementKind::While { body, .. } => walk(body, names),

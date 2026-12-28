@@ -130,6 +130,13 @@ fn count_while(items: &[Item]) -> usize {
                         .map(|arm| statements(arm))
                         .sum::<usize>()
             }
+            StatementKind::Case(case) => case
+                .items
+                .iter()
+                .map(|item| &*item.body)
+                .chain(case.default.as_deref())
+                .map(statements)
+                .sum(),
             _ => 0,
         }
     }

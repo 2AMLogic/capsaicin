@@ -204,14 +204,14 @@ fn a_statement_the_subset_does_not_read_is_diagnosed_and_skipped() {
         );
     };
     unsupported(
-        "case (x) 1: x = 1; endcase",
+        "casex (x) 1: x = 1; endcase",
         24,
-        "the 'case' statement is not supported",
+        "the 'casex' statement is not supported",
     );
     unsupported(
-        "case (x) 1: begin case (y) 2: x = 1; endcase end endcase x = 2.0;",
+        "casez (x) 1: begin case (y) 2: x = 1; endcase end endcase x = 2.0;",
         24,
-        "the 'case' statement is not supported",
+        "the 'casez' statement is not supported",
     );
     unsupported(
         "for (i = 0; i < 2; i = i + 1) begin x = x + 1; end",
@@ -241,7 +241,7 @@ fn a_statement_the_subset_does_not_read_is_diagnosed_and_skipped() {
     // The statement is skipped whole: what follows it is read.
     let diagnostics = parse(
         &[],
-        "module m; real x; analog begin case (x) 1: x = 1; endcase x + 1; end endmodule\n",
+        "module m; real x; analog begin casex (x) 1: x = 1; endcase x + 1; end endmodule\n",
     )
     .expect_err("two problems");
     assert_eq!(
@@ -251,7 +251,7 @@ fn a_statement_the_subset_does_not_read_is_diagnosed_and_skipped() {
             .collect::<Vec<_>>(),
         [
             (DiagnosticKind::UnsupportedStatement, 32),
-            (DiagnosticKind::UnexpectedToken, 64)
+            (DiagnosticKind::UnexpectedToken, 65)
         ],
         "{diagnostics}"
     );
@@ -464,18 +464,54 @@ fn a_top_level_construct_the_subset_does_not_read_is_diagnosed() {
 }
 
 #[test]
+fn a_malformed_case_statement_is_diagnosed_once() {
+    for (statement, expected) in [
+        (
+            "case x 1: x = 1; endcase",
+            "1:29: error[unexpected_token]: expected '(' after 'case'",
+        ),
+        (
+            "case (x) endcase",
+            "1:33: error[unexpected_token]: expected an item before 'endcase'",
+        ),
+        (
+            "case (x) 1 x = 1; endcase",
+            "1:35: error[unexpected_token]: expected ':' after the expressions of a 'case' item",
+        ),
+        (
+            "case (x) 1 endcase",
+            "1:35: error[unexpected_token]: expected ':' after the expressions of a 'case' item",
+        ),
+        (
+            "case (x) default x = 1; default: x = 2; endcase",
+            "1:48: error[unexpected_token]: a 'case' statement has at most one 'default'",
+        ),
+        (
+            "case (x) 1: x = 1;",
+            "1:43: error[unexpected_token]: expected 'endcase' to close the 'case' opened at <string>:1:24",
+        ),
+    ] {
+        let found = in_module(statement);
+        assert!(
+            found.starts_with(&format!("<string>:{expected}")) && found.lines().count() == 1,
+            "{statement}: {found}"
+        );
+    }
+}
+
+#[test]
 fn one_run_reports_every_problem_in_source_order() {
     let found = common::failures(
         &[],
-        "module m; parameter real; real a[0:1]; analog begin case (x) endcase x + 1; end endmodule\n",
+        "module m; parameter real; real a[0:1]; analog begin casex (x) endcase x + 1; end endmodule\n",
     );
     assert_eq!(
         found,
         [
             "<string>:1:25: error[unexpected_token]: expected the name of a parameter, found ';'",
             "<string>:1:33: error[unsupported_construct]: arrays are not supported",
-            "<string>:1:53: error[unsupported_statement]: the 'case' statement is not supported",
-            "<string>:1:75: error[unexpected_token]: expected '=' or '<+' after the expression, found ';'",
+            "<string>:1:53: error[unsupported_statement]: the 'casex' statement is not supported",
+            "<string>:1:76: error[unexpected_token]: expected '=' or '<+' after the expression, found ';'",
         ]
     );
     let found = common::failures(

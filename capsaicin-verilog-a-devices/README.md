@@ -7,7 +7,7 @@ per instance, evaluated in one call by the Newton iteration of
 [capsaicin](https://github.com/2AMLogic/capsaicin).
 
 The devices here are the compiler's smoke-test models, a resistor, a
-capacitor and a diode, written ahead of time from the fixtures under
+capacitor, a diode and a selector that exercises `case`, written ahead of time from the fixtures under
 `capsaicin-verilog-a/tests/fixtures/smoke/` and committed. They are tests of
 the compiler, not supported device models. The header of each generated
 file records the command that writes it; `tests/generated.rs` regenerates
