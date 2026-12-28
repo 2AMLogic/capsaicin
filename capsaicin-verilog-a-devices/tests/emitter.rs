@@ -7,7 +7,7 @@ use std::io::Write;
 
 mod common;
 
-use capsaicin_verilog_a::graph::NodeKind;
+use capsaicin_verilog_a::graph::{NodeId, NodeKind};
 use capsaicin_verilog_a::{Config, EmitError, Lowerer, MemProvider, Model, Parser, Preprocessor};
 
 /// The disciplines of the smoke models, as `disciplines.va` declares them.
@@ -462,6 +462,40 @@ fn the_remaining_constructs_are_emitted() {
         "a bound that reads a parameter: {text}"
     );
     assert!(rustfmt(&text).contains("impl Block for M {"));
+}
+
+/// A derivative is declared when, and only when, a declared expression
+/// reads it. A select reads the value of its condition and the derivatives
+/// of its arms: the condition's derivative, nonzero as it is, is declared
+/// for no net, and the arm's for each port.
+#[test]
+fn only_the_derivatives_a_declared_expression_reads_are_declared() {
+    let mut model = lowered(
+        "",
+        "begin : evaluate\n      real c, x;\n      c = V(p, n) + 1.0;\n      x = exp(V(p, n));\n      I(p, n) <+ c ? x : 0.0;\n    end",
+    );
+    let (condition, then) = (0..model.graph.len())
+        .map(NodeId::from_index)
+        .find_map(|id| match &model.graph.node(id).kind {
+            NodeKind::Select {
+                condition, then, ..
+            } => Some((condition.index(), then.index())),
+            _ => None,
+        })
+        .expect("the conditional contribution");
+    let text = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap();
+    for net in 0..model.nets.len() {
+        assert!(
+            !text.contains(&format!("let d{net}_n{condition} = ")),
+            "no declared expression reads the condition's derivative: {text}"
+        );
+    }
+    for &net in &model.ports {
+        assert!(
+            text.contains(&format!("let d{net}_n{then} = ")),
+            "the select reads the arm's derivative: {text}"
+        );
+    }
 }
 
 /// `evaluate` holds `ddt` at zero, so an error that a `ddt` decides, by

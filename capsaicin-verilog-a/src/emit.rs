@@ -292,15 +292,23 @@ struct Emitter<'a> {
     reads_ddt: Vec<bool>,
     /// For each node, whether it reads a voltage input that touches each net.
     depends: Vec<Vec<bool>>,
-    /// The derivative of each real node with respect to each net, as Rust
-    /// text, or `None` where that derivative is zero by construction.
-    slopes: Vec<Vec<Option<String>>>,
+    /// The derivative of each real node with respect to each net, or `None`
+    /// where that derivative is zero by construction.
+    slopes: Vec<Vec<Option<Slope>>>,
     /// For each parameter, whether a `$param_given` reads it, so that the
     /// instance and the columns carry whether it was overridden.
     queried: Vec<bool>,
     /// For each string parameter, whether a `$simparam` names it, so that
     /// the columns carry its value for `evaluate` to read.
     named: Vec<bool>,
+}
+
+/// The derivative of one node with respect to the potential of one net: its
+/// Rust text, and the operands whose derivatives at that net the text reads.
+#[derive(Clone)]
+struct Slope {
+    text: String,
+    reads: Vec<NodeId>,
 }
 
 /// Where the block reads the value of a string parameter.
@@ -570,10 +578,10 @@ impl Emitter<'_> {
         self.depends = depends;
     }
 
-    /// The derivative of every node with respect to every net, as text.
+    /// The derivative of every node with respect to every net.
     fn find_slopes(&mut self) {
         let nets = self.model.nets.len();
-        let mut slopes: Vec<Vec<Option<String>>> = vec![vec![None; nets]; self.model.graph.len()];
+        let mut slopes = vec![vec![None; nets]; self.model.graph.len()];
         for index in 0..self.model.graph.len() {
             if !self.is_needed(index) {
                 continue;
@@ -589,26 +597,10 @@ impl Emitter<'_> {
 
     /// The variable holding the derivative of `operand` with respect to `net`,
     /// when that derivative is not zero by construction.
-    fn slope_of(operand: NodeId, net: usize, slopes: &[Vec<Option<String>>]) -> Option<String> {
+    fn slope_of(operand: NodeId, net: usize, slopes: &[Vec<Option<Slope>>]) -> Option<String> {
         slopes[operand.index()][net]
             .as_ref()
             .map(|_| format!("d{net}_n{}", operand.index()))
-    }
-
-    /// Which derivative variables `text` reads: the `d<net>_n<node>` names.
-    fn slope_variables(text: &str) -> Vec<String> {
-        fn digits(text: &str) -> bool {
-            !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
-        }
-        text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .filter(|token| {
-                token
-                    .strip_prefix('d')
-                    .and_then(|rest| rest.split_once("_n"))
-                    .is_some_and(|(net, node)| digits(net) && digits(node))
-            })
-            .map(str::to_owned)
-            .collect()
     }
 
     /// Which derivatives the roots, or a derivative they read, need: the
@@ -617,21 +609,18 @@ impl Emitter<'_> {
     /// nodes, so one pass from the last node settles it.
     fn kept_slopes(&self, roots: impl Iterator<Item = NodeId>) -> Vec<Vec<bool>> {
         let nets = self.model.nets.len();
-        let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut kept = vec![vec![false; nets]; self.model.graph.len()];
         for root in roots {
-            for (net, slope) in self.slopes[root.index()].iter().enumerate() {
-                if slope.is_some() {
-                    used.insert(format!("d{net}_n{}", root.index()));
-                }
+            for net in 0..nets {
+                kept[root.index()][net] = self.slopes[root.index()][net].is_some();
             }
         }
-        let mut kept = vec![vec![false; nets]; self.model.graph.len()];
         for index in (0..self.model.graph.len()).rev() {
             for net in 0..nets {
-                if used.contains(&format!("d{net}_n{index}")) {
-                    kept[index][net] = true;
-                    if let Some(text) = &self.slopes[index][net] {
-                        used.extend(Self::slope_variables(text));
+                if kept[index][net] {
+                    let slope = self.slopes[index][net].as_ref().expect("a kept slope");
+                    for &operand in &slope.reads {
+                        kept[operand.index()][net] = true;
                     }
                 }
             }
@@ -641,8 +630,9 @@ impl Emitter<'_> {
 
     /// The derivative of `id` with respect to the potential of `net`, by the
     /// rules of the derivative stage in plain arithmetic: `None` where it is
-    /// zero by construction. `slopes` holds the derivatives of the lower nodes.
-    fn slope_rule(&self, id: NodeId, net: usize, slopes: &[Vec<Option<String>>]) -> Option<String> {
+    /// zero by construction. `slopes` holds the derivatives of the lower
+    /// nodes.
+    fn slope_rule(&self, id: NodeId, net: usize, slopes: &[Vec<Option<Slope>>]) -> Option<Slope> {
         fn either(text: String, varies: bool) -> Option<String> {
             varies.then_some(text)
         }
@@ -650,7 +640,14 @@ impl Emitter<'_> {
         if !self.depends[index][net] || self.model.graph.node(id).ty == Type::Integer {
             return None;
         }
-        let d = |operand: NodeId| Self::slope_of(operand, net, slopes);
+        let mut reads = Vec::new();
+        let mut d = |operand: NodeId| {
+            let slope = Self::slope_of(operand, net, slopes);
+            if slope.is_some() {
+                reads.push(operand);
+            }
+            slope
+        };
         let term = |slope: Option<String>, partial: String| {
             slope.map(|slope| format!("support::term({slope}, {partial})"))
         };
@@ -667,7 +664,7 @@ impl Emitter<'_> {
         };
         let zero = |slope: Option<String>| slope.unwrap_or_else(|| "0.0".to_owned());
         let node = self.model.graph.node(id);
-        match &node.kind {
+        let text = match &node.kind {
             NodeKind::Input(Input::Voltage(k)) => {
                 let voltage = &self.model.voltages[*k];
                 Some(if voltage.plus == net {
@@ -730,7 +727,7 @@ impl Emitter<'_> {
                 let x = real(args[0]);
                 let dx = d(args[0]);
                 let y = || real(args[1]);
-                let dy = || d(args[1]);
+                let mut dy = || d(args[1]);
                 let own = value(id);
                 match function {
                     Function::Ln => over(dx, x),
@@ -831,7 +828,8 @@ impl Emitter<'_> {
             }
             // At an operating point `ddt` has zero voltage derivative.
             NodeKind::Ddt(_) => None,
-        }
+        };
+        text.map(|text| Slope { text, reads })
     }
 }
 
@@ -2122,7 +2120,7 @@ impl Emitter<'_> {
             self.write_value(id, Context::Evaluate, indent, fallible, lines)?;
             for net in 0..nets {
                 if kept[index][net] {
-                    let slope = self.slopes[index][net].as_ref().expect("a kept slope");
+                    let slope = &self.slopes[index][net].as_ref().expect("a kept slope").text;
                     lines.push(format!("{indent}let d{net}_{} = {slope};", Self::var(id)));
                 }
             }
