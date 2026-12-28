@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::iter::once;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::slice::from_ref;
@@ -212,32 +213,38 @@ fn string_list(value: Option<&Yaml>) -> Option<Vec<&str>> {
         .collect()
 }
 
-/// The input name is significant even for an empty value. Inputs can carry
-/// scripts in other languages, so keep their comment text for inspection.
-fn named_lines((name, value): (&Yaml, &Yaml)) -> Vec<(String, String)> {
+/// The pipelines of an input, each command under the name of the input that
+/// holds it. The input name is significant even for an empty value. Inputs
+/// can carry scripts in other languages, so keep their comment text for
+/// inspection.
+fn named_pipelines((name, value): (&Yaml, &Yaml)) -> Vec<Vec<(String, String)>> {
     let name = name.data.as_str().unwrap_or_default();
     let value = value.data.as_str().unwrap_or_default();
     let named = |part: &str| (format!("{name}={part}"), part.to_owned());
     let mut parts = Vec::new();
     for line in value.lines().chain(value.is_empty().then_some("")) {
-        let commands = command_parts(line, false);
+        let commands = pipelines(line, false);
         if commands.is_empty() {
-            parts.push(named(line.trim()));
+            parts.push(vec![named(line.trim())]);
         }
-        parts.extend(commands.into_iter().map(|(_, part)| named(part)));
+        parts.extend(
+            commands
+                .into_iter()
+                .map(|pipeline| pipeline.into_iter().map(|(_, part)| named(part)).collect()),
+        );
     }
     parts
 }
 
-/// Every line of every variable every `env:` block sets, as `NAME=line`, in
-/// document order.
-fn assignments(yaml: &Yaml) -> Vec<(String, String)> {
+/// Every line of every variable every `env:` block sets, as `NAME=command`
+/// in its pipeline, in document order.
+fn assignments(yaml: &Yaml) -> Vec<Vec<(String, String)>> {
     entries(yaml)
         .into_iter()
         .filter(|(key, _)| key.data.as_str() == Some("env"))
         .filter_map(|(_, env)| env.data.as_mapping())
         .flatten()
-        .flat_map(named_lines)
+        .flat_map(named_pipelines)
         .collect()
 }
 
@@ -313,21 +320,31 @@ impl RunPosition {
     }
 }
 
-/// Separate the commands on one parsed script line at shell list and pipe
-/// operators. Keep quoted and escaped operators and redirections in their
-/// command. Offsets are bytes into the original line for order diagnostics.
-fn command_parts(line: &str, shell_comments: bool) -> Vec<(usize, &str)> {
-    let mut parts = Vec::new();
+/// Separate one parsed script line into its pipelines: the commands a `|`
+/// or `|&` joins, in the order they run. `&&`, `||`, `;` and `&` start the
+/// next pipeline, which takes nothing from the one before. Keep quoted and
+/// escaped operators and redirections in their command. Offsets are bytes
+/// into the original line for order diagnostics.
+fn pipelines(line: &str, shell_comments: bool) -> Vec<Vec<(usize, &str)>> {
+    /// Adds the command in `line[start..end]`, when it holds one.
+    fn emit<'a>(commands: &mut Vec<(usize, &'a str)>, line: &'a str, start: usize, end: usize) {
+        let part = line[start..end].trim_ascii_start();
+        if !part.is_empty() {
+            commands.push((end - part.len(), part.trim_ascii_end()));
+        }
+    }
+    /// Ends the pipeline, keeping it when it holds a command.
+    fn close<'a>(pipelines: &mut Vec<Vec<(usize, &'a str)>>, commands: &mut Vec<(usize, &'a str)>) {
+        if !commands.is_empty() {
+            pipelines.push(mem::take(commands));
+        }
+    }
+    let mut pipelines = Vec::new();
+    let mut commands = Vec::new();
     let mut start = 0;
     let mut quote = None;
     let mut chars = line.char_indices().peekable();
-    let mut emit = |start: usize, end: usize| {
-        let raw = &line[start..end];
-        let part = raw.trim_ascii_start();
-        if !part.is_empty() {
-            parts.push((end - part.len(), part.trim_ascii_end()));
-        }
-    };
+    let mut end = line.len();
     while let Some((i, c)) = chars.next() {
         match c {
             // Actions evaluates expressions before the shell sees the line.
@@ -348,21 +365,39 @@ fn command_parts(line: &str, shell_comments: bool) -> Vec<(usize, &str)> {
             _ if quote.is_some() => (),
             '\'' | '"' => quote = Some(c),
             '#' if shell_comments && (i == start || line[..i].ends_with([' ', '\t'])) => {
-                emit(start, i);
-                return parts;
+                end = i;
+                break;
             }
             // File descriptor duplication, clobber and combined output redirects.
             '<' | '>' if chars.next_if(|(_, c)| *c == '&' || *c == '|').is_some() => (),
             '&' if chars.peek().is_some_and(|(_, c)| *c == '>') => (),
             ';' | '|' | '&' => {
-                emit(start, i);
-                start = i + 1;
+                emit(&mut commands, line, start, i);
+                // `|` and `|&` keep the pipeline. `||`, `&&` and `;;` are
+                // list operators, their second character taken with the first.
+                let second = chars
+                    .next_if(|(_, next)| *next == c || (c == '|' && *next == '&'))
+                    .map(|(_, next)| next);
+                start = i + 1 + usize::from(second.is_some());
+                if !matches!((c, second), ('|', None | Some('&'))) {
+                    close(&mut pipelines, &mut commands);
+                }
             }
             _ => (),
         }
     }
-    emit(start, line.len());
-    parts
+    emit(&mut commands, line, start, end);
+    close(&mut pipelines, &mut commands);
+    pipelines
+}
+
+/// The commands on one parsed script line, in order, without the pipelines
+/// that join them.
+fn command_parts(line: &str, shell_comments: bool) -> Vec<(usize, &str)> {
+    pipelines(line, shell_comments)
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 #[test]
@@ -375,6 +410,34 @@ fn shell_operators_only_separate_commands_when_unquoted() {
             [(0, cmd), (line.find("cargo").unwrap(), "cargo --version")]
         );
     }
+}
+
+#[test]
+fn only_unquoted_pipes_join_commands_into_one_pipeline() {
+    let cmd = r#"echo 'a|b' "c||d" e\|f 2>&1 HOOK=${{ inputs.hook || '}} | default' }}"#;
+    for separator in ["&&", "||", ";", "&"] {
+        let line = format!("{cmd} |& tee log.txt | cat{separator}cargo --version # ignore | echo");
+        let at = |part: &'static str| (line.find(part).unwrap(), part);
+        assert_eq!(
+            pipelines(&line, true),
+            [
+                vec![at(cmd), at("tee log.txt"), at("cat")],
+                vec![at("cargo --version")]
+            ],
+            "{separator}"
+        );
+    }
+    assert_eq!(
+        pipelines("a | b; c && d |& e || f & g", true),
+        [
+            vec![(0, "a"), (4, "b")],
+            vec![(7, "c")],
+            vec![(12, "d"), (17, "e")],
+            vec![(22, "f")],
+            vec![(26, "g")],
+        ]
+    );
+    assert!(pipelines("  # comment | apt", true).is_empty());
 }
 
 /// Find the first command carrying every fragment, including its position
@@ -607,28 +670,38 @@ fn check_no_system_ngspice(name: &str, workflow: &Yaml) -> Result<(), String> {
         .chain(options)
         .filter_map(|node| node.data.as_str())
         .flat_map(str::lines)
-        .flat_map(|line| command_parts(line, true))
-        .map(|(_, command)| (command.to_owned(), command.to_owned()));
+        .flat_map(|line| pipelines(line, true))
+        .map(|pipeline| {
+            pipeline
+                .into_iter()
+                .map(|(_, command)| (command.to_owned(), command.to_owned()))
+                .collect::<Vec<_>>()
+        });
     // An input can be a script its action runs, in a language no key names:
     // every line counts, under the name of the input that holds it.
     let nodes = jobs(workflow).flat_map(|job| once(job).chain(job_steps(job)));
     let inputs = nodes
         .filter_map(|node| node.get("with")?.data.as_mapping())
         .flatten()
-        .flat_map(named_lines);
-    for (named, line) in commands.chain(inputs).chain(assignments(workflow)) {
-        let installs = runs_apt(&line) && line.contains("ngspice");
-        let names_another = (named.contains("NGSPICE=") || line.contains("NGSPICE:"))
-            && !named.contains(ORACLE)
-            && !pinned_oracle_path(&line);
-        if installs || names_another {
-            let (source, text) = if installs {
-                (format!("apt, not {ORACLE}"), line)
-            } else {
-                (format!("a name that is not {ORACLE}"), named)
-            };
-            return Err(format!("{name} takes its ngspice from {source}: {text}"));
-        }
+        .flat_map(named_pipelines);
+    for pipeline in commands.chain(inputs).chain(assignments(workflow)) {
+        let texts: Vec<&str> = pipeline.iter().map(|(_, text)| text.as_str()).collect();
+        // A pipe hands a command the output of the one before, so ngspice
+        // named anywhere in a pipeline that runs apt reaches the install.
+        let takes_from = if texts.iter().any(|text| runs_apt(text))
+            && texts.iter().any(|text| text.contains("ngspice"))
+        {
+            format!("apt, not {ORACLE}: {}", texts.join(" | "))
+        } else if let Some((named, _)) = pipeline.iter().find(|(named, line)| {
+            (named.contains("NGSPICE=") || line.contains("NGSPICE:"))
+                && !named.contains(ORACLE)
+                && !pinned_oracle_path(line)
+        }) {
+            format!("a name that is not {ORACLE}: {named}")
+        } else {
+            continue;
+        };
+        return Err(format!("{name} takes its ngspice from {takes_from}"));
     }
     Ok(())
 }
@@ -1217,7 +1290,13 @@ fn installation_and_oracle_assignments_are_checked_per_command() {
         (oracle, INSTALL),
         ("sudo apt-get update", INSTALL),
     ] {
-        for (style, join) in [("|", ""), (">-", " &&")] {
+        for (style, join) in [
+            ("|", ""),
+            (">-", " &&"),
+            (">-", " ||"),
+            (">-", ";"),
+            (">-", " &"),
+        ] {
             let script = format!("{style}\n            {first}{join}\n            {second}");
             let run = format!("      - run: {script}");
             let env = format!("      - run: cargo test\n        env:\n          PREPARE: {script}");
@@ -1228,6 +1307,64 @@ fn installation_and_oracle_assignments_are_checked_per_command() {
                     _ => None,
                 };
                 assert_oracle_source(&workflow_from(&[&step]), drift);
+            }
+        }
+    }
+}
+
+/// The steps that hand a script to the shell: a `run` line, a `run` block
+/// and an `env` value.
+fn carrying_steps(script: &str) -> [String; 3] {
+    [
+        format!("      - run: {script}"),
+        format!("      - run: |\n          {script}"),
+        format!("      - run: cargo test\n        env:\n          PREPARE: {script}"),
+    ]
+}
+
+#[test]
+fn ngspice_piped_into_an_apt_install_is_an_installation() {
+    for (script, reported) in [
+        (
+            "echo ngspice | xargs sudo apt-get install -y",
+            "echo ngspice | xargs sudo apt-get install -y",
+        ),
+        (
+            "echo ngspice | cat | xargs sudo apt-get install -y",
+            "echo ngspice | cat | xargs sudo apt-get install -y",
+        ),
+        (
+            "sudo apt-get install -y ngspice | tee install.log",
+            "sudo apt-get install -y ngspice | tee install.log",
+        ),
+        (
+            "echo ngspice | xargs sudo apt-get install -y > install.log",
+            "echo ngspice | xargs sudo apt-get install -y > install.log",
+        ),
+        (
+            "echo ngspice |& xargs apt install -y",
+            "echo ngspice | xargs apt install -y",
+        ),
+    ] {
+        for step in carrying_steps(script) {
+            assert_oracle_source(
+                &workflow_from(&[&step]),
+                Some(format!("apt, not {ORACLE}: {reported}")),
+            );
+        }
+    }
+}
+
+#[test]
+fn list_operators_keep_an_apt_install_apart_from_the_oracle() {
+    let oracle = "tools/oracle/ngspice --version";
+    for join in [" && ", " || ", "; ", " & "] {
+        for script in [
+            format!("sudo apt-get install -y bison{join}{oracle}"),
+            format!("{oracle}{join}sudo apt-get install -y bison"),
+        ] {
+            for step in carrying_steps(&script) {
+                assert_oracle_source(&workflow_from(&[&step]), None);
             }
         }
     }
