@@ -253,17 +253,36 @@ impl RetryPolicy {
     };
 }
 
-fn fetch_files(dir: &Path, source: &Source) -> Result<(), Error> {
-    fetch_files_with(dir, source, &RetryPolicy::STANDARD, curl)
+/// The time the retry loop reads and waits on.
+trait Clock {
+    fn now(&self) -> Instant;
+    fn sleep(&self, duration: Duration);
 }
 
-/// `fetch_files` with the policy and the transfer of one attempt supplied;
-/// the transfer writes `url` to `tmp` within its third argument or fails with
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        thread::sleep(duration);
+    }
+}
+
+fn fetch_files(dir: &Path, source: &Source) -> Result<(), Error> {
+    fetch_files_with(dir, source, &RetryPolicy::STANDARD, &SystemClock, curl)
+}
+
+/// `fetch_files` with the policy, the clock and the transfer of one attempt
+/// supplied; the transfer writes `url` to `tmp` within its third argument or fails with
 /// a one-line reason.
 fn fetch_files_with(
     dir: &Path,
     source: &Source,
     policy: &RetryPolicy,
+    clock: &impl Clock,
     transfer: impl FnMut(&str, &Path, Duration) -> Result<(), String>,
 ) -> Result<(), Error> {
     let base = source.url.replace("{revision}", &source.revision);
@@ -280,7 +299,7 @@ fn fetch_files_with(
         }
         let tmp = target.with_extension("part");
         let url = format!("{base}{}", file.path);
-        let bytes = match download(&url, &tmp, policy, &mut transfer) {
+        let bytes = match download(&url, &tmp, policy, clock, &mut transfer) {
             Ok(bytes) => bytes,
             Err(e) => {
                 let _ = fs::remove_file(&tmp);
@@ -310,15 +329,16 @@ fn download(
     url: &str,
     tmp: &Path,
     policy: &RetryPolicy,
+    clock: &impl Clock,
     transfer: &mut impl FnMut(&str, &Path, Duration) -> Result<(), String>,
 ) -> Result<Vec<u8>, Error> {
-    let started = Instant::now();
+    let started = clock.now();
     let mut attempt = 1;
     loop {
         match transfer(url, tmp, policy.attempt_timeout) {
             Ok(()) => return fs::read(tmp).map_err(|e| io(tmp, e)),
             Err(why) => {
-                let spent = started.elapsed();
+                let spent = clock.now().duration_since(started);
                 if attempt >= policy.attempts || spent + policy.delay >= policy.budget {
                     return Err(Error::Download(format!(
                         "{url}: {why} (attempt {attempt} of {}, {} s in all)",
@@ -331,7 +351,7 @@ fn download(
                     policy.attempts,
                     policy.delay.as_secs()
                 );
-                thread::sleep(policy.delay);
+                clock.sleep(policy.delay);
                 attempt += 1;
             }
         }
@@ -389,7 +409,34 @@ mod tests {
     use crate::manifest::{FilePin, SourceKind};
     use std::cell::Cell;
 
-    /// The shipped policy, with its waits and bounds scaled to milliseconds.
+    /// A clock that moves only when a wait or a scripted transfer advances
+    /// it, so host scheduling has no part in what the retry loop decides.
+    struct FakeClock {
+        start: Instant,
+        elapsed: Cell<Duration>,
+    }
+
+    impl FakeClock {
+        fn new() -> FakeClock {
+            FakeClock {
+                start: Instant::now(),
+                elapsed: Cell::new(Duration::ZERO),
+            }
+        }
+    }
+
+    impl Clock for FakeClock {
+        fn now(&self) -> Instant {
+            self.start + self.elapsed.get()
+        }
+
+        fn sleep(&self, duration: Duration) {
+            self.elapsed.set(self.elapsed.get() + duration);
+        }
+    }
+
+    /// The shipped policy, with its waits and bounds scaled to milliseconds,
+    /// for the test that runs real `curl` on the system clock.
     const FAST: RetryPolicy = RetryPolicy {
         delay: Duration::from_millis(5),
         attempt_timeout: Duration::from_millis(20),
@@ -457,8 +504,8 @@ mod tests {
         let src = source("https://example.invalid/pdk/{revision}/", body);
         let attempts = Cell::new(0u32);
         let bound = Cell::new(None);
-        let started = Instant::now();
-        fetch_files_with(&dir, &src, &FAST, |_, tmp, timeout| {
+        let clock = FakeClock::new();
+        fetch_files_with(&dir, &src, &shipped, &clock, |_, tmp, timeout| {
             attempts.set(attempts.get() + 1);
             bound.set(Some(timeout));
             if attempts.get() <= 7 {
@@ -469,8 +516,12 @@ mod tests {
         })
         .unwrap();
         assert_eq!(attempts.get(), 8);
-        assert_eq!(bound.get(), Some(FAST.attempt_timeout));
-        assert!(started.elapsed() >= FAST.delay * 7, "the waits were slept");
+        assert_eq!(bound.get(), Some(shipped.attempt_timeout));
+        assert_eq!(
+            clock.elapsed.get(),
+            shipped.delay * 7,
+            "the waits were slept"
+        );
         assert_eq!(fs::read(dir.join("LICENSE")).unwrap(), body);
         assert_eq!(entries(&dir), vec![PathBuf::from("LICENSE")]);
         fs::remove_dir_all(&dir).unwrap();
@@ -481,14 +532,15 @@ mod tests {
         let dir = temp_dir("exhausted");
         let src = source("https://example.invalid/pdk/{revision}/", b"LICENSE\n");
         let attempts = Cell::new(0u32);
-        let started = Instant::now();
-        let err = fetch_files_with(&dir, &src, &FAST, |_, _, _| {
+        let shipped = RetryPolicy::STANDARD;
+        let clock = FakeClock::new();
+        let err = fetch_files_with(&dir, &src, &shipped, &clock, |_, _, _| {
             attempts.set(attempts.get() + 1);
             Err(REFUSED.to_string())
         })
         .unwrap_err();
-        assert_eq!(attempts.get(), FAST.attempts);
-        assert!(started.elapsed() >= FAST.delay * (FAST.attempts - 1));
+        assert_eq!(attempts.get(), shipped.attempts);
+        assert_eq!(clock.elapsed.get(), shipped.delay * (shipped.attempts - 1));
         let msg = err.to_string();
         assert!(msg.contains(&url_of(&src)), "{msg}");
         assert!(
@@ -503,13 +555,14 @@ mod tests {
     fn a_stalled_transfer_ends_at_the_budget_before_the_attempts_run_out() {
         let dir = temp_dir("stalled");
         let src = source("https://example.invalid/pdk/{revision}/", b"LICENSE\n");
+        let shipped = RetryPolicy::STANDARD;
         let attempts = Cell::new(0u32);
-        let started = Instant::now();
-        let err = fetch_files_with(&dir, &src, &FAST, |_, tmp, timeout| {
+        let clock = FakeClock::new();
+        let err = fetch_files_with(&dir, &src, &shipped, &clock, |_, tmp, timeout| {
             attempts.set(attempts.get() + 1);
             // The attempt uses its whole bound and leaves a partial file, as
             // curl does when `--max-time` ends a transfer that stopped.
-            thread::sleep(timeout + Duration::from_millis(5));
+            clock.sleep(timeout);
             fs::write(tmp, "L").unwrap();
             Err(format!(
                 "curl: (28) Operation timed out after {} milliseconds with 1 bytes received",
@@ -517,12 +570,9 @@ mod tests {
             ))
         })
         .unwrap_err();
-        assert!(
-            attempts.get() >= 3 && attempts.get() < FAST.attempts,
-            "{}",
-            attempts.get()
-        );
-        assert!(started.elapsed() >= FAST.budget);
+        // Three 60 s attempts and two 5 s waits.
+        assert_eq!(attempts.get(), 3);
+        assert_eq!(clock.elapsed.get(), Duration::from_secs(190));
         let msg = err.to_string();
         assert!(
             msg.contains(&url_of(&src)) && msg.contains("timed out"),
@@ -530,6 +580,31 @@ mod tests {
         );
         assert!(entries(&dir).is_empty(), "no .part and no file");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_retry_starts_only_while_the_next_wait_ends_inside_the_budget() {
+        let shipped = RetryPolicy::STANDARD;
+        // The longest a first attempt can take and leave the sum of it and
+        // the wait at the budget.
+        let edge = shipped.budget - shipped.delay;
+        let tick = Duration::from_nanos(1);
+        for (first, expected) in [(edge - tick, 2), (edge, 1), (edge + tick, 1)] {
+            let dir = temp_dir("budget");
+            let src = source("https://example.invalid/pdk/{revision}/", b"LICENSE\n");
+            let attempts = Cell::new(0u32);
+            let clock = FakeClock::new();
+            fetch_files_with(&dir, &src, &shipped, &clock, |_, _, _| {
+                attempts.set(attempts.get() + 1);
+                // A second attempt, when there is one, leaves no room for a
+                // third.
+                clock.sleep(first);
+                Err(REFUSED.to_string())
+            })
+            .unwrap_err();
+            assert_eq!(attempts.get(), expected, "first attempt took {first:?}");
+            fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]
@@ -543,7 +618,7 @@ mod tests {
         let dir = temp_dir("http");
         let src = source("http://127.0.0.1:9/pdk/{revision}/", b"LICENSE\n");
         let attempts = Cell::new(0u32);
-        let err = fetch_files_with(&dir, &src, &policy, |url, tmp, timeout| {
+        let err = fetch_files_with(&dir, &src, &policy, &SystemClock, |url, tmp, timeout| {
             attempts.set(attempts.get() + 1);
             curl(url, tmp, timeout)
         })
