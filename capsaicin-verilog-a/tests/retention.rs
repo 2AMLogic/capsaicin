@@ -1,0 +1,139 @@
+//! Which reads of an assigned variable lower, and which are refused because
+//! they can see the value of an earlier analog evaluation (LRM 3.2, 5.3.2).
+//! Every module here was written for this repository. The oracle comparison
+//! of the accepted forms is `retention.sp` in `capsaicin-verilog-a-devices`.
+
+mod common;
+
+use capsaicin_verilog_a::graph::{Inputs, Value};
+use capsaicin_verilog_a::Lowerer;
+
+/// A module `m(p, n)` with `items` and the statements of its analog block.
+fn source(items: &str, analog: &str) -> String {
+    format!(
+        "nature Voltage; units = \"V\"; access = V; abstol = 1e-6; endnature\n\
+         nature Current; units = \"A\"; access = I; abstol = 1e-12; endnature\n\
+         discipline electrical; potential Voltage; flow Current; enddiscipline\n\
+         module m(p, n);\n  inout p, n;\n  electrical p, n;\n  {items}\n  \
+         analog begin\n{analog}\n  end\nendmodule\n"
+    )
+}
+
+/// The current at 2 V with the first parameter at `first`.
+fn current(items: &str, analog: &str, first: i32) -> f64 {
+    let models = Lowerer::new()
+        .lower(&common::tree(&source(items, analog)))
+        .unwrap_or_else(|diagnostics| panic!("{analog}\n{diagnostics}"));
+    let model = &models[0];
+    let parameters = model
+        .parameter_values(300.0, &[Some(Value::Integer(first))])
+        .unwrap();
+    let point = model
+        .operating_point(&Inputs::new(&[2.0, 0.0], &parameters, 300.0))
+        .unwrap();
+    match point.flows[0] {
+        Some(Value::Real(flow)) => flow,
+        ref other => panic!("a real flow: {other:?}"),
+    }
+}
+
+fn refused(items: &str, analog: &str, name: &str) {
+    let diagnostics = Lowerer::new()
+        .lower(&common::tree(&source(items, analog)))
+        .expect_err(analog)
+        .to_string();
+    let expected = format!("'{name}' may read a value retained from a previous analog evaluation");
+    assert!(
+        diagnostics.lines().count() == 1 && diagnostics.contains(&expected),
+        "{analog}\n{diagnostics}"
+    );
+}
+
+const ITEMS: &str = "parameter integer mode = 0; real x = 0.5, y; integer flag, other;";
+
+#[test]
+fn a_read_assigned_on_every_path_that_reaches_it_lowers() {
+    for analog in [
+        // The same condition, written twice.
+        "if (V(p,n) > 1.0) y = 3.0; if (V(p,n) > 1.0) I(p,n) <+ y;",
+        // A condition that implies the write's.
+        "if (V(p,n) > 1.0 || V(p,n) < 0.0) y = 3.0;
+         if (V(p,n) > 1.0) I(p,n) <+ y;",
+        // The test through a variable, and its negation.
+        "flag = V(p,n) > 1.0; if (flag != 0) y = 3.0; if (!(flag == 0)) I(p,n) <+ y;",
+        "if (V(p,n) < 1.0) ; else y = 3.0; if (!(V(p,n) < 1.0)) I(p,n) <+ y;",
+        // A flag that a voltage selects.
+        "flag = 0; if (V(p,n) > 1.0) begin flag = 1; y = 3.0; end if (flag) I(p,n) <+ y;",
+        // A varying case covering what the read selects.
+        "flag = V(p,n); case (flag) 1, 2: y = 3.0; endcase case (flag) 2: I(p,n) <+ y; endcase",
+    ] {
+        assert_eq!(current(ITEMS, analog, 0), 3.0, "{analog}");
+    }
+}
+
+#[test]
+fn a_path_of_the_instance_that_never_assigns_reads_the_declared_value() {
+    // Each with the values at modes 0 and 1.
+    for (analog, values) in [
+        ("if (mode != 0) x = 3.0; I(p,n) <+ x;", [0.5, 3.0]),
+        ("if (mode != 0) y = 3.0; I(p,n) <+ y;", [0.0, 3.0]),
+        // The write is under a voltage, on a path the instance may not have.
+        (
+            "if (mode != 0) begin if (V(p,n) > 0.0) y = 3.0; else y = 4.0; end I(p,n) <+ y;",
+            [0.0, 3.0],
+        ),
+        ("if ($param_given(mode)) x = 3.0; I(p,n) <+ x;", [0.5, 0.5]),
+        // The read comes first, on a path that excludes the later write.
+        (
+            "y = 1.0; if (mode != 0) y = x; if (mode == 0) x = 3.0; I(p,n) <+ y;",
+            [1.0, 0.5],
+        ),
+        // A loop whose first test the instance decides.
+        (
+            "flag = 0; while (flag < mode) begin y = 3.0; flag = flag + 1; end I(p,n) <+ y;",
+            [0.0, 3.0],
+        ),
+        // A guard constant through a variable: the dead arm neither writes
+        // nor reads.
+        (
+            "flag = 1; if (!flag) x = y; else x = 3.0; if (!flag) y = x; I(p,n) <+ x;",
+            [3.0, 3.0],
+        ),
+    ] {
+        for (mode, value) in values.into_iter().enumerate() {
+            assert_eq!(
+                current(ITEMS, analog, mode as i32),
+                value,
+                "{analog} {mode}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_read_that_can_see_an_earlier_evaluation_is_refused() {
+    for (analog, name) in [
+        // Before a later write of the same evaluation.
+        ("y = x; x = V(p,n); I(p,n) <+ y;", "x"),
+        // On a parameter path that goes on to write: it accumulates.
+        ("if (mode != 0) x = 1.0; if (mode == 0) x = 2.0 * x; I(p,n) <+ x;", "x"),
+        // Written when something that changes between evaluations holds.
+        ("if (V(p,n) > 1.0) x = 3.0; I(p,n) <+ x;", "x"),
+        ("if ($temperature > 300.0) x = 3.0; I(p,n) <+ x;", "x"),
+        ("if ($vt > 0.03) x = 3.0; I(p,n) <+ x;", "x"),
+        ("if ($simparam(\"gmin\", 0.0) > 0.0) x = 3.0; I(p,n) <+ x;", "x"),
+        ("other = $temperature; case (other) 300: x = 3.0; endcase I(p,n) <+ x;", "x"),
+        // Another condition than the write's: comparisons are not ordered.
+        ("if (V(p,n) > 1.0) y = 3.0; if (V(p,n) > 2.0) I(p,n) <+ y;", "y"),
+        // The same text, of a variable that changed in between.
+        ("y = V(p,n); if (y > 1.0) x = 3.0; y = 2.0 * y; if (y > 1.0) I(p,n) <+ x;", "x"),
+        // A parameter decides one test and a voltage the other.
+        ("if (mode != 0 && V(p,n) > 1.0) x = 3.0; if (mode != 0) I(p,n) <+ x;", "x"),
+        // A loop whose length a voltage decides.
+        ("flag = 0; while (flag < V(p,n)) begin x = 3.0; flag = flag + 1; end I(p,n) <+ x;", "x"),
+        // Inside a loop, before the write of the same pass.
+        ("y = 0.0; flag = 0; while (flag < 2) begin if (flag == 0) y = x; x = 1.0; flag = flag + 1; end I(p,n) <+ y;", "x"),
+    ] {
+        refused(ITEMS, analog, name);
+    }
+}

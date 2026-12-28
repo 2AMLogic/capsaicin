@@ -54,6 +54,7 @@ pub mod predicate_check;
 pub mod product;
 pub mod radial;
 pub mod required;
+pub mod retention;
 pub mod scaled_slope;
 pub mod simulated;
 pub mod sense;
@@ -871,6 +872,50 @@ fn flow_reads_match_the_oracle_at_every_statement_position_and_multiplier() {
             );
         }
     }
+}
+
+/// Every row in the graph and in the block against ngspice (retention.sp).
+#[test]
+fn a_variable_assigned_under_related_conditions_matches_the_oracle() {
+    use retention::{Retention, RetentionInstance};
+    let source = Preprocessor::new(Config::default(), Box::new(FsProvider))
+        .preprocess_file("fixtures/retention.va")
+        .unwrap();
+    let mut model = Lowerer::new()
+        .lower(&Parser::default().parse(source).unwrap())
+        .unwrap()
+        .remove(0);
+    let mut rows = 0;
+    for line in include_str!("../fixtures/retention.expected")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+    {
+        let row: Vec<f64> = line.split_whitespace().map(|v| v.parse().unwrap()).collect();
+        let [mode, bias, current, conductance] = row[..] else {
+            panic!("four columns: {line}");
+        };
+        let mode = mode as i32;
+        let instance = RetentionInstance::bind(300.0, &[("mode", mode.into())]).unwrap();
+        let block = Retention::from_instances(&[instance]).unwrap();
+        let mut out = Linearized::new(2, 1);
+        block.evaluate(&[bias, 0.0], 0.0, &mut out);
+        within(1e-12, out.current(0, 0), current, line);
+        within(1e-12, out.conductance(0, 0, 0), conductance, line);
+
+        let parameters = model
+            .parameter_values(300.0, &[Some(Value::Integer(mode))])
+            .unwrap();
+        let jacobian = model
+            .jacobian(&Inputs::new(&[bias, 0.0], &parameters, 300.0))
+            .unwrap();
+        let Some(Value::Real(flow)) = jacobian.point.flows[0] else {
+            panic!("a real flow");
+        };
+        within(1e-12, flow, current, line);
+        within(1e-12, jacobian.conductance[0][0], conductance, line);
+        rows += 1;
+    }
+    assert_eq!(rows, 7);
 }
 
 /// Currents from ngspice 47 and OpenVAF-r (loop_flow.sp), at k = 1 V.

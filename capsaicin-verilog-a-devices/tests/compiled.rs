@@ -56,6 +56,11 @@ fn execute_freshly_emitted_devices() {
             include_str!("compiled/functions.expected"),
         ),
         ("probe_guards.va", include_str!("compiled/probe_guards.va")),
+        ("retention.va", include_str!("compiled/retention.va")),
+        (
+            "retention.expected",
+            include_str!("compiled/retention.expected"),
+        ),
     ] {
         fs::write(fixtures.join(name), contents).unwrap();
     }
@@ -139,6 +144,7 @@ fn execute_freshly_emitted_devices() {
         ("scaled_slope", "scaled_slope"),
         ("connected", "connected"),
         ("controlled", "controlled"),
+        ("retention", "retention"),
     ] {
         let mut command = cargo();
         command
