@@ -71,7 +71,7 @@ fn execute_freshly_emitted_devices() {
                  real x;
                  x = V(p, n);
                  {}
-                 I(p, n) <+ x;
+                 I(p, n) <+ x + ddt(x);
                end
              endmodule\n",
             "x = x + 1.0;\n".repeat(2048)
@@ -171,6 +171,11 @@ fn execute_freshly_emitted_devices() {
             command.args(["-Ifixtures", "-DTEST_MODELS"]);
         }
         let code = String::from_utf8(run(command.arg(source))).unwrap();
+        if module == "box" {
+            // The allocation test must exercise both sets of part methods.
+            assert!(code.contains("fn evaluate_part1("));
+            assert!(code.contains("fn evaluate_charge_part1("));
+        }
         let invocation = code
             .lines()
             .find(|line| line.starts_with("//! cargo run "))
@@ -196,6 +201,11 @@ capsaicin-verilog-a-devices = {{ path = {:?} }}
     );
     fs::write(project.join("Cargo.toml"), manifest).unwrap();
     fs::copy(root.join("Cargo.lock"), project.join("Cargo.lock")).unwrap();
+    fs::copy(
+        root.join("capsaicin/tests/counting/mod.rs"),
+        src.join("counting.rs"),
+    )
+    .unwrap();
     fs::write(src.join("lib.rs"), include_str!("compiled/checks.rs")).unwrap();
     run(cargo().args(["test", "--offline", "--lib"]));
     fs::remove_dir_all(project).unwrap();

@@ -2141,7 +2141,7 @@ comparison and removes the crate; CI runs it with `--check`.
   `tools/oracle/osdi --source` provides, with `psp103/` and `mosvar/` as
   its include paths and no define but the preprocessor's own, the `emit`
   example writes about 197,000 lines, 9.6 MB, which `rustfmt` lays out as
-  214,923 lines.
+  214,929 lines.
   No construct of the module reaches a refusal of "What is
   refused" above.
 - **The header names where the block comes from.** For a model whose
@@ -2172,8 +2172,11 @@ comparison and removes the crate; CI runs it with `--check`.
 - **Long methods are cut.** `evaluate` and `evaluate_charge` of this module
   are too long for rustc as one function each, so the emitter writes each as
   a sequence of `#[inline(never)]` methods that pass values through arrays
-  ([`profile/psp-compile.md`](profile/psp-compile.md)). A shorter body, as
-  of the smoke devices, is one method.
+  ([`profile/psp-compile.md`](profile/psp-compile.md)). Each split method
+  reserves its arrays in thread-local storage. Current and charge evaluation
+  can reuse them across lanes and calls without allocating, and threads
+  evaluating the same block have separate arrays. A shorter body, as of the
+  smoke devices, is one method.
 
 The comparison is `tests/psp_block/compare.rs` of
 `capsaicin-verilog-a-devices`, compiled against the crate. It builds

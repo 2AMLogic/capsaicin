@@ -6,8 +6,8 @@
 //! carries debug information (`docs/profile/psp-compile.md`). A long body
 //! is therefore written as a sequence of `#[inline(never)]` methods, each a
 //! run of whole statements in the order they had. A value one part computes
-//! and a later one reads goes through an array on the heap, one per scalar
-//! type; a value that reads no other local is written again where it is
+//! and a later one reads goes through a thread-local array, one per scalar
+//! type. A value that reads no other local is written again where it is
 //! read. A short body is written as it was.
 //!
 //! The cut works on the statements the emitter wrote, one unit each: a unit
@@ -193,11 +193,7 @@ pub(super) fn write(
     // What each part reads of the parts before it, and which of those values
     // it writes again itself.
     let mut imports = Vec::with_capacity(ranges.len());
-    const ARRAYS: [(&str, &str, &str); 3] = [
-        ("reals", "f64", "0.0"),
-        ("integers", "i32", "0"),
-        ("flags", "bool", "false"),
-    ];
+    const ARRAYS: [(&str, &str); 3] = [("reals", "f64"), ("integers", "i32"), ("flags", "bool")];
     let mut slots = HashMap::new();
     let mut counts = [0; ARRAYS.len()];
     for range in &ranges {
@@ -219,7 +215,7 @@ pub(super) fn write(
                 if let Entry::Vacant(entry) = slots.entry(at) {
                     let kind = ARRAYS
                         .iter()
-                        .position(|&(_, ty, _)| ty == local.ty)
+                        .position(|&(_, ty)| ty == local.ty)
                         .ok_or_else(|| {
                             format!(
                                 "cannot pass local {} of type {} between parts of {}",
@@ -234,20 +230,32 @@ pub(super) fn write(
         read.sort_unstable();
         imports.push(read);
     }
-    let mut lane_loop = Vec::new();
-    // By path: a module's device type can be named `Box`.
-    for ((array, ty, zero), count) in ARRAYS.iter().zip(counts) {
-        lane_loop.push(format!(
-            "        let mut {array}: ::std::boxed::Box<[{ty}; {count}]> = \
-             ::std::boxed::Box::new([{zero}; {count}]);"
-        ));
-    }
-    lane_loop.push("        for lane in 0..lanes {".to_owned());
+    // The dimensions are known at emission. Const-initialized thread-local
+    // storage keeps even a large model's arrays off the call stack and lets
+    // threads evaluate the same block independently. The parts call no user
+    // code, and each lane writes every carried value before reading it.
+    let [reals, integers, flags] = counts;
+    let array_types = format!("([f64; {reals}], [i32; {integers}], [bool; {flags}])");
+    let zeros = format!("([0.0; {reals}], [0; {integers}], [false; {flags}])");
+    let parameters = ARRAYS
+        .iter()
+        .zip(counts)
+        .map(|((array, ty), count)| format!("{array}: &mut [{ty}; {count}]"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut lane_loop = vec![
+        "        ::std::thread_local! {".to_owned(),
+        format!("            static SCRATCH: ::std::cell::RefCell<{array_types}> ="),
+        format!("                const {{ ::std::cell::RefCell::new({zeros}) }};"),
+        "        }".to_owned(),
+        "        SCRATCH.with_borrow_mut(|(reals, integers, flags)| {".to_owned(),
+        "            for lane in 0..lanes {".to_owned(),
+    ];
     let mut parts = Vec::new();
     for (k, (range, read)) in ranges.iter().zip(&imports).enumerate() {
         let name = format!("{}_part{k}", method.name);
         lane_loop.push(format!(
-            "            self.{name}(v, {}, lane, &mut reals, &mut integers, &mut flags);",
+            "                self.{name}(v, {}, lane, reals, integers, flags);",
             method.arguments
         ));
         parts.push(String::new());
@@ -256,14 +264,8 @@ pub(super) fn write(
             "    #[allow(unused_variables, unused_mut, clippy::too_many_arguments)]".to_owned(),
         );
         parts.push(format!(
-            "    fn {name}(&self, v: &[f64], {}, lane: usize, {}) {{",
-            method.parameters,
-            ARRAYS
-                .iter()
-                .zip(counts)
-                .map(|((array, ty, _), count)| format!("{array}: &mut [{ty}; {count}]"))
-                .collect::<Vec<_>>()
-                .join(", ")
+            "    fn {name}(&self, v: &[f64], {}, lane: usize, {parameters}) {{",
+            method.parameters
         ));
         parts.push("        let lanes = out.lanes();".to_owned());
         for &at in read {
@@ -288,7 +290,8 @@ pub(super) fn write(
         }
         parts.push("    }".to_owned());
     }
-    lane_loop.push("        }".to_owned());
+    lane_loop.push("            }".to_owned());
+    lane_loop.push("        });".to_owned());
     Ok(Body { lane_loop, parts })
 }
 
@@ -356,7 +359,7 @@ mod tests {
         assert!(parts.contains("let c2: i32 = integers[1];"));
         assert!(parts.contains("flags[0] = bad_n3;"));
         assert!(parts.contains("let bad_n3: bool = flags[0];"));
-        assert!(body.lane_loop[1].contains("Box<[i32; 2]>"));
+        assert!(parts.contains("integers: &mut [i32; 2]"));
     }
 
     #[test]
