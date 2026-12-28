@@ -63,7 +63,8 @@
 //!   charge, and the [`Limiter`]s that bound its voltages.
 //! - [`limiting`]: junction limiting and FET limiting.
 //! - [`operating_point`]: [`OperatingPoint`], the iteration, the stepping
-//!   aids and what they report.
+//!   aids and what they report, and the small-signal model
+//!   [`crate::ac`] stamps around a converged operating point.
 //! - [`schedule`]: the gmin and source scales each step solves at.
 //! - [`solver`]: the [`LinearSolver`] the iteration needs, and [`DenseLu`].
 //! - [`tolerance`]: the convergence criterion.
@@ -84,6 +85,7 @@ pub mod tolerance;
 mod tests;
 
 pub use block::{Block, Charges, Limiter, Linearized};
+pub(crate) use operating_point::SmallSignal;
 pub use operating_point::{
     Attempt, Converged, NonConvergence, OperatingPoint, Options, Path, Reason, SetupError,
     SolveError,

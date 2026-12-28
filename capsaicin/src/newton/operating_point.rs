@@ -31,12 +31,19 @@
 //!
 //! A failed step on either path is retried from the last converged
 //! solution with a smaller step.
+//!
+//! A solution the iteration converged to at the options' gmin with the
+//! sources unscaled is the circuit's operating point
+//! ([`OperatingPoint::is_converged`]); a step of either path leaves the
+//! solution at another circuit's. The small-signal analysis
+//! ([`crate::ac`]) evaluates the blocks once more at such a solution for
+//! the conductances and capacitances it stamps.
 
 use std::fmt;
 
-use crate::mna::{Assembly, Matrix, GROUND, NO_SLOT};
+use crate::mna::{Assembly, Complex, Matrix, GROUND, NO_SLOT};
 
-use super::block::{Block, Limiter, Linearized};
+use super::block::{Block, Charges, Limiter, Linearized};
 use super::schedule::{GminSchedule, SourceSchedule};
 use super::solver::{DenseLu, LinearSolver, Singular};
 use super::tolerance::within;
@@ -354,6 +361,33 @@ struct Group<'a> {
     output: Linearized,
 }
 
+/// The small-signal model of every placed instance at a converged solution:
+/// the conductance `g_ij = dI_i / dV_j` and the capacitance `c_ij = dQ_i / dV_j`
+/// each block evaluates to at the solution voltages, in the order of the
+/// groups and, within a group, `[instance][i][j]`, beside the slot of the
+/// matrix entry `A[t_i][t_j]` each belongs in.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct SmallSignal {
+    slots: Vec<u32>,
+    conductance: Vec<f64>,
+    capacitance: Vec<f64>,
+}
+
+impl SmallSignal {
+    /// Stamps every instance as `G + j omega C` into the slots assembly
+    /// reserved, on top of what the matrix holds. Allocates nothing.
+    pub(crate) fn stamp_ac(&self, omega: f64, m: &mut Matrix<Complex>) {
+        for ((&slot, &g), &c) in self
+            .slots
+            .iter()
+            .zip(&self.conductance)
+            .zip(&self.capacitance)
+        {
+            m.add(slot, Complex::new(g, omega * c));
+        }
+    }
+}
+
 /// A circuit with its nonlinear blocks, ready for the Newton iteration.
 ///
 /// ```
@@ -392,6 +426,8 @@ struct Group<'a> {
 /// assert_eq!(converged.path, Path::Direct);
 /// assert!((op.node_voltage("a").unwrap() - 2.0617770665).abs() < 1e-6);
 /// assert!((op.branch_current("v1").unwrap() + 2.9382229e-3).abs() < 1e-8);
+/// // The solution is now the circuit's operating point.
+/// assert!(op.is_converged());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct OperatingPoint<'a, S = DenseLu> {
@@ -407,6 +443,10 @@ pub struct OperatingPoint<'a, S = DenseLu> {
     update: Vec<f64>,
     newton_rhs: Vec<f64>,
     saved: Vec<f64>,
+    /// Whether `x` is a converged operating point of the circuit as it
+    /// is: an iteration at [`Options::gmin`] with unscaled sources found
+    /// it, and nothing has moved it since.
+    converged: bool,
 }
 
 impl<S> fmt::Debug for OperatingPoint<'_, S> {
@@ -445,6 +485,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             update: vec![0.0; n],
             newton_rhs: vec![0.0; n],
             saved: vec![0.0; n],
+            converged: false,
         }
     }
 
@@ -465,6 +506,8 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         }
         self.x.copy_from_slice(&guess);
         self.initial = guess;
+        // The guess replaced the solution, so there is none any more.
+        self.converged = false;
         Ok(self)
     }
 
@@ -607,6 +650,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         source_scale: f64,
         total: &mut usize,
     ) -> Result<(), Reason> {
+        self.converged = false;
         if let Some(instance) = self.placed.iter().position(Option::is_none) {
             return Err(Reason::UnplacedInstance(instance));
         }
@@ -622,6 +666,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         let mut check_currents = false;
         for _ in 0..self.options.max_iterations {
             if self.load(gmin, source_scale, check_currents)? {
+                self.record_convergence(gmin, source_scale);
                 return Ok(());
             }
             self.form_update();
@@ -631,15 +676,25 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                 .map_err(|Singular { unknown }| Reason::Singular { unknown })?;
             check_currents = self.apply_update()?;
             if check_currents && self.groups.is_empty() {
+                self.record_convergence(gmin, source_scale);
                 return Ok(());
             }
         }
         // The last allowed solve can still produce a valid candidate.
         if check_currents && self.load(gmin, source_scale, true)? {
+            self.record_convergence(gmin, source_scale);
             Ok(())
         } else {
             Err(Reason::IterationLimit)
         }
+    }
+
+    /// Records that an iteration converged at `gmin` with the sources
+    /// scaled by `source_scale`. The solution is the operating point of
+    /// the circuit as it is only when both are the options' own; a step
+    /// of gmin or source stepping leaves it at another circuit's.
+    fn record_convergence(&mut self, gmin: f64, source_scale: f64) {
+        self.converged = gmin == self.options.gmin && source_scale == 1.0;
     }
 
     /// Stamps the linear circuit and every block at the solution, and
@@ -806,10 +861,60 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         Some(self.x[k as usize])
     }
 
+    /// Whether the solution is a converged operating point of the circuit
+    /// as it is: found by an iteration at [`Options::gmin`] with unscaled
+    /// sources, and unchanged since. `false` before a solve, after a
+    /// failed one, and after [`iterate`](Self::iterate) converged at
+    /// another gmin or source scale.
+    pub fn is_converged(&self) -> bool {
+        self.converged
+    }
+
+    /// The circuit whose operating point this is.
+    pub(crate) fn assembly(&self) -> &'a Assembly {
+        self.assembly
+    }
+
+    /// The small-signal model of every block at the solution: each is
+    /// evaluated once more at the solution voltages, its resistive part
+    /// with [`Options::gmin`] and its charge, into the conductances and
+    /// capacitances of its instances. `None` unless the solution
+    /// converged.
+    pub(crate) fn small_signal(&self) -> Option<SmallSignal> {
+        if !self.converged {
+            return None;
+        }
+        let mut small_signal = SmallSignal::default();
+        for group in &self.groups {
+            let (terminals, lanes) = (group.terminals, group.lanes);
+            let mut v = vec![0.0; lanes * terminals];
+            gather(&self.x, &group.nodes, terminals, lanes, &mut v);
+            let mut output = Linearized::new(terminals, lanes);
+            (group.block).evaluate(&v, self.options.gmin, &mut output);
+            let mut charges = Charges::new(terminals, lanes);
+            (group.block).evaluate_charge(&v, &mut charges);
+            small_signal.slots.extend(group.slots.iter().copied());
+            for lane in 0..lanes {
+                for row in 0..terminals {
+                    for col in 0..terminals {
+                        small_signal
+                            .conductance
+                            .push(output.conductance(row, col, lane));
+                        small_signal
+                            .capacitance
+                            .push(charges.capacitance(row, col, lane));
+                    }
+                }
+            }
+        }
+        Some(small_signal)
+    }
+
     /// Restores the initial guess.
     fn reset(&mut self) {
         self.x.copy_from_slice(&self.initial);
         self.update.fill(0.0);
+        self.converged = false;
     }
 
     /// Whether every nonlinear instance is in a block.

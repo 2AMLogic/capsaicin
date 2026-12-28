@@ -168,6 +168,13 @@ section 11.3.5). The two stepping aids are also callable on their own, and
 `iterate` runs one solve at a given gmin and source scale, which is what
 the transient analysis will call at every time point.
 
+The solution is the operating point of the circuit as it is only when an
+iteration converged at the options' gmin with unscaled sources, which
+`is_converged` reports: before a solve, after a failed one, and after a
+step of either path it is not. The AC analysis evaluates the blocks once
+more at such a solution for the small-signal model it stamps, and refuses
+any other ([`architecture.md`](architecture.md#ac-analysis)).
+
 ## How it is checked
 
 **Hand-solved circuits** (`capsaicin/tests/newton_hand_solved.rs`). Every

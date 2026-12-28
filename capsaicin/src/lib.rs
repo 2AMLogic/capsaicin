@@ -4,8 +4,9 @@
 //! assembly of a circuit, [`mna`]: the flattened circuit, its unknowns, the
 //! fixed sparsity pattern of the system matrix and the stamps that write
 //! element values into it. [`solver`] provides sparse LU for real and
-//! complex values. For linear circuits, [`ac`] sweeps a frequency grid
-//! and [`transient`] uses trapezoidal or Gear-2 integration with
+//! complex values. [`ac`] sweeps a frequency grid, of a linear circuit or
+//! around the operating point of a nonlinear one. For linear circuits,
+//! [`transient`] uses trapezoidal or Gear-2 integration with
 //! error-controlled steps and breakpoints, and gives a block that carries
 //! a charge its current over a prescribed waveform (`docs/transient.md`).
 //! The crate also holds the Newton iteration that finds the DC
