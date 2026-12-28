@@ -39,6 +39,16 @@ fn execute_freshly_emitted_devices() {
         fixtures.join("disciplines.va"),
     )
     .unwrap();
+    fs::write(
+        fixtures.join("flow_reads.va"),
+        include_str!("compiled/flow_reads.va"),
+    )
+    .unwrap();
+    fs::write(
+        fixtures.join("flow_reads.expected"),
+        include_str!("compiled/flow_reads.expected"),
+    )
+    .unwrap();
     // Both the include path and define are required to read these modules.
     let source = "test's\nmodels.va";
     fs::write(
@@ -80,6 +90,9 @@ fn execute_freshly_emitted_devices() {
         ("powerlaw", "powerlaw"),
         ("logarithm", "logarithm"),
         ("bypass", "bypass"),
+        ("switch_back", "switch_back"),
+        ("local_short", "local_short"),
+        ("flow_reads", "flow_reads"),
         ("series", "series"),
         ("sense", "sense"),
         ("derivative", "derivative"),

@@ -1755,12 +1755,9 @@ fn an_alias_resolves_to_its_parameter_whichever_is_declared_first() {
     assert_eq!(real(&values(&model, &[1.0], 300.0)[flow.index()]), 1.0);
 }
 
-/// A branch is a source when a contribution assigns its flow anywhere in
-/// the module (LRM 5.4.2.2), and a read of its flow finds what the
-/// statements before it retained (LRM 5.6.1.2): the branch's own
-/// contribution, signed as its branch is directed, and none of the
-/// branches parallel to it. Before any contribution on the path, a source
-/// has retained nothing, which is zero. Tolerance: 1e-12 relative.
+/// A flow read sees the branch's complete equation for the evaluation,
+/// signed as the branch is directed and independent of parallel branches.
+/// Tolerance: 1e-12 relative.
 #[test]
 fn a_flow_read_finds_its_branchs_retained_flow_alone() {
     let model = module(
@@ -1791,7 +1788,7 @@ fn a_flow_read_finds_its_branchs_retained_flow_alone() {
     close(real(point.currents[0].as_ref().unwrap()), 5.5 - 1.0 + 3.0);
     close(real(point.currents[1].as_ref().unwrap()), -7.5);
 
-    // A read before the contribution on its path retains nothing.
+    // A forward read takes the same value as the later read.
     let model =
         module("branch (p, n) b;\nanalog begin\n  I(p, n) <+ 5.0 * I(b);\n  I(b) <+ 2.0;\nend\n");
     let point = model
@@ -1799,9 +1796,8 @@ fn a_flow_read_finds_its_branchs_retained_flow_alone() {
         .unwrap();
     // The named branch b is the first, the unnamed one between p and n
     // the second.
-    assert_eq!(point.flows[1].as_ref().map(real), Some(0.0));
+    assert_eq!(point.flows[1].as_ref().map(real), Some(10.0));
     assert_eq!(point.flows[0].as_ref().map(real), Some(2.0));
-    // After the contribution, the read finds it.
     let model =
         module("branch (p, n) b;\nanalog begin\n  I(b) <+ 2.0;\n  I(p, n) <+ 5.0 * I(b);\nend\n");
     let point = model
@@ -1839,14 +1835,52 @@ fn an_unnamed_flow_source_can_be_read_before_its_contribution() {
     let point = model
         .operating_point(&Inputs::new(&[0.0; 3], &[], 300.0))
         .unwrap();
-    // The first reference directs each unnamed branch. The read from a to b
-    // sees zero before the contribution from b to a and -1 afterwards.
+    // The first reference directs each unnamed branch. Both reads from
+    // a to b see the reversed contribution from b to a.
     let flows: Vec<_> = point
         .flows
         .iter()
         .map(|f| real(f.as_ref().unwrap()))
         .collect();
-    assert_eq!(flows, [0.0, -1.0, -1.0]);
+    assert_eq!(flows, [-1.0, -1.0, -1.0]);
+}
+
+#[test]
+fn a_forward_flow_read_resolves_through_a_condition_and_ddx() {
+    let model = module(
+        "branch (p, n) control;
+         branch (p, n) source;
+         analog begin
+           I(p, n) <+ ddx(I(source), V(p));
+           if (I(control) > 0.0)
+             I(source) <+ 2.0 * V(p, n);
+           else
+             I(source) <+ 3.0 * V(p, n);
+           I(control) <+ V(p, n);
+         end",
+    );
+    for (voltage, expected) in [(0.5, 2.0), (-0.5, 3.0)] {
+        let mut inputs = Inputs::new(std::slice::from_ref(&voltage), &[], 300.0);
+        inputs.mfactor = 3.0;
+        let point = model.operating_point(&inputs).unwrap();
+        assert_eq!(point.flows[2], Some(Value::Real(3.0 * expected)));
+    }
+}
+
+#[test]
+fn switching_source_type_discards_the_earlier_value() {
+    let model = module(
+        "analog begin
+           I(p, n) <+ 2.0;
+           V(p, n) <+ 0.0;
+           I(n, p) <+ 3.0;
+         end",
+    );
+    assert!(model.collapses.is_empty());
+    assert_eq!(flows(&model, &[0.0]).unwrap(), [Some(Value::Real(-3.0))]);
+    let model = module("analog begin I(p, n) <+ 2.0; V(p, n) <+ 0.0; end");
+    assert_eq!(model.collapses.len(), 1);
+    assert_eq!(flows(&model, &[0.0]).unwrap(), [None]);
 }
 
 #[test]

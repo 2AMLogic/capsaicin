@@ -348,6 +348,35 @@ pub enum SimparamName {
 }
 
 impl NodeKind {
+    /// Replaces operand IDs when lowering rebuilds the graph in dependency order.
+    pub(crate) fn remap_operands(&mut self, mut remap: impl FnMut(NodeId) -> NodeId) {
+        match self {
+            Self::Input(_) | Self::Integer(_) | Self::Real(_) | Self::SimparamAbsent { .. } => {}
+            Self::Unary(_, a) | Self::ToReal(a) | Self::ToInteger(a) | Self::Ddt(a) => {
+                *a = remap(*a);
+            }
+            Self::Binary(_, a, b) => {
+                *a = remap(*a);
+                *b = remap(*b);
+            }
+            Self::Call(_, args) | Self::NetSum(args) => {
+                for a in args {
+                    *a = remap(*a);
+                }
+            }
+            Self::Select {
+                condition,
+                then,
+                otherwise,
+            } => {
+                *condition = remap(*condition);
+                *then = remap(*then);
+                *otherwise = remap(*otherwise);
+            }
+            Self::Simparam { fallback, .. } => *fallback = fallback.map(remap),
+        }
+    }
+
     /// Applies `operand` to every node this one reads: for a `Select`,
     /// its condition and both arms, whether or not the value selects them.
     pub fn each_operand(&self, mut operand: impl FnMut(NodeId)) {
@@ -481,6 +510,20 @@ impl Graph {
             short_circuit,
             site,
         });
+        id
+    }
+
+    /// A temporary real whose dependencies are resolved after lowering all
+    /// statements. It is neither a literal nor an instance constant during
+    /// lowering, and is replaced before the graph is published.
+    pub(crate) fn unresolved_real(&mut self, site: &Site) -> NodeId {
+        let zero = self.real(0.0, site.clone());
+        let id = self.push(
+            NodeKind::Unary(UnaryOp::Plus, zero),
+            Type::Real,
+            site.clone(),
+        );
+        self.nodes[id.index()].constant = false;
         id
     }
 

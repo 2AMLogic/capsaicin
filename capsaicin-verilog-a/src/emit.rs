@@ -45,9 +45,9 @@
 //!
 //! The terminals of the block are the ports of the module, then each
 //! internal net the equations touch, which the circuit solves for as for
-//! any node. A zero potential contribution, `V(a, b) <+ 0.0`, is a short
-//! that holds in the instances whose bound values make its condition
-//! true; the block states each lane's shorts through
+//! any node. A branch whose final contribution is `V(a, b) <+ 0.0`
+//! shorts its endpoints in each instance where that path is selected.
+//! The block states each lane's shorts through
 //! [`Block::shorts`](capsaicin::newton::Block::shorts), and the circuit
 //! gives the two terminals one node.
 //!
@@ -175,35 +175,14 @@ pub fn emit_with_options(
         }
     }
     model.split_flows().map_err(EmitError::Split)?;
-    // The terminals are the ports, then each internal net the equations
-    // touch, in the order the module declares it: one that carries a
-    // current, or that a branch voltage is measured from or to. The
-    // circuit solves for the potential of each and connects none but the
-    // ports to another device.
-    let terminals: Vec<usize> = model
-        .ports
-        .iter()
-        .copied()
-        .chain((0..model.nets.len()).filter(|net| {
-            !model.ports.contains(net)
-                && (model.currents[*net].is_some()
-                    || model
-                        .voltages
-                        .iter()
-                        .any(|v| v.plus == *net || v.minus == Some(*net)))
-        }))
-        .collect();
-    let mut terminal = vec![None; model.nets.len()];
-    for (index, &net) in terminals.iter().enumerate() {
-        terminal[net] = Some(index);
-    }
-    let (fields, given) = parameter_fields(&model.parameters);
+    let (fields, given, shorts_field) = parameter_fields(&model.parameters);
     let mut emitter = Emitter {
         fields,
         given,
+        shorts_field,
         model,
-        terminals,
-        terminal,
+        terminals: Vec::new(),
+        terminal: Vec::new(),
         needed: Vec::new(),
         needed_charge: Vec::new(),
         flow_nodes: Vec::new(),
@@ -298,6 +277,7 @@ struct Emitter<'a> {
     fields: Vec<String>,
     /// The name of each parameter's `given` flag.
     given: Vec<String>,
+    shorts_field: String,
     /// The net of each terminal, ports first, then the internal nodes.
     terminals: Vec<usize>,
     /// The terminal of each net: its index when it is one.
@@ -392,17 +372,18 @@ impl Emitter<'_> {
 
     /// The resistive current out of each terminal: what `evaluate` writes.
     fn roots(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.terminals
+        self.model
+            .current_parts
             .iter()
-            .filter_map(|&net| self.model.current_parts[net].and_then(|p| p.resistive))
+            .filter_map(|parts| parts.and_then(|p| p.resistive))
     }
 
     /// The charge out of each terminal: what `evaluate_charge` writes.
-    /// `None` when no terminal current has a charge.
     fn charge_roots(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.terminals
+        self.model
+            .current_parts
             .iter()
-            .filter_map(|&net| self.model.current_parts[net].and_then(|p| p.charge))
+            .filter_map(|parts| parts.and_then(|p| p.charge))
     }
 
     fn charged(&self) -> bool {
@@ -413,11 +394,54 @@ impl Emitter<'_> {
     /// resistive part drops the `ddt` terms, so `evaluate` reads these too:
     /// their operating-point errors are the interpreter's.
     fn unsplit_currents(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.terminals.iter().filter_map(|&net| {
-            let value = self.model.currents[net]?;
-            let parts = self.model.current_parts[net]?;
-            parts.charge.map(|_| value)
-        })
+        self.model
+            .currents
+            .iter()
+            .zip(&self.model.current_parts)
+            .filter_map(|(current, parts)| {
+                parts.and_then(|p| p.charge)?;
+                *current
+            })
+    }
+
+    /// The ports come first. Internal terminals are the nodes of the
+    /// current and charge equations, their voltage inputs and gmin stamps,
+    /// and the endpoints of bound shorts. A declaration alone adds no row.
+    fn find_terminals(&mut self) {
+        let mut touches = self
+            .model
+            .currents
+            .iter()
+            .map(Option::is_some)
+            .collect::<Vec<_>>();
+        for voltage in &self.model.voltages {
+            if self.is_needed(voltage.node.index()) {
+                touches[voltage.plus] = true;
+                if let Some(minus) = voltage.minus {
+                    touches[minus] = true;
+                }
+            }
+        }
+        for collapse in &self.model.collapses {
+            let branch = &self.model.branches[collapse.branch];
+            touches[branch.plus] = true;
+            if let Some(minus) = branch.minus {
+                touches[minus] = true;
+            }
+        }
+        self.terminals.clone_from(&self.model.ports);
+        self.terminals.extend(
+            touches
+                .into_iter()
+                .enumerate()
+                .filter_map(|(net, touched)| {
+                    (touched && !self.model.ports.contains(&net)).then_some(net)
+                }),
+        );
+        self.terminal.resize(self.model.nets.len(), None);
+        for (index, &net) in self.terminals.iter().enumerate() {
+            self.terminal[net] = Some(index);
+        }
     }
 
     /// The branches with a flow and a voltage, across which the block places
@@ -453,6 +477,13 @@ impl Emitter<'_> {
         stack.extend(self.gmin_branches().into_iter().map(|(_, _, node, _)| node));
         self.needed = self.reach(stack);
         self.needed_charge = self.reach(self.charge_roots().collect());
+        // Reached branch updates are still checked at the operating point
+        // when a later zero potential contribution discards their charge.
+        let updates = self
+            .model
+            .statement_checks
+            .iter()
+            .filter_map(|check| check.branch_assignment.map(|_| check.value));
         self.flow_nodes = self.reach(
             self.model
                 .flows
@@ -460,6 +491,7 @@ impl Emitter<'_> {
                 .chain(&self.model.currents)
                 .flatten()
                 .copied()
+                .chain(updates)
                 .collect(),
         );
         self.find_ddt_readers();
@@ -1287,6 +1319,7 @@ impl Emitter<'_> {
     /// and the `Block`.
     fn write(&mut self, source: &str, options: &[String]) -> Result<String, EmitError> {
         self.find_needed();
+        self.find_terminals();
         self.find_dependencies();
         self.find_slopes();
         let model = self.model;
@@ -1381,7 +1414,10 @@ impl Emitter<'_> {
                 "    /// For each lane, the pairs of terminals that share a circuit node."
                     .to_owned(),
             );
-            lines.push("    shorts: Vec<Vec<(usize, usize)>>,".to_owned());
+            lines.push(format!(
+                "    {}: Vec<Vec<(usize, usize)>>,",
+                self.shorts_field
+            ));
         }
         lines.push(
             "    /// The `k` and `q` of `$vt` (LRM 9.15). The default is the LRM's selection,"
@@ -1444,7 +1480,7 @@ impl Emitter<'_> {
                 "    /// The terminals a zero potential contribution shorts in this instance."
                     .to_owned(),
             );
-            lines.push("    shorts: Vec<(usize, usize)>,".to_owned());
+            lines.push(format!("    {}: Vec<(usize, usize)>,", self.shorts_field));
         }
         lines.push(
             "    /// `$mfactor`, the multiplier of the instance (LRM 9.18): 1.0 for one."
@@ -1756,8 +1792,8 @@ impl Emitter<'_> {
                 short_terms.push(format!("(({minus}, {plus}), collapsed_{k})"));
             }
             lines.push(format!(
-                "        let shorts: Vec<(usize, usize)> = [{}].into_iter().filter_map(|(short, holds)| holds.then_some(short)).collect();",
-                short_terms.join(", ")
+                "        let {}: Vec<(usize, usize)> = [{}].into_iter().filter_map(|(short, holds)| holds.then_some(short)).collect();",
+                self.shorts_field, short_terms.join(", ")
             ));
         }
         lines.push("        Ok(Self {".to_owned());
@@ -1770,7 +1806,7 @@ impl Emitter<'_> {
             }
         }
         if !self.model.collapses.is_empty() {
-            lines.push("            shorts,".to_owned());
+            lines.push(format!("            {},", self.shorts_field));
         }
         lines.push("            temperature,".to_owned());
         lines.push("            mfactor,".to_owned());
@@ -1970,7 +2006,10 @@ impl Emitter<'_> {
             ));
         }
         if !self.model.collapses.is_empty() {
-            lines.push("        let mut shorts = Vec::with_capacity(lanes);".to_owned());
+            lines.push(format!(
+                "        let mut {} = Vec::with_capacity(lanes);",
+                self.shorts_field
+            ));
         }
         let mut arguments = vec![
             "columns.mfactor[lane]".to_owned(),
@@ -2007,7 +2046,10 @@ impl Emitter<'_> {
             ));
         }
         if shorts {
-            lines.push("            shorts.push(instance.shorts);".to_owned());
+            lines.push(format!(
+                "            {field}.push(instance.{field});",
+                field = self.shorts_field
+            ));
         }
         lines.push("        }".to_owned());
         lines.push("        Ok(Self {".to_owned());
@@ -2015,7 +2057,7 @@ impl Emitter<'_> {
             lines.push(format!("            {}: derived{k},", self.fields[k]));
         }
         if shorts {
-            lines.push("            shorts,".to_owned());
+            lines.push(format!("            {},", self.shorts_field));
         }
         lines.push("            columns,".to_owned());
         lines.push("            constants: support::Constants::default(),".to_owned());
@@ -2287,7 +2329,7 @@ impl Emitter<'_> {
                     .to_owned(),
             );
             lines.push("    fn shorts(&self, lane: usize) -> &[(usize, usize)] {".to_owned());
-            lines.push("        &self.shorts[lane]".to_owned());
+            lines.push(format!("        &self.{}[lane]", self.shorts_field));
             lines.push("    }".to_owned());
         }
         lines.push(String::new());
@@ -2515,9 +2557,9 @@ fn terminal_sum(parts: &[String]) -> String {
 }
 
 /// Give every parameter a distinct field, including names that collide
-/// after sanitization or with an implementation field, and then every
-/// `given` flag a name that collides with none of those.
-fn parameter_fields(parameters: &[Parameter]) -> (Vec<String>, Vec<String>) {
+/// after sanitization or with an implementation field. Allocate the
+/// `given` flags and short storage in the same namespace.
+fn parameter_fields(parameters: &[Parameter]) -> (Vec<String>, Vec<String>, String) {
     let mut used: std::collections::HashSet<String> = [
         "temperature",
         "mfactor",
@@ -2548,7 +2590,8 @@ fn parameter_fields(parameters: &[Parameter]) -> (Vec<String>, Vec<String>) {
         .iter()
         .map(|field| claim(format!("{}_given", field.trim_start_matches("r#"))))
         .collect();
-    (fields, given)
+    let shorts = claim("shorts".to_owned());
+    (fields, given, shorts)
 }
 
 /// One Bash word on a single physical line, even when the argument contains

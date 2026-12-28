@@ -11,10 +11,12 @@ pub mod conditional;
 pub mod derivative;
 pub mod divided;
 pub mod fallbacks;
+pub mod flow_reads;
 pub mod given;
 pub mod guarded;
 pub mod junction;
 pub mod logarithm;
+pub mod local_short;
 pub mod multiplied;
 pub mod noise_first;
 pub mod noisy;
@@ -28,6 +30,7 @@ pub mod simulated;
 pub mod sense;
 pub mod series;
 pub mod slopes;
+pub mod switch_back;
 pub mod transconductance;
 pub mod transfer;
 pub mod varactor;
@@ -743,6 +746,73 @@ fn a_short_uses_the_bound_override_and_multiplier() {
     assert_eq!(out.current(0, 2), 0.0);
 }
 
+#[test]
+fn flow_reads_match_the_oracle_at_every_statement_position_and_multiplier() {
+    use flow_reads::{FlowReads, FlowReadsInstance};
+    let rows: Vec<[f64; 4]> = include_str!("../fixtures/flow_reads.expected")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            line.split_whitespace()
+                .map(|value| value.parse().unwrap())
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(rows.len(), 2);
+    let instances: Vec<_> = rows.iter().map(|row| {
+        FlowReadsInstance::bind(300.0, &[("mult", row[0].into())]).unwrap()
+    }).collect();
+    let block = FlowReads::from_instances(&instances).unwrap();
+    assert_eq!(FlowReads::TERMINAL_NAMES, ["early", "middle", "late", "q"]);
+    let mut out = Linearized::new(4, 2);
+    block.evaluate(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0], 0.0, &mut out);
+    for (lane, &[multiplier, early, middle, late]) in rows.iter().enumerate() {
+        for (terminal, expected) in [early, middle, late].into_iter().enumerate() {
+            let actual = out.current(terminal, lane);
+            assert!(
+                (actual - expected).abs() <= 1e-12 * expected.abs(),
+                "mult={multiplier} at {}: {actual:e} against ngspice {expected:e}",
+                FlowReads::TERMINAL_NAMES[terminal],
+            );
+        }
+    }
+}
+
+#[test]
+fn the_last_source_type_wins_and_unused_branches_add_no_terminal() {
+    use switch_back::{SwitchBack, SwitchBackInstance};
+    let resistive = SwitchBackInstance::bind(300.0, &[]).unwrap();
+    let shorted = SwitchBackInstance::bind(300.0, &[("shorts", 1.into())]).unwrap();
+    assert_eq!(shorted.shorts, 1);
+    let block = SwitchBack::from_instances(&[resistive, shorted]).unwrap();
+    assert_eq!(SwitchBack::TERMINAL_NAMES, ["p", "n"]);
+    assert!(block.shorts(0).is_empty());
+    assert_eq!(block.shorts(1), &[(1, 0)]);
+
+    let mut circuit = Circuit::new();
+    circuit.voltage_source("drive", "supply", "0", 1.0)
+        .resistor("load", "supply", "p", 1e3)
+        .nonlinear("device", ["p", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let options = Options { gmin: 0.0, ..Options::default() };
+    let mut op = OperatingPoint::new(&assembly, &options);
+    op.block(&block, &[assembly.nonlinear.find("device").unwrap()]).unwrap();
+    op.solve().unwrap();
+    assert!((op.node_voltage("p").unwrap() - 0.5).abs() <= 1e-12);
+    assert!((op.branch_current("drive").unwrap() + 0.5e-3).abs() <= 1e-15);
+}
+
+#[test]
+fn a_localparam_can_be_called_shorts_and_a_short_can_supply_a_terminal() {
+    use local_short::{LocalShort, LocalShortInstance};
+    let instance = LocalShortInstance::bind(300.0, &[]).unwrap();
+    let block = LocalShort::from_instances(&[instance]).unwrap();
+    assert_eq!(LocalShort::TERMINAL_NAMES, ["p", "n", "x"]);
+    assert_eq!(block.shorts(0), &[(0, 2)]);
+}
+
 /// The two instances of one model, one shorted and one resistive, solve as
 /// the resistors they are. The shorted instance gives its internal node the
 /// node of the port it shorts to, so the short has no voltage drop and no
@@ -782,15 +852,19 @@ fn a_collapse_solves_as_a_short_and_as_a_resistance() {
         source_steps: 0,
         max_iterations: 100,
     };
-    let mut circuit = Circuit::new();
-    circuit
-        .voltage_source("v1", "in", "0", 5.0)
+    let device_circuit = |voltage| {
+        let mut circuit = Circuit::new();
+        circuit
+        .voltage_source("v1", "in", "0", voltage)
         // The shorted instance: m is the node of p.
         .nonlinear("x1", ["in", "a", "in"])
         // The resistive instance: m is a node of its own.
         .nonlinear("x2", ["in", "c", "b"])
         .resistor("r1", "a", "0", 1.0e3)
         .resistor("r2", "c", "0", 1.0e3);
+        circuit
+    };
+    let circuit = device_circuit(5.0);
     let assembly = circuit.assemble().unwrap();
     let x1 = assembly.nonlinear.find("x1").unwrap();
     let x2 = assembly.nonlinear.find("x2").unwrap();
@@ -823,13 +897,17 @@ fn a_collapse_solves_as_a_short_and_as_a_resistance() {
         op.node_voltage("c").unwrap(),
     );
 
-    let mut hand = Circuit::new();
-    hand.voltage_source("v1", "in", "0", 5.0)
+    let resistor_circuit = |voltage| {
+        let mut hand = Circuit::new();
+        hand.voltage_source("v1", "in", "0", voltage)
         .resistor("r1", "in", "a", 2.0)
         .resistor("r2", "a", "0", 1.0e3)
         .resistor("r3", "in", "b", 1.0e3)
         .resistor("r4", "b", "c", 2.0)
         .resistor("r5", "c", "0", 1.0e3);
+        hand
+    };
+    let hand = resistor_circuit(5.0);
     let hand = hand.assemble().unwrap();
     // No unknown is left for the shorted node: the circuits have as many.
     assert_eq!(hand.dimension(), assembly.dimension());
@@ -880,6 +958,40 @@ fn a_collapse_solves_as_a_short_and_as_a_resistance() {
     for lane in 0..2 {
         assert_eq!(out.current(2, lane), -out.current(0, lane) - out.current(1, lane));
     }
+
+    // Take one 1 ns backward Euler step from the operating point with a
+    // 1 pF load capacitor at each output. Each capacitor stamps C/dt
+    // and a history current of (C/dt) times its accepted voltage.
+    let step = |mut circuit: Circuit, va, vc| {
+        circuit
+            .resistor("ca_step", "a", "0", 1e3)
+            .current_source("ca_history", "0", "a", va * 1e-3)
+            .resistor("cc_step", "c", "0", 1e3)
+            .current_source("cc_history", "0", "c", vc * 1e-3);
+        circuit.assemble().unwrap()
+    };
+    let device_step = step(device_circuit(7.0), a, c);
+    let hand_step = step(
+        resistor_circuit(7.0),
+        expected.node_voltage("a").unwrap(),
+        expected.node_voltage("c").unwrap(),
+    );
+    let mut got = OperatingPoint::new(&device_step, &options);
+    got.block(&block, &[
+        device_step.nonlinear.find("x1").unwrap(),
+        device_step.nonlinear.find("x2").unwrap(),
+    ]).unwrap();
+    got.solve().unwrap();
+    let mut want = OperatingPoint::new(&hand_step, &options);
+    want.solve().unwrap();
+    for node in ["a", "b", "c"] {
+        let reference = want.node_voltage(node).unwrap();
+        assert!((got.node_voltage(node).unwrap() - reference).abs() <= 1e-12 * reference.abs());
+    }
+    assert!(got.node_voltage("a").unwrap() > a);
+    assert!(got.node_voltage("c").unwrap() > c);
+    let reference = want.branch_current("v1").unwrap();
+    assert!((got.branch_current("v1").unwrap() - reference).abs() <= 1e-12 * reference.abs());
 }
 
 /// The read of a branch's flow is that branch's flow alone, at an operating

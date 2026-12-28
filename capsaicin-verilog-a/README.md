@@ -157,11 +157,11 @@ assert!(matches!(resistor.graph.node(resistor.contributions[0].value).kind, Node
 # }
 ```
 
-A read of a flow source gives the flow retained by its contributions.
-A zero potential contribution shorts its two nodes when its condition is
-fixed for the instance. A probe whose flow the circuit determines, a
-nonzero potential contribution and an unsupported analog operator each
-produce a diagnostic at the token with its macro invocation notes.
+A flow read uses the branch equation for the current evaluation before
+instance scaling. The final source type determines whether a zero
+potential contribution shorts its two nodes in a given instance.
+Flow reads that depend on an implicit equation and topology that can
+change during simulation produce positioned diagnostics.
 
 The model is then differentiated. Each branch flow and each net current is
 split into a resistive part and a charge, `g + ddt(q)`, and the Jacobian

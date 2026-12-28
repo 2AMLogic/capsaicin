@@ -1,4 +1,4 @@
-`include "disciplines.va"
+`include "flow_reads.va"
 
 // Exercise two independent derivatives and a module name containing braces.
 module \transfer{probe} (p, n, t);
@@ -168,6 +168,33 @@ module bypass(p, n);
     else
       I(p, m) <+ V(p, m) / r;
     I(m) <+ V(m);
+  end
+endmodule
+
+// A flow following a short changes its source type back to flow. The
+// unused named branch must leave no extra terminal in the circuit.
+module switch_back(p, n);
+  inout p, n;
+  electrical p, n, x;
+  branch (x) unused;
+  parameter integer shorts = 0;
+  analog begin
+    I(p, n) <+ V(p, n) / 100.0;
+    V(p, n) <+ 0.0;
+    if (shorts == 0)
+      I(p, n) <+ V(p, n) / 1.0k;
+  end
+endmodule
+
+// This internal node is used only as a short endpoint.
+module local_short(p, n);
+  inout p, n;
+  electrical p, n, x;
+  localparam integer shorts = 1;
+  analog begin
+    if (shorts)
+      V(x, p) <+ 0.0;
+    I(p, n) <+ V(p, n) / 1.0k;
   end
 endmodule
 

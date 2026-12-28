@@ -2347,6 +2347,65 @@ fn a_zero_potential_contribution_collapses_its_branch() {
 }
 
 #[test]
+fn a_flow_read_cycle_requires_an_implicit_equation() {
+    for (analog, read) in [
+        ("I(a) <+ I(a) + 1.0;", "I(a) + 1.0"),
+        ("begin I(a) <+ I(b); I(b) <+ I(a); end", "I(b);"),
+        (
+            "begin if (I(a) > 0.0) I(a) <+ 1.0; else I(a) <+ -1.0; end",
+            "I(a) > 0.0",
+        ),
+    ] {
+        let source = module("branch (p, n) a; branch (p, n) b;", analog);
+        one_at(
+            &source,
+            read,
+            "error[implicit_equation]: this flow read creates a circular branch dependency, which requires an implicit equation",
+        );
+    }
+}
+
+#[test]
+fn a_branch_that_can_end_short_has_an_implicit_flow() {
+    let source = module(
+        "parameter integer enable = 0; branch (p, n) b;",
+        "begin I(p, n) <+ I(b); I(b) <+ 1.0; if (enable) V(b) <+ 0.0; end",
+    );
+    one_at(
+        &source,
+        "I(b); I(b)",
+        "error[implicit_equation]: this flow cannot be read in an expression: the branch can end as a short, so its flow requires an implicit equation",
+    );
+}
+
+#[test]
+fn later_flow_cannot_cancel_a_short_during_simulation() {
+    let source = module(
+        "electrical k;",
+        "begin V(p, n) <+ 0.0; if (V(k) > 0.0) I(p, n) <+ V(p, n) / 1k; end",
+    );
+    let diagnostic = one(&source);
+    assert!(
+        diagnostic.contains("error[implicit_equation]"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("the branch changes between a short and a flow"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn a_potential_contribution_cannot_touch_an_input_port() {
+    let source = module("", "V(p, n) <+ 0.0;").replace("inout p, n;", "input p; inout n;");
+    one_at(
+        &source,
+        "V(p, n) <+ 0.0",
+        "error[invalid_branch]: a contribution cannot touch the input port 'p'",
+    );
+}
+
+#[test]
 fn aliases_are_reserved_in_nested_scopes() {
     for declaration in [
         "real duplicate;",

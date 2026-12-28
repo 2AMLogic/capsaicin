@@ -272,18 +272,18 @@ impl Block for SmokeCapacitor {
             let n12: f64 = n9 * n11;
             let d0_n12 = d0_n11 * n9;
             let d1_n12 = d1_n11 * n9;
-            let n13: f64 = n10 + n12;
-            let n14: f64 = -n13;
-            let n16: f64 = -n12;
-            let d0_n16 = -d0_n12;
-            let d1_n16 = -d1_n12;
+            let n14: f64 = n10 + n12;
+            let n15: f64 = -n14;
+            let n17: f64 = -n12;
+            let d0_n17 = -d0_n12;
+            let d1_n17 = -d1_n12;
             out.set_current(0, lane, n12 + gmin * n9 * n6);
             out.set_conductance(0, 0, lane, d0_n12 + gmin * n9);
             out.set_conductance(0, 1, lane, d1_n12 - gmin * n9);
-            out.set_current(1, lane, n16 - gmin * n9 * n6);
-            out.set_conductance(1, 0, lane, d0_n16 - gmin * n9);
-            out.set_conductance(1, 1, lane, d1_n16 + gmin * n9);
-            if !n10.is_finite() || !n13.is_finite() || !n14.is_finite() {
+            out.set_current(1, lane, n17 - gmin * n9 * n6);
+            out.set_conductance(1, 0, lane, d0_n17 - gmin * n9);
+            out.set_conductance(1, 1, lane, d1_n17 + gmin * n9);
+            if !n10.is_finite() || !n14.is_finite() || !n15.is_finite() {
                 support::invalidate_lane(out, lane);
             }
         }
@@ -308,19 +308,19 @@ impl Block for SmokeCapacitor {
             let d0_n7 = d0_n6 * n1;
             let d1_n7 = d1_n6 * n1;
             let n9: f64 = self.columns.mfactor[lane];
-            let n15: f64 = n9 * n7;
-            let d0_n15 = d0_n7 * n9;
-            let d1_n15 = d1_n7 * n9;
-            let n17: f64 = -n15;
-            let d0_n17 = -d0_n15;
-            let d1_n17 = -d1_n15;
-            out.set_charge(0, lane, n15);
-            out.set_capacitance(0, 0, lane, d0_n15);
-            out.set_capacitance(0, 1, lane, d1_n15);
-            out.set_charge(1, lane, n17);
-            out.set_capacitance(1, 0, lane, d0_n17);
-            out.set_capacitance(1, 1, lane, d1_n17);
-            if !n15.is_finite() || !n17.is_finite() {
+            let n16: f64 = n9 * n7;
+            let d0_n16 = d0_n7 * n9;
+            let d1_n16 = d1_n7 * n9;
+            let n18: f64 = -n16;
+            let d0_n18 = -d0_n16;
+            let d1_n18 = -d1_n16;
+            out.set_charge(0, lane, n16);
+            out.set_capacitance(0, 0, lane, d0_n16);
+            out.set_capacitance(0, 1, lane, d1_n16);
+            out.set_charge(1, lane, n18);
+            out.set_capacitance(1, 0, lane, d0_n18);
+            out.set_capacitance(1, 1, lane, d1_n18);
+            if !n16.is_finite() || !n18.is_finite() {
                 support::invalidate_charge(out, lane);
             }
         }

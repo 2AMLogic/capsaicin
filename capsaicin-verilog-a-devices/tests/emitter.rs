@@ -75,8 +75,22 @@ fn the_capacitor_is_emitted_with_its_charge_beside_its_resistive_part() {
     // The charge out of p is c * (v_p - v_n) and out of n its negation,
     // each with its derivative and each under the multiplier of the
     // instance; the leak stays in `evaluate`.
-    assert!(text.contains("out.set_charge(0, lane, n15);"), "{text}");
-    assert!(text.contains("out.set_charge(1, lane, n17);"), "{text}");
+    let output = |terminal| {
+        let prefix = format!("out.set_charge({terminal}, lane, ");
+        text.lines()
+            .find_map(|line| line.trim().strip_prefix(&prefix)?.strip_suffix(");"))
+            .unwrap()
+    };
+    let positive = output(0);
+    let negative = output(1);
+    assert!(
+        text.contains(&format!("let {positive}: f64 = n9 * n7;")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("let {negative}: f64 = -{positive};")),
+        "{text}"
+    );
     assert!(text.contains("let n7: f64 = n1 * n6;"), "{text}");
     assert!(
         text.contains("out.set_current(0, lane, n12 + gmin * n9 * n6);"),
@@ -177,7 +191,11 @@ fn a_zero_potential_contribution_is_bound_per_instance() {
     )
     .unwrap();
     assert!(text.contains("shorts: Vec<Vec<(usize, usize)>>,"), "{text}");
-    assert!(text.contains("let collapsed_0 = n8 != 0;"), "{text}");
+    assert!(
+        text.lines()
+            .any(|line| line.contains("let collapsed_0 = ") && line.ends_with(" != 0;")),
+        "{text}"
+    );
     assert!(
         text.contains("let shorts: Vec<(usize, usize)> = [((2, 0), collapsed_0)]"),
         "{text}"
@@ -218,11 +236,29 @@ fn a_collapse_guard_can_share_operands_at_every_level() {
 }
 
 #[test]
+fn a_final_short_discards_a_charge_contribution() {
+    let mut model = lowered("", "I(p, n) <+ ddt(1p * V(p, n)); V(p, n) <+ 0.0;");
+    let text = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap();
+    assert!(!text.contains("fn evaluate_charge("));
+    assert!(text.contains("let collapsed_0 = true;"));
+}
+
+#[test]
 fn a_voltage_in_a_collapse_guard_is_reported_at_its_input() {
-    for value in ["V(p, n)", "V(p, n) + V(p, n)"] {
-        let mut model = lowered("", &format!("I(p, n) <+ {value}; V(p, n) <+ 0.0;"));
-        // Exercise emission of an edited model. Lowering rejects this guard in source.
-        model.collapses[0].guard = model.flows[0];
+    for repeated in [false, true] {
+        let mut model = lowered("", "V(p, n) <+ 0.0;");
+        let voltage = &model.voltages[0];
+        // Exercise emission of an edited model. Lowering refuses this guard in source.
+        model.collapses[0].guard = Some(if repeated {
+            use capsaicin_verilog_a::{ast::BinaryOp, graph::Type};
+            model.graph.push(
+                NodeKind::Binary(BinaryOp::Add, voltage.node, voltage.node),
+                Type::Real,
+                voltage.site.clone(),
+            )
+        } else {
+            voltage.node
+        });
         let error = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap_err();
         assert_eq!(error.site().unwrap(), model.voltages[0].site);
         assert!(
