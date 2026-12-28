@@ -526,18 +526,18 @@ impl Emitter<'_> {
         }
         stack.extend(self.unsplit_currents());
         stack.extend(self.gmin_branches().into_iter().map(|(_, _, node, _)| node));
-        self.needed = self.reach(stack);
-        self.needed_charge = self.reach(self.charge_roots().collect());
-        self.flow_nodes = self.reach(
+        let graph = &self.model.graph;
+        self.needed = graph.reachable(stack);
+        self.needed_charge = graph.reachable(self.charge_roots());
+        self.flow_nodes = graph.reachable(
             self.model
                 .flows
                 .iter()
                 .chain(&self.model.currents)
                 .flatten()
-                .copied()
-                .collect(),
+                .copied(),
         );
-        self.find_ddt_readers();
+        self.reads_ddt = graph.reads_ddt();
     }
 
     /// Collects the loops of the graph and what stands in them. Operands
@@ -578,20 +578,6 @@ impl Emitter<'_> {
         self.variants = variants;
     }
 
-    /// Marks the nodes that are a `ddt` or read one. Operands precede their
-    /// users, so one pass in index order settles it.
-    fn find_ddt_readers(&mut self) {
-        let mut reads = vec![false; self.model.graph.len()];
-        for index in 0..self.model.graph.len() {
-            let node = self.model.graph.node(NodeId::from_index(index));
-            let mut read = matches!(node.kind, NodeKind::Ddt(_));
-            node.kind
-                .each_operand(|operand| read |= reads[operand.index()]);
-            reads[index] = read;
-        }
-        self.reads_ddt = reads;
-    }
-
     /// The refusal of a test for an error that reads `ddt`. `evaluate` holds
     /// every `ddt` at zero and has no history, so in a transient step it
     /// would report the status of another point.
@@ -601,20 +587,6 @@ impl Emitter<'_> {
                 .to_owned(),
             site,
         )
-    }
-
-    /// The nodes the stack reaches, operands included.
-    fn reach(&self, mut stack: Vec<NodeId>) -> Vec<bool> {
-        let mut needed = vec![false; self.model.graph.len()];
-        while let Some(id) = stack.pop() {
-            if needed[id.index()] {
-                continue;
-            }
-            needed[id.index()] = true;
-            let node = self.model.graph.node(id);
-            node.kind.each_operand(|operand| stack.push(operand));
-        }
-        needed
     }
 
     /// Whether either evaluation reads node `index`.
@@ -1881,19 +1853,7 @@ impl<'a> Emitter<'a> {
         if is_leaf(self.model.graph.node(root)) {
             return Ok(Vec::new());
         }
-        let mut needed = vec![false; self.model.graph.len()];
-        let mut stack = vec![root];
-        while let Some(id) = stack.pop() {
-            if needed[id.index()] {
-                continue;
-            }
-            needed[id.index()] = true;
-            self.model
-                .graph
-                .node(id)
-                .kind
-                .each_operand(|operand| stack.push(operand));
-        }
+        let needed = self.model.graph.reachable([root]);
         let pad = " ".repeat(indent);
         let mut lines = Vec::new();
         let mut fallible = vec![false; needed.len()];
