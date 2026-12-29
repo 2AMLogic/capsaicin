@@ -18,7 +18,9 @@
 //! the current tolerance. At the candidate itself, the device's actual
 //! current must also agree with that prediction. The oracle describes
 //! the voltage and current criteria in its manual
-//! (ngspice-47, section 1.4).
+//! (ngspice-47, section 1.4). For a block's flow unknown
+//! ([`Block::flows`]) the two swap: the unknown is a current, held to
+//! `abstol`, and its equation a voltage, held to `vntol`.
 //!
 //! When the direct iteration fails, the operating point is sought along a
 //! path of easier circuits ([`OperatingPoint::solve`]):
@@ -82,6 +84,18 @@ impl Default for Options {
             max_iterations: 100,
             gmin_steps: 10,
             source_steps: 10,
+        }
+    }
+}
+
+impl Options {
+    /// The absolute tolerance on a row of the system: a current, or for the
+    /// equation of a flow a voltage.
+    pub(crate) fn residual_tolerance(&self, flow: bool) -> f64 {
+        if flow {
+            self.vntol
+        } else {
+            self.abstol
         }
     }
 }
@@ -256,6 +270,22 @@ pub enum SetupError {
         /// The earlier limiter whose terminal it rewrites.
         earlier: usize,
     },
+    /// The block says more of its terminals are flows than it has after its
+    /// ports.
+    FlowCount {
+        /// The block's number of flows.
+        flows: usize,
+        /// Its number of terminals.
+        terminals: usize,
+    },
+    /// The terminal of a flow is the ground, or something else connects to
+    /// it too.
+    FlowTerminal {
+        /// The instance.
+        instance: usize,
+        /// The terminal of the flow.
+        terminal: usize,
+    },
     /// These nonlinear instances belong to no block, by name.
     UnplacedInstances(Vec<String>),
     /// The initial guess does not have one value per unknown.
@@ -303,6 +333,14 @@ impl fmt::Display for SetupError {
             Self::LimiterOrder { limiter, earlier } => write!(
                 f,
                 "limiter {limiter} rewrites a terminal limiter {earlier} reads; list it before limiter {earlier}"
+            ),
+            Self::FlowCount { flows, terminals } => write!(
+                f,
+                "a block of {terminals} terminals cannot have {flows} flows after its ports"
+            ),
+            Self::FlowTerminal { instance, terminal } => write!(
+                f,
+                "terminal {terminal} of nonlinear instance {instance} is a flow: connect it to a name of its own, not the ground and used by nothing else"
             ),
             Self::UnplacedInstances(names) => {
                 write!(f, "nonlinear instances in no block: {}", names.join(", "))
@@ -439,6 +477,8 @@ pub struct OperatingPoint<'a, S = DenseLu> {
     update: Vec<f64>,
     newton_rhs: Vec<f64>,
     saved: Vec<f64>,
+    /// Which unknowns are flows of a block, weighed as currents.
+    flows: Vec<bool>,
     /// Whether `x` is a converged operating point of the circuit as it
     /// is: an iteration at [`Options::gmin`] with unscaled sources found
     /// it, and nothing has moved it since.
@@ -483,6 +523,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             update: vec![0.0; n],
             newton_rhs: vec![0.0; n],
             saved: vec![0.0; n],
+            flows: vec![false; n],
             converged: false,
         }
     }
@@ -543,6 +584,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             self.groups.len(),
         )?;
         let lanes = instances.len();
+        placed.mark_flows(&mut self.flows);
         self.groups.push(Group {
             placed,
             present: vec![0.0; lanes * block.terminals()],
@@ -661,6 +703,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                     &group.expansion,
                     &mut group.predicted,
                     &self.options,
+                    group.placed.block.flows(),
                 );
             }
             // The solution's voltages, limited where a limiter applied, are
@@ -685,7 +728,8 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                             output.current(row, lane),
                             group.predicted[row * lanes + lane],
                             self.options.reltol,
-                            self.options.abstol,
+                            self.options
+                                .residual_tolerance(row >= group.placed.first_flow()),
                         );
                     }
                     let node = group.placed.node(lane, row);
@@ -724,7 +768,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             if !next.is_finite() {
                 return Err(Reason::NonFinite { instance: None });
             }
-            let absolute = if k < node_count {
+            let absolute = if k < node_count && !self.flows[k] {
                 options.vntol
             } else {
                 options.abstol

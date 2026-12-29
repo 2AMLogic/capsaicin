@@ -1,0 +1,86 @@
+`include "disciplines.va"
+
+// Smoke tests of the compiler: branches with a contributed potential and
+// reads of their flows. Written for this repository; not models of any
+// device and not PDK files.
+
+// A series resistance written as a potential contribution, zero included,
+// with a cubic term that makes its voltage nonlinear in the current.
+module smoke_series(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real r = 1.0k from [0.0:inf);
+  parameter real r3 = 0.0 from [0.0:inf);
+
+  analog V(p, n) <+ r * I(p, n) + r3 * I(p, n) * I(p, n) * I(p, n);
+endmodule
+
+// A voltage-controlled voltage source.
+module smoke_vcvs(p, n, cp, cn);
+  inout p, n, cp, cn;
+  electrical p, n, cp, cn;
+  parameter real gain = 2.0;
+
+  analog V(p, n) <+ gain * V(cp, cn);
+endmodule
+
+// An inductor with a series resistance.
+module smoke_inductor(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real l = 1.0m from (0.0:inf);
+  parameter real r = 0.0 from [0.0:inf);
+
+  analog V(p, n) <+ l * ddt(I(p, n)) + r * I(p, n);
+endmodule
+
+// A resistance that a parameter turns into a potential contribution below a
+// threshold, the flow read in both modes.
+module smoke_switched(p, n, s);
+  inout p, n, s;
+  electrical p, n, s;
+  branch (p, n) b;
+  parameter real r = 1.0k from [0.0:inf);
+  parameter real rthresh = 1.0e-3;
+
+  analog begin
+    if (r <= rthresh)
+      V(b) <+ I(b) * r;
+    else
+      I(b) <+ V(b) / r;
+    I(s) <+ V(s) / 1.0k - I(b);
+  end
+endmodule
+
+// A branch shorted or resistive by parameter, whose flow is read where it is
+// shorted: the output draws that flow through 1 kOhm.
+//
+// OpenVAF (openvaf-r v24.0.2mob, measured 2026-12-29) collapses the nodes of
+// a literal `V(sense) <+ 0.0` and then reads the flow of the branch as 0,
+// though the current through the device is that of the short. The oracle's
+// build defines ORACLE_KEEPS_SHORT, which writes the zero so that it is not
+// collapsed.
+module smoke_sense(p, n, s);
+  inout p, n, s;
+  electrical p, n, s, m;
+  branch (p, m) sense;
+  parameter integer resistive = 0;
+  parameter real r = 1.0k from (0.0:inf);
+  real i;
+
+  analog begin
+    i = 0.0;
+    if (resistive)
+      I(sense) <+ V(sense) / r;
+    else
+`ifdef ORACLE_KEEPS_SHORT
+      V(sense) <+ 0.0 * r;
+`else
+      V(sense) <+ 0.0;
+`endif
+    I(m, n) <+ V(m, n) / r;
+    if (!resistive)
+      i = I(sense);
+    I(s) <+ V(s) / 1.0k - i;
+  end
+endmodule

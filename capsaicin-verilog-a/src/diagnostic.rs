@@ -104,8 +104,9 @@ pub enum DiagnosticKind {
     /// stage does not lower.
     UnsupportedOperation,
     /// A construct whose value the module's own equations do not
-    /// determine: a current probe, a potential contribution or a port
-    /// branch.
+    /// determine: a current probe or a port branch. Also a topology the
+    /// circuit cannot fix before solving: a source type that switches
+    /// during a simulation, or a short to ground.
     ImplicitEquation,
 }
 

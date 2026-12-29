@@ -310,6 +310,26 @@ fn later_loop_tests_follow_assignments_in_the_body() {
     );
 }
 
+#[test]
+fn the_flow_of_a_potential_source_differs_between_evaluations() {
+    for analog in [
+        "if (I(p,n) > 0.0) y = 3.0; V(p,n) <+ y;",
+        "if (I(n,p) > 0.0) y = 3.0; V(p,n) <+ y;",
+        // An accumulated value that a potential contribution observes.
+        "y = y + 1.0; V(p,n) <+ y;",
+        "flag = I(p,n) > 0.0; if (flag) y = 3.0; V(p,n) <+ y;",
+    ] {
+        refused(ITEMS, analog, "y");
+    }
+    // One evaluation reads one flow, so the same test covers the read.
+    Lowerer::new()
+        .lower(&common::tree(&source(
+            ITEMS,
+            "V(p,n) <+ 1.0; if (I(p,n) > 0.0) y = 3.0; if (I(p,n) > 0.0) V(p,n) <+ y;",
+        )))
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+}
+
 /// BSIM-CMG's `CDSCDR_i` and `VSAT1R_i`: assigned under one parameter,
 /// scaled in place under another and read only under the first.
 #[test]

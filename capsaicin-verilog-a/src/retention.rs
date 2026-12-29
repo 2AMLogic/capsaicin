@@ -727,7 +727,7 @@ impl Conditions {
         }
         let mut fixed = !matches!(
             node.kind,
-            NodeKind::Input(Input::Voltage(_) | Input::Temperature)
+            NodeKind::Input(Input::Voltage(_) | Input::Flow(_) | Input::Temperature)
                 | NodeKind::Call(Function::Vt, _)
                 | NodeKind::Simparam { .. }
                 | NodeKind::SimparamAbsent { .. }

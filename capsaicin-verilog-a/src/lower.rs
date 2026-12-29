@@ -33,9 +33,11 @@
 //! A branch is a source when a contribution assigns its potential or its
 //! flow anywhere in the module (LRM 5.4.2.2): a read of a flow source uses its complete branch equation for the
 //! current evaluation, before instance scaling (LRM 5.6.1.2–3, 6.3.6).
-//! A final zero potential contribution, `V(a, b) <+ 0.0`, shorts the
-//! branch on the paths recorded in [`Model::collapses`]. The short must
-//! be decidable when the instance binds.
+//! A potential contribution, `V(a, b) <+ x`, makes the branch a potential
+//! source, whose flow the circuit solves for ([`Model::unknowns`]). A final
+//! zero potential contribution whose flow nothing reads instead shorts the
+//! branch on the paths recorded in [`Model::collapses`]. Which source type
+//! a branch ends as must be decidable when the instance binds.
 //!
 //! A model is evaluated at an operating point by
 //! [`Model::operating_point`] and differentiated by
@@ -815,6 +817,13 @@ pub struct Model {
     /// The branches whose final source type shorts their two nets, and
     /// the per-instance conditions under which they do.
     pub collapses: Vec<Collapse>,
+    /// The branch flows the circuit solves for: one for each branch that a
+    /// potential contribution fixes, other than a short whose flow nothing
+    /// reads, which is a [`Collapse`] instead.
+    pub unknowns: Vec<FlowUnknown>,
+    /// The resistive part and the charge of each unknown's equation, in the
+    /// order of [`Model::unknowns`]. Populated by [`Model::split_flows`].
+    pub residual_parts: Vec<Option<FlowParts>>,
     /// The flow of each branch, accumulated in statement execution order.
     /// `None` when nothing contributes to it (LRM 5.4.4: then the flow is zero).
     pub flows: Vec<Option<NodeId>>,
@@ -993,9 +1002,42 @@ pub struct Collapse {
     pub site: Site,
 }
 
+/// The flow of a branch as an unknown of the circuit, with the equation that
+/// determines it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowUnknown {
+    /// An index into [`Model::branches`].
+    pub branch: usize,
+    /// The input node, `Input::Flow(index)` of this entry: the flow of one
+    /// instance, in the direction of the branch.
+    pub node: NodeId,
+    /// When the branch is a potential source.
+    pub potential: Potential,
+    /// The equation, zero at a solution: the branch potential less what is
+    /// contributed to it where the branch is a potential source, else the
+    /// unknown less the flow contributed to the branch.
+    pub residual: NodeId,
+    /// Where the branch is first read or contributed to.
+    pub site: Site,
+}
+
+/// When a branch with a [`FlowUnknown`] is a potential source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Potential {
+    /// On every path.
+    Always,
+    /// On none: the branch is a flow source, or has no contribution.
+    Never,
+    /// Where the condition, which cannot change during a simulation, holds.
+    When(NodeId),
+}
+
 /// The flows and currents of a model at one operating point.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OperatingPoint {
+    /// The value of the equation of each of [`Model::unknowns`], zero at a
+    /// solution.
+    pub residuals: Vec<Value>,
     /// The flow of each branch, `None` where nothing contributes to it.
     pub flows: Vec<Option<Value>>,
     /// The current out of each net, `None` where no flow touches it.
@@ -1181,7 +1223,13 @@ impl Model {
                 })
                 .collect::<Result<Vec<_>, _>>()
         };
+        let residuals = self
+            .unknowns
+            .iter()
+            .map(|unknown| Some(unknown.residual))
+            .collect::<Vec<_>>();
         Ok(OperatingPoint {
+            residuals: read(&residuals)?.into_iter().flatten().collect(),
             flows: read(&self.flows)?,
             currents: read(&self.currents)?,
         })
@@ -1368,7 +1416,25 @@ struct BranchFlow {
 #[derive(Clone, Default)]
 struct BranchState {
     flow: Option<BranchFlow>,
-    short: Option<Collapse>,
+    /// Present where the branch is a potential source.
+    potential: Option<PotentialState>,
+}
+
+/// The potential contributed to a branch.
+#[derive(Clone)]
+struct PotentialState {
+    /// Where the branch is a potential source; `None` means everywhere.
+    guard: Option<NodeId>,
+    /// The sum of the contributions, zero where the branch is not a
+    /// potential source; `None` when every one is a literal zero.
+    value: Option<NodeId>,
+    /// The access function of the last contribution.
+    site: Site,
+    /// The target of the last contribution as written, for a diagnostic.
+    target: String,
+    /// The target of a contribution made under a condition that can change
+    /// during a simulation, for the diagnostic, with its place.
+    varying: Option<(Site, String)>,
 }
 
 /// Why the second argument of a `ddx` is no probe (LRM 4.5.6).
@@ -1491,6 +1557,7 @@ struct ExpressionMark {
     operators: usize,
     branches: usize,
     voltages: usize,
+    unknowns: usize,
     checks: usize,
     /// The statements recorded in the loop being lowered, if any.
     loop_checks: usize,
@@ -1526,6 +1593,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 mfactor_aliases: Vec::new(),
                 contributions: Vec::new(),
                 collapses: Vec::new(),
+                unknowns: Vec::new(),
+                residual_parts: Vec::new(),
                 flows: Vec::new(),
                 currents: Vec::new(),
                 graph: Graph::new(),
@@ -3130,7 +3199,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             self.resolve(value, None);
             return;
         }
-        let access = self.contribution_target(target, value, site);
+        let access = self.contribution_target(target, site);
+        let value_is_zero = is_zero_literal(value);
         let node = self.expression_for(value, Some(Type::Real));
         let (Some(access), Some(node)) = (access, node) else {
             return;
@@ -3141,7 +3211,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             (branch.plus, branch.minus)
         };
         // A contribution against the direction of the branch is
-        // the negation of its flow (LRM 5.6.1.1).
+        // the negation of its flow or potential (LRM 5.6.1.1).
         let value = if (own_plus, own_minus) != (access.plus, access.minus) {
             self.model.graph.push(
                 NodeKind::Unary(UnaryOp::Minus, node),
@@ -3151,6 +3221,10 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         } else {
             node
         };
+        if access.aspect == Aspect::Potential {
+            self.accumulate_potential(access.branch, value, value_is_zero, target, site);
+            return;
+        }
         let equation = value;
         // The simulator multiplies every contribution to a branch flow by
         // the multiplier of the instance, and a model cannot turn that off
@@ -3172,7 +3246,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             });
     }
 
-    fn contribution_target(&mut self, target: &Expr, value: &Expr, site: &Site) -> Option<Access> {
+    fn contribution_target(&mut self, target: &Expr, site: &Site) -> Option<Access> {
         let ExprKind::Call(call) = &target.kind else {
             return None;
         };
@@ -3201,64 +3275,53 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 return None;
             }
         }
-        if access.aspect == Aspect::Potential {
-            if is_zero_literal(value) {
-                self.collapse(access, target);
-                return None;
-            }
-            self.report(
-                DiagnosticKind::ImplicitEquation,
-                &target.site,
-                format!(
-                    "a contribution to the potential {target} fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'"
-                ),
-            );
-            return None;
-        }
         Some(access)
     }
 
-    /// `V(a, b) <+ 0.0`: the branch is a potential source that shorts its
-    /// two nets into one node and discards any accumulated branch flow. A
-    /// varying condition would redraw the circuit as it solves.
-    /// A short to ground has no second net to merge and is refused.
-    fn collapse(&mut self, access: Access, target: &Expr) {
-        let branch = &self.model.branches[access.branch];
-        if branch.minus.is_none() {
-            self.report(
-                DiagnosticKind::ImplicitEquation,
-                &target.site,
-                format!(
-                    "a contribution to the potential {target} is zero: grounding a net is not supported, as a block has no terminal for the ground"
-                ),
-            );
-            return;
-        }
-        if let Some(guard) = self.guard {
-            if !self.model.graph.node(guard).constant {
-                self.report(
-                    DiagnosticKind::ImplicitEquation,
-                    &target.site,
-                    format!(
-                        "a contribution to the potential {target} is zero under a condition that can change during the simulation: a collapse must be decided when the instance binds"
-                    ),
-                );
-                return;
-            }
-        }
+    /// `V(a, b) <+ value`: the branch is a potential source whose potential
+    /// is the sum of its contributions, and it discards any accumulated
+    /// flow (LRM 5.6.1.3).
+    fn accumulate_potential(
+        &mut self,
+        branch: usize,
+        value: NodeId,
+        value_is_zero: bool,
+        target: &Expr,
+        site: &Site,
+    ) {
+        let varying = self
+            .guard
+            .filter(|&guard| !self.model.graph.node(guard).constant)
+            .map(|_| (target.site.clone(), target.to_string()));
         self.sources
             .resize(self.model.branches.len(), BranchState::default());
-        if let Some(flow) = self.sources[access.branch].flow {
+        let source = &mut self.sources[branch];
+        if let Some(flow) = source.flow.take() {
             self.model.discarded_flows.push(flow.stamp);
         }
-        self.sources[access.branch] = BranchState {
-            flow: None,
-            short: Some(Collapse {
-                branch: access.branch,
-                guard: None,
-                site: target.site.clone(),
-            }),
+        let previous = source.potential.take();
+        let sum = previous.as_ref().and_then(|p| p.value);
+        let sum = if value_is_zero {
+            sum
+        } else {
+            // An executed statement must still be checked if a later flow
+            // contribution discards its potential.
+            let total = add(&mut self.model.graph, sum, value, site);
+            self.model.statement_checks.push(StatementCheck {
+                guard: self.guard,
+                value: total,
+                branch_assignment: Some(site.start),
+                control: None,
+            });
+            Some(total)
         };
+        self.sources[branch].potential = Some(PotentialState {
+            guard: None,
+            value: sum,
+            site: target.site.clone(),
+            target: target.to_string(),
+            varying: varying.or(previous.and_then(|p| p.varying)),
+        });
     }
 
     fn check_statement(&mut self, value: NodeId) {
@@ -3309,7 +3372,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         });
         *source = BranchState {
             flow: Some(BranchFlow { equation, stamp }),
-            short: None,
+            potential: None,
         };
     }
 
@@ -3720,7 +3783,11 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         for branch in 0..self.sources.len() {
             let then = then_sources.get(branch).unwrap_or(&empty);
             let otherwise = self.sources[branch].clone();
-            let short = self.merge_short(condition, then.short.as_ref(), otherwise.short.as_ref());
+            let potential = self.merge_potential(
+                condition,
+                then.potential.as_ref(),
+                otherwise.potential.as_ref(),
+            );
             let mut merged_contribution = None;
             let flow = if branches.contains(&branch) || then.flow != otherwise.flow {
                 let graph = &mut self.model.graph;
@@ -3752,7 +3819,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             } else {
                 otherwise.flow
             };
-            self.sources[branch] = BranchState { flow, short };
+            self.sources[branch] = BranchState { flow, potential };
             if let Some(value) = merged_contribution {
                 self.frames
                     .last_mut()
@@ -3766,36 +3833,43 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
     }
 
-    fn merge_short(
+    /// The potential of a branch after `if (condition)`, from what each
+    /// side leaves.
+    fn merge_potential(
         &mut self,
         condition: NodeId,
-        then: Option<&Collapse>,
-        otherwise: Option<&Collapse>,
-    ) -> Option<Collapse> {
-        // The same short is already selected on both paths, including
-        // when no contribution changed the incoming source type.
-        if then.map(|c| c.guard) == otherwise.map(|c| c.guard) {
-            return then.cloned();
-        }
-        let mut short = then.or(otherwise)?.clone();
+        then: Option<&PotentialState>,
+        otherwise: Option<&PotentialState>,
+    ) -> Option<PotentialState> {
+        let either = then.or(otherwise)?;
         let graph = &mut self.model.graph;
         match graph.node(condition).kind {
             NodeKind::Integer(value) => return if value != 0 { then } else { otherwise }.cloned(),
             NodeKind::Real(value) => return if value != 0.0 { then } else { otherwise }.cloned(),
             _ => {}
         }
-
+        let mut merged = either.clone();
+        merged.varying = then
+            .and_then(|p| p.varying.clone())
+            .or_else(|| otherwise.and_then(|p| p.varying.clone()));
         let condition_site = graph.node(condition).site.clone();
         let site = &condition_site;
-        let mut guard = |collapse: Option<&Collapse>| match collapse {
+        let values = (then.and_then(|p| p.value), otherwise.and_then(|p| p.value));
+        merged.value = select_flow(graph, condition, values, site);
+        // The same source type is already selected on both paths, including
+        // when no contribution changed the incoming source type.
+        if then.map(|p| p.guard) == otherwise.map(|p| p.guard) {
+            return Some(merged);
+        }
+        let mut guard = |potential: Option<&PotentialState>| match potential {
             None => graph.integer(0, site.clone()),
-            Some(collapse) => collapse
+            Some(potential) => potential
                 .guard
                 .unwrap_or_else(|| graph.integer(1, site.clone())),
         };
         let then = guard(then);
         let otherwise = guard(otherwise);
-        short.guard = Some(
+        merged.guard = Some(
             match (&graph.node(then).kind, &graph.node(otherwise).kind) {
                 (NodeKind::Integer(1), NodeKind::Integer(0)) => {
                     if graph.node(condition).ty == Type::Integer {
@@ -3825,7 +3899,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 ),
             },
         );
-        Some(short)
+        Some(merged)
     }
 
     // ---- loops ----
@@ -4825,15 +4899,33 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
             Aspect::Flow => {
                 let key = self.branch_key(access.branch);
+                // A potential source's flow is an unknown of the circuit,
+                // read as any input, whichever source type the branch ends
+                // as.
+                if self.potential_sources.contains(&key) {
+                    let branch = &self.model.branches[access.branch];
+                    let reversed = (branch.plus, branch.minus) != (access.plus, access.minus);
+                    let unknown = self.unknown(access.branch, site);
+                    let node = self.model.unknowns[unknown].node;
+                    let id = if reversed {
+                        self.model.graph.push(
+                            NodeKind::Unary(UnaryOp::Minus, node),
+                            Type::Real,
+                            site.clone(),
+                        )
+                    } else {
+                        node
+                    };
+                    return Some(Number::from_node(&self.model.graph, id));
+                }
                 if self.flow_sources.contains(&key) {
                     return Some(self.defer(*access, site));
                 }
-                let message = if self.potential_sources.contains(&key) {
-                    "this flow cannot be read in an expression: a contribution fixes the potential of its branch, so the circuit determines the flow, which needs an implicit equation"
-                } else {
-                    "a flow such as I(a, b) cannot be read in an expression: nothing contributes to the branch anywhere in the module, so it is a probe whose flow the circuit determines, and that needs an implicit equation"
-                };
-                self.report(DiagnosticKind::ImplicitEquation, site, message);
+                self.report(
+                    DiagnosticKind::ImplicitEquation,
+                    site,
+                    "a flow such as I(a, b) cannot be read in an expression: nothing contributes to the branch anywhere in the module, so it is a probe whose flow the circuit determines, and that needs an implicit equation",
+                );
                 Some(Number::unlowered(Type::Real, false))
             }
         }
@@ -5010,6 +5102,27 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         Some(Number::from_node(&self.model.graph, node))
     }
 
+    /// The unknown of `branch`'s flow, created at its first use. Its
+    /// equation is written when the module ends.
+    fn unknown(&mut self, branch: usize, site: &Site) -> usize {
+        if let Some(index) = self.model.unknowns.iter().position(|u| u.branch == branch) {
+            return index;
+        }
+        let index = self.model.unknowns.len();
+        let node = self
+            .model
+            .graph
+            .input(Input::Flow(index), Type::Real, site.clone());
+        self.model.unknowns.push(FlowUnknown {
+            branch,
+            node,
+            potential: Potential::Never,
+            residual: node,
+            site: site.clone(),
+        });
+        index
+    }
+
     fn defer(&mut self, value: Access, site: &Site) -> Number {
         let node = self.model.graph.unresolved_real(site);
         let branch = &self.model.branches[value.branch];
@@ -5078,6 +5191,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             operators: self.analog_operators,
             branches: self.model.branches.len(),
             voltages: self.model.voltages.len(),
+            unknowns: self.model.unknowns.len(),
             checks: self.model.statement_checks.len(),
             loop_checks: self.loop_runs.last().map_or(0, |run| run.checks.len()),
             discarded_flows: self.model.discarded_flows.len(),
@@ -5098,6 +5212,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         self.model.branches.truncate(mark.branches);
         self.branch_bindings.truncate(mark.branches);
         self.model.voltages.truncate(mark.voltages);
+        self.model.unknowns.truncate(mark.unknowns);
         // A branch to ground that was named before the mark, and whose
         // potential was first read after it, loses that voltage; a later
         // read gives it one again.
@@ -5596,20 +5711,11 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 let node = old.node(id);
                 let pending = deferred[index];
                 let equation = match pending {
-                    Some(access) => {
-                        let state = self.sources.get(access.branch);
-                        if state.is_some_and(|source| source.short.is_some()) {
-                            self.report(
-                                DiagnosticKind::ImplicitEquation,
-                                &node.site,
-                                "this flow cannot be read in an expression: the branch can end as a short, so its flow requires an implicit equation",
-                            );
-                            return false;
-                        }
-                        state
-                            .and_then(|source| source.flow)
-                            .map(|flow| flow.equation)
-                    }
+                    Some(access) => self
+                        .sources
+                        .get(access.branch)
+                        .and_then(|source| source.flow)
+                        .map(|flow| flow.equation),
                     None => None,
                 };
                 if !emit {
@@ -5764,10 +5870,151 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         for flow in &mut self.model.discarded_flows {
             *flow = mapped(*flow);
         }
-        for collapse in &mut self.model.collapses {
-            collapse.guard = collapse.guard.map(mapped);
+        for source in &mut self.sources {
+            if let Some(flow) = &mut source.flow {
+                flow.equation = mapped(flow.equation);
+                flow.stamp = mapped(flow.stamp);
+            }
+            if let Some(potential) = &mut source.potential {
+                potential.guard = potential.guard.map(mapped);
+                potential.value = potential.value.map(mapped);
+            }
+        }
+        for unknown in &mut self.model.unknowns {
+            unknown.node = mapped(unknown.node);
         }
         true
+    }
+
+    /// Decides what the final source type of `branch` is in the circuit: a
+    /// collapse of its nets, an unknown flow with its equation, or the flow
+    /// already summed.
+    fn close_branch(&mut self, branch: usize) {
+        let state = self.sources[branch].clone();
+        let read = self.model.unknowns.iter().any(|u| u.branch == branch);
+        let potential = state.potential;
+        if potential.is_none() && !read {
+            return;
+        }
+        if let Some(potential) = &potential {
+            let guard = potential
+                .guard
+                .filter(|&guard| !self.model.graph.node(guard).constant);
+            if let Some((site, target)) = &potential.varying {
+                if potential.value.is_none() && guard.is_some() {
+                    let message = format!(
+                        "a contribution to the potential {target} is zero under a condition that can change during the simulation: a collapse must be decided when the instance binds"
+                    );
+                    self.report(DiagnosticKind::ImplicitEquation, site, message);
+                    return;
+                }
+            }
+            if let Some(guard) = guard {
+                let site = self.model.graph.node(guard).site.clone();
+                let message = if potential.value.is_none() && !read {
+                    "the branch changes between a short and a flow under a condition that can change during the simulation: a collapse must be decided when the instance binds"
+                } else {
+                    "the branch changes between a potential and a flow source under a condition that can change during the simulation: the switch must be decided when the instance binds"
+                };
+                self.report(DiagnosticKind::ImplicitEquation, &site, message);
+                return;
+            }
+            // A short whose flow nothing reads needs no unknown: its two
+            // nets are one node.
+            if potential.value.is_none() && !read {
+                let grounded = self.model.branches[branch].minus.is_none();
+                if grounded {
+                    let target = &potential.target;
+                    let message = format!(
+                        "a contribution to the potential {target} is zero: grounding a net is not supported, as a block has no terminal for the ground"
+                    );
+                    self.report(DiagnosticKind::ImplicitEquation, &potential.site, message);
+                    return;
+                }
+                self.model.collapses.push(Collapse {
+                    branch,
+                    guard: potential.guard,
+                    site: potential.site.clone(),
+                });
+                return;
+            }
+        }
+        let site = potential.as_ref().map_or_else(
+            || self.model.branches[branch].site.clone(),
+            |p| p.site.clone(),
+        );
+        let index = self.unknown(branch, &site);
+        let current = self.model.unknowns[index].node;
+        let kind = match &potential {
+            None => Potential::Never,
+            Some(PotentialState { guard: None, .. }) => Potential::Always,
+            Some(PotentialState {
+                guard: Some(guard), ..
+            }) => Potential::When(*guard),
+        };
+        let minus = |graph: &mut Graph, a: NodeId, b: Option<NodeId>| match b {
+            None => a,
+            Some(b) => graph.push(
+                NodeKind::Binary(BinaryOp::Subtract, a, b),
+                Type::Real,
+                site.clone(),
+            ),
+        };
+        let potential_residual = potential.map(|potential| {
+            let voltage = self.branch_potential(branch, &site);
+            minus(&mut self.model.graph, voltage, potential.value)
+        });
+        let flow_residual = (kind != Potential::Always).then(|| {
+            let equation = state.flow.map(|flow| flow.equation);
+            minus(&mut self.model.graph, current, equation)
+        });
+        let residual = match (kind, potential_residual, flow_residual) {
+            (Potential::When(condition), Some(then), Some(otherwise)) => self.model.graph.push(
+                NodeKind::Select {
+                    condition,
+                    then,
+                    otherwise,
+                },
+                Type::Real,
+                site.clone(),
+            ),
+            (_, then, otherwise) => then.or(otherwise).expect("one equation"),
+        };
+        let mfactor = self.mfactor_input(&site);
+        let stamp = self.model.graph.push(
+            NodeKind::Binary(BinaryOp::Multiply, mfactor, current),
+            Type::Real,
+            site,
+        );
+        self.model.flows[branch] = Some(stamp);
+        let unknown = &mut self.model.unknowns[index];
+        unknown.potential = kind;
+        unknown.residual = residual;
+    }
+
+    /// The potential of `branch` in its own direction, as a node.
+    fn branch_potential(&mut self, branch: usize, site: &Site) -> NodeId {
+        if self.model.branches[branch].voltage.is_none() {
+            let (plus, minus) = {
+                let branch = &self.model.branches[branch];
+                (branch.plus, branch.minus)
+            };
+            let bindings = self.branch_bindings[branch].expect("a contributed branch binds");
+            self.model.branches[branch].voltage = self.branch_voltage(plus, minus, bindings, site);
+        }
+        let (node, reversed) = self
+            .model
+            .voltage_of(branch)
+            .expect("a potential source has a potential");
+        if reversed {
+            self.model.graph.push(
+                NodeKind::Unary(UnaryOp::Minus, node),
+                Type::Real,
+                site.clone(),
+            )
+        } else {
+            node
+        }
     }
 
     // ---- the end of a module ----
@@ -5798,26 +6045,13 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             .map(|state| state.flow.map(|flow| flow.stamp))
             .collect();
         self.model.flows.resize(self.model.branches.len(), None);
-        self.model.collapses = self
-            .sources
-            .iter()
-            .filter_map(|state| state.short.clone())
-            .collect();
         if !self.resolve_deferred() {
             return;
         }
-        for index in 0..self.model.collapses.len() {
-            let short = &self.model.collapses[index];
-            if let Some(guard) = short.guard {
-                if !self.model.graph.node(guard).constant {
-                    let site = self.model.graph.node(guard).site.clone();
-                    self.report(
-                        DiagnosticKind::ImplicitEquation,
-                        &site,
-                        "the branch changes between a short and a flow under a condition that can change during the simulation: a collapse must be decided when the instance binds",
-                    );
-                }
-            }
+        self.sources
+            .resize(self.model.branches.len(), BranchState::default());
+        for branch in 0..self.sources.len() {
+            self.close_branch(branch);
         }
         let mut net_terms: Vec<_> = self
             .model
