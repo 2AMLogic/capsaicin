@@ -2069,26 +2069,38 @@ any infinity or NaN it already computed. Other lanes are evaluated normally.
 currents, conductances, charges, capacitances and per-lane error status
 with the graph.
 
-**gmin.** `Block::evaluate` receives the circuit's gmin, "the conductance
-the device places across its nonlinear branches" ([`block.rs`]). The
-Verilog-A source has no gmin term and the LRM names none. The block places
-`gmin` across every branch the module contributes a flow to and that has a
-voltage: `gmin m v` into the current of the branch's first terminal and out
-of its second, and `gmin m` in the conductance between the two terminals of
-either sign, where `m` is the multiplier of the lane: the block is as many
-instances as the multiplier says, and each carries its shunt. A branch to
-the ground, `I(a) <+ ...`, takes `gmin m v` into its first terminal and
-`gmin m` into that terminal's conductance, and nothing for the ground.
-A branch whose flow carries a charge is one of these: the
-capacitor's branch takes `gmin m v` into its resistive current and `gmin m`
-into its conductances, so that at `leak = 0` and `gmin = 0` its direct
-current and conductance are zero whatever `c` and the voltage are, and
-gmin adds nothing to its charge. This is what the oracle's diode does,
-whose equation carries `v GMIN` (ngspice-47 manual, eq. 7.1), and what
-gmin stepping needs of a block: the forward decks below converge through
-gmin stepping, as the block's gmin gives the step a circuit to converge.
-At `gmin = 0` the block is the graph. `tests/agreement.rs` and
-`tests/charge.rs` state the rule.
+**gmin.** `Block::evaluate` receives a gmin, "the conductance the device
+places across its nonlinear branches" ([`block.rs`]). The Verilog-A source
+has no gmin term and the LRM names none. The oracle adds none to a compiled
+model's branches: the model receives the oracle's `gmin` only if it asks for
+it through `$simparam`. So the solution of a circuit holds no gmin across a
+generated block's branches, at an operating point, in AC or in transient,
+whatever the circuit's `gmin` is. A built-in device's junction, and a
+hand-written block, keep it.
+
+The block still has a place to put gmin, because gmin stepping needs one: the
+forward decks below converge through it, as the block's gmin gives the step a
+circuit to converge. A generated block with such a branch answers `true` to
+`Block::gmin_only_while_stepping`, and the analyses then hand it zero in place
+of the circuit's own `gmin`, and the raised value on the steps above it.
+
+What `evaluate` does with the value it is handed: it places `gmin` across
+every branch the module contributes a flow to and that has a voltage:
+`gmin m v` into the current of the branch's first terminal and out of its
+second, and `gmin m` in the conductance between the two terminals of either
+sign, where `m` is the multiplier of the lane: the block is as many instances
+as the multiplier says, and each carries its shunt. A branch to the ground,
+`I(a) <+ ...`, takes `gmin m v` into its first terminal and `gmin m` into
+that terminal's conductance, and nothing for the ground. A branch whose flow
+carries a charge is one of these: the capacitor's branch takes `gmin m v`
+into its resistive current and `gmin m` into its conductances, and gmin adds
+nothing to its charge. At `gmin = 0` the block is the graph.
+
+A node that only such branches and capacitors reach has no DC path, and the
+operating point reports the singular circuit rather than holding the node
+through `gmin`. `tests/agreement.rs` and `tests/charge.rs` state what
+`evaluate` does, and `tests/gmin_oracle.rs` holds the solved current to the
+oracle's compiled capacitor.
 
 [`block.rs`]: https://github.com/2AMLogic/capsaicin/blob/main/capsaicin/src/newton/block.rs
 
@@ -2234,12 +2246,10 @@ and each deck's header states it:
   with the default `tnom`, as −961.5 Ohm with `tnom=273.15`, which it takes
   as 273.15 °C, and as 1.77 kOhm with `tnom=0`, which is the fixture's
   value.
-- **gmin.** The built-in diode carries `v GMIN` and so does the block. A
-  behavioural source carries none: in the reverse deck the current is 1 nA
-  and the gmin current a thousandth of it, so that deck sets `.options
-  gmin=0` and the solve here sets the block's gmin to zero; in the hot deck
-  the diode is in forward bias, where the gmin current is below the oracle's
-  tolerance.
+- **gmin.** The built-in diode carries `v GMIN`; the solved block carries
+  none. The reverse deck sets `.options gmin=0` and the solve here sets the
+  circuit's gmin to zero; in the forward deck the diode is in forward bias,
+  where the `v GMIN` term is below the oracle's tolerance.
 - **Diode reverse region.** Below about −3 n vt the built-in diode has
   another expression than the fixture's ideal exponential (manual, section
   7.2.2; [`newton.md`](newton.md) and `capsaicin/tests/common/mod.rs` record
@@ -2403,12 +2413,10 @@ Two conventions reconcile the deck, as those of the smoke decks do:
 
 - **gmin.** The oracle passes its `gmin` to the compiled model through
   `$simparam("gmin", 0.0)`, and the model places it inside the device. The
-  block places the circuit's own `gmin` across the branches it contributes
-  to, which for this model are the internal node's, a different set. The
-  faithful comparison therefore carries `gmin` in the block's `simparams`
-  and sets the circuit's to zero; with the block placing it as well, the
-  currents differ from the oracle's by a term of the order of `gmin * V`,
-  4e-12 A at the deck's biases, which the sub-threshold points show.
+  faithful comparison therefore carries `gmin` in the block's `simparams`;
+  the circuit's own `gmin` is in no solution of a generated block. Without
+  the simulation parameter the currents differ from the oracle's by the
+  model's term, of the order of `gmin * V`.
 - **`$vt` constants.** The oracle's compiled model agrees with
   `Constants::CODATA_2014`, as its built-in diode does.
 
@@ -2575,12 +2583,10 @@ inductances, `cap_cmomi` leaves the oracle's AC response by 1.1e-4 at 1 GHz
 and by 77 % at 100 GHz, so the AC points do hold the inductance.
 
 **gmin.** Neither model reads `gmin`, and the oracle adds none to a compiled
-model's branches, while a generated block places the circuit's `gmin` across
-its current branches. DC and AC solve at `gmin = 0`. `TransientAnalysis` takes
-no `gmin` and uses 1e-12 S, which equals the models' own DC anchors, so the
-comparison runs each block's transient inside a wrapper that evaluates it at
-zero. With the default left in place the substrate current of `cap_cmomi` is
-off by 1 pS times `V(PLUS)`.
+model's branches. A generated block takes the circuit's `gmin` only while gmin
+stepping raises it, so the comparison runs DC, AC and transient at the default
+`gmin`. A 1 pS term across the branches would put the substrate current of
+`cap_cmomi` off by 1 pS times `V(PLUS)`.
 
 ## What would change this
 

@@ -19,9 +19,9 @@
 //!
 //! The conventions the decks reconcile, as `docs/verilog-a.md` states them:
 //!
-//! - **gmin.** The block places the circuit's `gmin` across each branch the
-//!   module contributes to, as the oracle's diode carries `v GMIN` in its
-//!   equation (manual, eq. 7.1), and as `Block::evaluate` promises.
+//! - **gmin.** The oracle's diode carries `v GMIN` in its equation (manual,
+//!   eq. 7.1); a generated block, like a compiled model, takes the circuit's
+//!   `gmin` only while gmin stepping raises it.
 //! - **`$vt` constants.** The oracle's diode agrees with `$vt` from the
 //!   CODATA 2014 `k` and `q`, not with the LRM's default selection, so every
 //!   block here carries `Constants::CODATA_2014`.
@@ -32,11 +32,9 @@
 //!   diode has another expression than the fixture's ideal exponential
 //!   (manual, section 7.2.2), so the forward deck uses the built-in diode
 //!   and the reverse and the hot decks a behavioural source that evaluates
-//!   the fixture's own equation. A behavioural source carries no gmin where
-//!   the block places it; in the reverse deck the diode current is 1 nA and
-//!   the gmin current a thousandth of it, so that deck sets gmin to zero on
-//!   both sides, and in the hot deck, in forward bias, the gmin current is
-//!   below the oracle's tolerance.
+//!   the fixture's own equation. The reverse deck sets gmin to zero on both
+//!   sides, and in the forward deck the diode's `v GMIN` is below the
+//!   oracle's tolerance.
 //!
 //! The fixture and comparison checks are those of the Newton oracle tests,
 //! `capsaicin/tests/oracle_check/mod.rs`, included here by path.

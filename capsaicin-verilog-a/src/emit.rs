@@ -3947,6 +3947,14 @@ impl<'a> Emitter<'a> {
             lines.push("    }".to_owned());
             lines.push(String::new());
         }
+        if !gmin.is_empty() {
+            lines
+                .push("    /// The oracle adds no gmin to a compiled model's branches.".to_owned());
+            lines.push("    fn gmin_only_while_stepping(&self) -> bool {".to_owned());
+            lines.push("        true".to_owned());
+            lines.push("    }".to_owned());
+            lines.push(String::new());
+        }
         // An executed but unused assignment can need only its error flag.
         lines.push("    #[allow(unused_variables)]".into());
         lines.push(

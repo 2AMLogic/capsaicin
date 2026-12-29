@@ -261,7 +261,9 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 group.placed.block,
                 time,
                 &group.expansion,
-                self.newton_options.gmin,
+                group
+                    .placed
+                    .gmin(self.newton_options.gmin, self.newton_options.gmin),
                 Some([c.a0, c.a1, c.a2, c.kappa]),
                 &mut group.trial,
             );
@@ -506,7 +508,9 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 group.placed.block,
                 0.0,
                 &group.expansion,
-                self.newton_options.gmin,
+                group
+                    .placed
+                    .gmin(self.newton_options.gmin, self.newton_options.gmin),
                 &mut group.trial,
             );
             if let Some(lane) = (0..group.placed.lanes).find(|&k| !group.trial.is_finite(k)) {

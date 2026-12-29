@@ -6,6 +6,15 @@ changed, and why it matters. The format is set out in
 
 ## Unreleased
 
+### Changed
+
+- A generated Verilog-A block no longer carries the circuit's `gmin` across its
+  branches in an operating point, AC or transient solution, as the oracle adds
+  none to a compiled model. It is still raised across them during gmin
+  stepping. A node with no DC path other than through such a branch is now
+  singular rather than held by `gmin`. `Block` has a new method,
+  `gmin_only_while_stepping`, false by default (#586).
+
 ### Added
 
 - The IHP SG13G2 MoM capacitors, `cap_cmomi` and `cap_cmomf`, are compiled for

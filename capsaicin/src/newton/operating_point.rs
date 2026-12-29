@@ -711,6 +711,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             std::mem::swap(&mut group.present, &mut group.expansion);
 
             group.output.clear();
+            let gmin = group.placed.gmin(gmin, self.options.gmin);
             (group.placed.block).evaluate(&group.expansion, gmin, &mut group.output);
             for lane in 0..lanes {
                 if !group.output.is_finite(lane) {
@@ -832,7 +833,8 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             let mut v = vec![0.0; lanes * terminals];
             gather(&self.x, &group.placed.nodes, terminals, lanes, &mut v);
             let mut output = Linearized::new(terminals, lanes);
-            (group.placed.block).evaluate(&v, self.options.gmin, &mut output);
+            let gmin = group.placed.gmin(self.options.gmin, self.options.gmin);
+            (group.placed.block).evaluate(&v, gmin, &mut output);
             let mut charges = Charges::new(terminals, lanes);
             (group.placed.block).evaluate_charge(&v, &mut charges);
             small_signal

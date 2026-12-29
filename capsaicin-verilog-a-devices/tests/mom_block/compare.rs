@@ -11,12 +11,8 @@
 //! from one ramp for the transient.
 //!
 //! - **gmin.** Neither model reads `gmin`, and the oracle adds none to a
-//!   compiled model's branches, while a generated block places the circuit's
-//!   `gmin` across its current branches. DC and AC therefore solve at
-//!   `gmin = 0`. `TransientAnalysis` takes no `gmin` and uses 1e-12 S, the
-//!   size of the models' own DC anchors, so the transient runs each block
-//!   inside `NoGmin`, which hands it zero. The wrapper hides that difference
-//!   from this comparison; issue #586 tracks removing it.
+//!   compiled model's branches. Every solve here keeps the default `gmin`,
+//!   which a generated block takes only while gmin stepping raises it.
 //! - **DC** is within `DC_RELTOL` of each current plus `DC_ABSTOL`, **AC**
 //!   within `AC_RELTOL` of each complex current's magnitude. Both allowances
 //!   are for the roundoff of an ampere-scale conductance in series with
@@ -295,7 +291,6 @@ fn options() -> Options {
         reltol: 1e-12,
         vntol: 1e-12,
         abstol: 1e-20,
-        gmin: 0.0,
         ..Options::default()
     }
 }
@@ -348,36 +343,12 @@ fn small_signal(model: &Model, block: &dyn Block) -> (f64, Vec<f64>) {
     (dc, ac)
 }
 
-/// A block evaluated at `gmin = 0`, whatever the analysis passes.
-struct NoGmin(Box<dyn Block>);
-
-impl Block for NoGmin {
-    fn terminals(&self) -> usize {
-        self.0.terminals()
-    }
-    fn ports(&self) -> usize {
-        self.0.ports()
-    }
-    fn flows(&self) -> usize {
-        self.0.flows()
-    }
-    fn evaluate(&self, v: &[f64], _gmin: f64, out: &mut Linearized) {
-        self.0.evaluate(v, 0.0, out);
-    }
-    fn has_charge(&self) -> bool {
-        self.0.has_charge()
-    }
-    fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {
-        self.0.evaluate_charge(v, out);
-    }
-}
-
 /// The largest difference of the transient from the oracle, as a share of the
 /// largest magnitude of each vector.
 fn transient(model: &Model) -> f64 {
     let expected = expected(model);
-    let block = NoGmin((model.block)(model.instances));
-    let assembly = transient_circuit(model, &block);
+    let block = (model.block)(model.instances);
+    let assembly = transient_circuit(model, &*block);
     let mut tran = Tran::new(TSTEP, TSTOP);
     tran.tmax = Some(TMAX);
     tran.method = Method::Trapezoidal;
@@ -387,7 +358,7 @@ fn transient(model: &Model) -> f64 {
         tran,
         &Sources::new([("vt", Waveform::pwl(RAMP.to_vec()).unwrap())]),
         &InitialConditions::default(),
-        &[(&block, placed.as_slice())],
+        &[(&*block, placed.as_slice())],
     )
     .unwrap()
     .run()
@@ -490,6 +461,9 @@ impl Block for NoInductance {
     }
     fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {
         self.0.evaluate(v, gmin, out);
+    }
+    fn gmin_only_while_stepping(&self) -> bool {
+        self.0.gmin_only_while_stepping()
     }
     fn has_charge(&self) -> bool {
         true

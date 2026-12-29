@@ -509,7 +509,9 @@ pub trait Block {
     /// the `[terminal][lane]` layout, and writes its currents into each
     /// terminal and its conductances to `out`. `gmin` is the conductance,
     /// in siemens, the device places across its nonlinear branches; it is
-    /// the circuit's gmin, raised while gmin stepping runs.
+    /// the circuit's gmin, raised while gmin stepping runs. A block that
+    /// [takes gmin only while stepping](Self::gmin_only_while_stepping) is
+    /// handed zero in place of the circuit's own value.
     ///
     /// The currents are positive into the device and follow
     /// [`mna`](crate::mna)'s convention: the current into terminal `i`
@@ -520,6 +522,17 @@ pub trait Block {
     /// `evaluate` writes the resistive part alone, and
     /// [`evaluate_charge`](Self::evaluate_charge) the charge.
     fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized);
+
+    /// Whether the solved circuit has no gmin across this block's branches,
+    /// as the oracle has none across those of a compiled model: the
+    /// analyses then hand [`evaluate`](Self::evaluate) a gmin of zero,
+    /// except where gmin stepping has raised it above the circuit's value.
+    /// `false` by default: the block is handed the circuit's gmin, as a
+    /// device with a junction takes it. A block that wraps another one
+    /// forwards this.
+    fn gmin_only_while_stepping(&self) -> bool {
+        false
+    }
 
     /// Whether the instances carry a charge, which
     /// [`evaluate_charge`](Self::evaluate_charge) then writes. `false` by
@@ -559,6 +572,16 @@ pub(crate) struct Placed<'a> {
 }
 
 impl<'a> Placed<'a> {
+    /// The gmin to hand the block for a solve at `gmin` of a circuit whose
+    /// own gmin is `circuit`; see [`Block::gmin_only_while_stepping`].
+    pub fn gmin(&self, gmin: f64, circuit: f64) -> f64 {
+        if gmin == circuit && self.block.gmin_only_while_stepping() {
+            0.0
+        } else {
+            gmin
+        }
+    }
+
     /// Places `instances` in `block`, checking the connection as
     /// [`OperatingPoint::block`](super::OperatingPoint::block) documents it,
     /// and marks each instance as belonging to `group` in `placed`.
