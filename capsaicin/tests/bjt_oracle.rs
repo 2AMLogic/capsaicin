@@ -1,0 +1,270 @@
+//! The bipolar transistor agrees with the oracle.
+//!
+//! `tests/bjt_decks/*.sp` are decks of the oracle's built-in Gummel-Poon
+//! transistor. The `.expected` file of a static deck holds the current of
+//! every voltage source at the operating point and at each AC frequency,
+//! written by the pinned oracle (`tools/oracle/ngspice`, ngspice-47); the
+//! `.raw` file of the transient deck holds its waveforms. Each deck is read
+//! here (`tests/bjt_support`), solved with [`capsaicin::bjt::BjtBlock`] and
+//! compared. `pdk_*.sp` decks take a transistor from an open PDK and are
+//! skipped when its `$CAPSAICIN_PDK_<ID>` variable is unset.
+//!
+//! # Tolerances
+//!
+//! A sample passes when `|ours - oracle| <= atol + rtol * |oracle|`.
+//!
+//! | Quantity | `rtol` | `atol` |
+//! |---|---|---|
+//! | operating-point current | `1e-6` | `1e-14` A |
+//! | AC current, each of real and imaginary part against the magnitude | `1e-5` | `1e-14` A |
+//! | `tran_switch` node voltages | `1e-3` | `5e-3` V |
+//! | `tran_switch` source currents | `1e-3` | `2e-5` A |
+//!
+//! The current floor is the round-off of a current that is a difference of
+//! two node voltages over a series resistance, in either simulator.
+//!
+//! Regenerate with `tests/bjt_decks/update_expected.sh`; compare with a live
+//! oracle by
+//! `CAPSAICIN_NGSPICE=tools/oracle/ngspice cargo test -p capsaicin --test bjt_oracle -- --ignored`.
+
+use std::fs;
+use std::path::PathBuf;
+
+use capsaicin::ac::AcAnalysis;
+use capsaicin::newton::{Block, OperatingPoint, Options};
+use capsaicin::transient::{Method, TranResult, TransientAnalysis};
+use capsaicin_diff::compare::{compare, CompareOptions, Tolerance};
+use capsaicin_diff::raw::{self, Data, Plot, Variable};
+
+mod bjt_support;
+use bjt_support::{decks_dir, read, Deck};
+
+mod rederive;
+use rederive::rederive;
+
+const RTOL: f64 = 1e-6;
+const AC_RTOL: f64 = 1e-5;
+const ATOL: f64 = 1e-14;
+/// The transient deck's `(atol, rtol)` for node voltages, peaks of 5 V, and
+/// for source currents, peaks of 5 mA.
+const TRANSIENT_VOLTAGE: Tolerance = Tolerance::new(5e-3, 1e-3);
+const TRANSIENT_CURRENT: Tolerance = Tolerance::new(2e-5, 1e-3);
+
+fn exact() -> Options {
+    Options {
+        reltol: 1e-12,
+        abstol: 1e-12,
+        vntol: 1e-15,
+        ..Options::default()
+    }
+}
+
+fn decks() -> Vec<PathBuf> {
+    let mut decks: Vec<PathBuf> = fs::read_dir(decks_dir())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "sp"))
+        .collect();
+    decks.sort();
+    decks
+}
+
+/// Solves a static deck and compares every line of its expected file.
+fn compare_static(name: &str, deck: &Deck, expected: &str) -> Vec<String> {
+    let mut options = exact();
+    if let Some(gmin) = deck.gmin {
+        options.gmin = gmin;
+    }
+    let mut op = OperatingPoint::new(&deck.assembly, &options);
+    for (block, instances) in &deck.blocks {
+        op.block(block, instances).unwrap();
+    }
+    op.solve().unwrap_or_else(|e| panic!("{name}: {e}"));
+    let ac = AcAnalysis::around(&op)
+        .unwrap()
+        .sweep(&deck.frequencies)
+        .unwrap();
+
+    let mut failures = Vec::new();
+    let mut seen = 0;
+    for line in expected.lines().filter(|l| !l.starts_with('#')) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let source = &fields[1][2..fields[1].len() - 1];
+        let oracle: Vec<f64> = fields[2..].iter().map(|v| v.parse().unwrap()).collect();
+        seen += 1;
+        let (ours, rtol) = if fields[0] == "op" {
+            (vec![op.branch_current(source).unwrap()], RTOL)
+        } else {
+            let frequency: f64 = fields[0].parse().unwrap();
+            let point = deck
+                .frequencies
+                .iter()
+                .position(|&f| f == frequency)
+                .unwrap();
+            let current = ac.signal(&format!("i({source})")).unwrap()[point];
+            (vec![current.re, current.im], AC_RTOL)
+        };
+        let magnitude = oracle.iter().map(|v| v * v).sum::<f64>().sqrt();
+        for (ours, oracle) in ours.iter().zip(&oracle) {
+            let limit = ATOL + rtol * magnitude;
+            if (ours - oracle).abs() > limit {
+                failures.push(format!(
+                    "{name} {} {}: {ours:e} here, {oracle:e} in the oracle ({:.1} of the limit)",
+                    fields[0],
+                    fields[1],
+                    (ours - oracle).abs() / limit
+                ));
+            }
+        }
+    }
+    assert_eq!(
+        seen,
+        deck.sources.len() * (deck.frequencies.len() + 1),
+        "{name}: values missing"
+    );
+    failures
+}
+
+#[test]
+fn static_decks_match_the_oracle() {
+    let mut failures = Vec::new();
+    let mut compared = 0;
+    for path in decks() {
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let deck = match read(&path) {
+            Ok(deck) => deck,
+            Err(variable) => {
+                assert!(
+                    std::env::var_os("CAPSAICIN_BJT_REQUIRE_PDK").is_none(),
+                    "{name}: {variable} is not set"
+                );
+                eprintln!("{name}: skipped, {variable} is not set");
+                continue;
+            }
+        };
+        if deck.tran.is_some() {
+            continue;
+        }
+        let expected = fs::read_to_string(path.with_extension("expected")).unwrap();
+        assert!(expected.starts_with("# ngspice-47"), "{name}");
+        let found = compare_static(&name, &deck, &expected);
+        if !found.is_empty() {
+            failures.push(format!("== {name}: {} failures", found.len()));
+            failures.extend(found.into_iter().take(200));
+        }
+        compared += 1;
+    }
+    assert!(compared >= 24, "only {compared} decks compared");
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// Re-derives the expected files from a live ngspice and checks that the
+/// committed ones still match.
+#[test]
+#[ignore = "needs ngspice; run with CAPSAICIN_NGSPICE set"]
+fn committed_expected_files_match_a_live_ngspice() {
+    let work = rederive(&decks_dir(), "capsaicin-bjt-decks");
+    let mut checked = 0;
+    for path in decks() {
+        for extension in ["expected", "raw"] {
+            let committed = path.with_extension(extension);
+            let live = work.join(committed.file_name().unwrap());
+            // A deck has one of the two, and a PDK deck whose variable is
+            // unset has neither here.
+            if !live.exists() {
+                continue;
+            }
+            assert!(
+                committed.exists(),
+                "{} is not committed; run tests/bjt_decks/update_expected.sh",
+                committed.display()
+            );
+            assert!(
+                fs::read(&live).unwrap() == fs::read(&committed).unwrap(),
+                "{}",
+                committed.display()
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked >= 24, "only {checked} references compared");
+    let _ = fs::remove_dir_all(&work);
+}
+
+fn run(deck: &Deck, method: Method) -> TranResult {
+    let (mut tran, sources) = deck.tran.clone().unwrap();
+    tran.method = method;
+    let placed: Vec<(&dyn Block, &[usize])> = deck
+        .blocks
+        .iter()
+        .map(|(block, instances)| (block as &dyn Block, instances.as_slice()))
+        .collect();
+    TransientAnalysis::with_blocks(&deck.assembly, tran, &sources, &Default::default(), &placed)
+        .unwrap()
+        .run()
+        .unwrap()
+}
+
+/// The result as a plot of the form the oracle writes.
+fn plot(result: &TranResult) -> Plot {
+    let variable = |name: &str| Variable {
+        name: name.to_owned(),
+        kind: String::new(),
+        extra: Vec::new(),
+    };
+    let mut variables = vec![variable("time")];
+    let mut columns = vec![result.times().to_vec()];
+    for name in result.names() {
+        variables.push(variable(name));
+        columns.push(result.signal(name).unwrap());
+    }
+    Plot {
+        title: String::new(),
+        date: None,
+        command: None,
+        plot_name: None,
+        flags: vec!["real".to_owned()],
+        n_points: result.times().len(),
+        variables,
+        data: Data::Real(columns),
+    }
+}
+
+/// An `npn` and a `pnp` inverter driven into saturation and out again.
+#[test]
+fn the_switching_transient_matches_the_oracle() {
+    let name = "tran_switch";
+    let deck = read(&decks_dir().join(format!("{name}.sp"))).unwrap();
+    let reference = raw::read_file(decks_dir().join(format!("{name}.raw"))).unwrap();
+    // Every saved signal but the internal nodes, which the two name
+    // differently.
+    let signals: Vec<String> = reference.variables[1..]
+        .iter()
+        .map(|v| v.name.clone())
+        .filter(|n| !n.contains('#') || n.ends_with("#branch"))
+        .collect();
+    assert!(signals.len() >= 8, "{signals:?}");
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let actual = plot(&run(&deck, method));
+        let last = |p: &Plot| p.scale().get(p.n_points - 1).re;
+        assert!((last(&actual) / last(&reference) - 1.0).abs() < 1e-12);
+        let options = CompareOptions {
+            signals: Some(signals.clone()),
+            default: TRANSIENT_VOLTAGE,
+            per_signal: signals
+                .iter()
+                .filter(|s| s.starts_with("i("))
+                .map(|s| (s.clone(), TRANSIENT_CURRENT))
+                .collect(),
+            ..CompareOptions::default()
+        };
+        let comparison = compare(&reference, &actual, &options).unwrap();
+        for signal in &comparison.signals {
+            eprintln!(
+                "{name} {method:?} {}: {} of {} samples failed, max error {:e}",
+                signal.name, signal.n_failed, comparison.n_samples, signal.max_abs
+            );
+        }
+        assert!(comparison.passed(), "{name} {method:?}");
+    }
+}

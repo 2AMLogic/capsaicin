@@ -6,60 +6,11 @@
 //! one probe decks on the oracle show (`docs/diode.md`).
 
 use super::model::{DiodeError, Instance, Model};
+use crate::junction::{thermal, Depletion, Potential, KELVIN_OFFSET, REFERENCE};
 use crate::newton::limiting::critical_voltage;
 
-/// CODATA 2014, the constants the oracle's diode agrees with.
-const BOLTZMANN: f64 = 1.38064852e-23;
-const CHARGE: f64 = 1.6021766208e-19;
-const KELVIN_OFFSET: f64 = 273.15;
-/// The reference temperature of the junction potential laws, kelvin.
-const REFERENCE: f64 = 300.15;
-/// The band gap at [`REFERENCE`], eV.
-const REFERENCE_GAP: f64 = 1.1150877;
 /// The permittivity of silicon dioxide, F/m.
 const OXIDE: f64 = 3.9 * 8.854187817e-12;
-
-fn thermal(kelvin: f64) -> f64 {
-    BOLTZMANN * kelvin / CHARGE
-}
-
-/// A depletion capacitance: `capacitance` at zero bias, junction potential
-/// `potential`, grading `grading`, linearised above `fc * potential`.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub(super) struct Depletion {
-    pub capacitance: f64,
-    pub potential: f64,
-    pub grading: f64,
-    pub fc: f64,
-}
-
-impl Depletion {
-    /// The charge and the capacitance at `v` (eqs. 7.4 and 7.5, the charge
-    /// their integral from zero).
-    pub fn evaluate(&self, v: f64) -> (f64, f64) {
-        let Self {
-            capacitance: c0,
-            potential: vj,
-            grading: m,
-            fc,
-        } = *self;
-        if c0 == 0.0 {
-            return (0.0, 0.0);
-        }
-        let knee = fc * vj;
-        if v < knee {
-            let arg = 1.0 - v / vj;
-            let power = arg.powf(-m);
-            (c0 * vj * (1.0 - arg * power) / (1.0 - m), c0 * power)
-        } else {
-            let f1 = vj * (1.0 - (1.0 - fc).powf(1.0 - m)) / (1.0 - m);
-            let f2 = (1.0 - fc).powf(1.0 + m);
-            let f3 = 1.0 - fc * (1.0 + m);
-            let charge = f1 + (f3 * (v - knee) + m / (2.0 * vj) * (v * v - knee * knee)) / f2;
-            (c0 * charge, c0 / f2 * (f3 + m * v / vj))
-        }
-    }
-}
 
 /// The DC and charge parameters of one instance.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -91,37 +42,6 @@ pub(super) struct Scaled {
     /// The limiter's critical voltages.
     pub vcrit: f64,
     pub vcrit_breakdown: f64,
-}
-
-/// The junction potential and capacitance factor of `tlevc = 0`: the
-/// manual's eq. 7.12 carried from [`REFERENCE`], with the value at [`REFERENCE`]
-/// found by inverting it from `tnom`.
-struct Potential {
-    tnom: f64,
-    kelvin: f64,
-    gap1: f64,
-    gap2: f64,
-}
-
-impl Potential {
-    fn shift(&self, t: f64) -> f64 {
-        let gap = 1.16 - self.gap1 * t * t / (t + self.gap2);
-        -2.0 * thermal(t)
-            * (1.5 * (t / REFERENCE).ln()
-                + CHARGE
-                    * (REFERENCE_GAP / (BOLTZMANN * (REFERENCE + REFERENCE))
-                        - gap / (2.0 * BOLTZMANN * t)))
-    }
-
-    /// The potential at the instance's temperature and the factor on the
-    /// capacitance.
-    fn apply(&self, potential: f64, grading: f64) -> (f64, f64) {
-        let reference = (potential - self.shift(self.tnom)) / (self.tnom / REFERENCE);
-        let at = reference * self.kelvin / REFERENCE + self.shift(self.kelvin);
-        let factor =
-            |t: f64, v: f64| 1.0 + grading * (4.0e-4 * (t - REFERENCE) - (v / reference - 1.0));
-        (at, factor(self.kelvin, at) / factor(self.tnom, potential))
-    }
 }
 
 impl Scaled {

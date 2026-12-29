@@ -1786,6 +1786,19 @@ fn the_mom_blocks_are_compared_after_the_decks_are_confirmed() {
 }
 
 #[test]
+fn bsimcmg_block_is_compared_with_the_pinned_models() {
+    let Some(workflow) = repo_workflow(ORACLE_WORKFLOW) else {
+        return;
+    };
+    let steps = job_steps(field(workflow, &["jobs", MODELS_JOB]).expect("no models job"));
+    let models = first_run_match(&steps, &[ORACLE_MODELS, "--version"]).expect("no pinned models");
+    let install = first_run_match(&steps, &[INSTALL_TOOLCHAIN]).expect("no Rust toolchain");
+    let block = first_run_match(&steps, &["tools/oracle/bsimcmg-device --check"])
+        .expect("no BSIM-CMG DC comparison");
+    assert!(models < block && install < block);
+}
+
+#[test]
 fn sg13_blocks_run_in_the_models_job_with_its_toolchain() {
     let Some(workflow) = repo_workflow(ORACLE_WORKFLOW) else {
         return;

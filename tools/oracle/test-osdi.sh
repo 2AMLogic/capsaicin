@@ -583,6 +583,30 @@ fail 'a compiler whose checksum differs from the pin is refused' osdi "$WORK/bad
 has 'the refusal names the checksum' 'the pin is 0000'
 holds 'no compiler was installed for the refused checksum' test ! -e "$WORK/badsum/openvaf-r-$upstream_compiler"
 
+# Another worktree can replace the shared models while a comparison runs.
+# Move an isolated installation aside as a rebuild would, then load the copy.
+mkdir -p "$WORK/snapshot-home"
+cp -R "$ORACLE_HOME/locks" "$ORACLE_HOME/osdi" "$WORK/snapshot-home/"
+pass 'prepare the BSIM-CMG inputs with a verified OSDI snapshot' osdi \
+  "$WORK/snapshot-home" --prepare-bsimcmg "$WORK/snapshot" --with-osdi
+mv "$WORK/snapshot-home/osdi" "$WORK/snapshot-home/old-models"
+holds 'the snapshot still holds the verified bytes after cache replacement' cmp -s \
+  "$WORK/snapshot/bsimcmg.osdi" "$WORK/snapshot-home/old-models/bsimcmg.osdi"
+pass 'the BSIM-CMG deck runs from its snapshot during a rebuild' results \
+  bsimcmg BSIMCMG_OSDI "$WORK/snapshot/bsimcmg.osdi" "$WORK/run"
+
+mv "$WORK/snapshot-home/old-models" "$WORK/snapshot-home/osdi"
+printf 'x' >>"$WORK/snapshot-home/osdi/bsimcmg.osdi"
+fail 'preparation refuses to snapshot a changed OSDI file' osdi \
+  "$WORK/snapshot-home" --prepare-bsimcmg "$WORK/changed" --with-osdi
+holds 'no changed file was handed out' test ! -e "$WORK/changed/bsimcmg.osdi"
+manifest=$WORK/snapshot-home/osdi/.oracle-sha256
+sed '/ bsimcmg\.osdi$/d' "$manifest" >"$WORK/partial-manifest"
+mv "$WORK/partial-manifest" "$manifest"
+fail 'preparation refuses a snapshot missing its digest' osdi \
+  "$WORK/snapshot-home" --prepare-bsimcmg "$WORK/unverified" --with-osdi
+holds 'no unverified file was handed out' test ! -e "$WORK/unverified/bsimcmg.osdi"
+
 # A model file changed after the build is refused, not handed out.
 mkdir -p "$WORK/tampered"
 cp -R "$ORACLE_HOME/locks" "$ORACLE_HOME/osdi" "$WORK/tampered/"

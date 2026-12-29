@@ -67,8 +67,10 @@ CARD = dict(
 VBE = (-0.5, 0, 0.5, 0.65, 0.75, 0.85, 0.95)
 VCE = (0, 0.2, 0.5, 1.0, 1.5)
 TYPES = (1, -1)
+# Terminal currents, in the column order the deck writes them.
+CURRENTS = ("Ic", "Ib", "Ie", "Is")
 # Absolute floor in A and relative tolerance, for every terminal current.
-TOL = dict.fromkeys(("Ic", "Ib", "Ie", "Is"), (1e-15, 1e-9))
+TOL = dict.fromkeys(CURRENTS, (1e-15, 1e-9))
 
 
 def generate(work, source, repo, rev):
@@ -154,7 +156,7 @@ def measure(work, args):
         )
         [[_, *currents]] = passives.table(run, "dc.txt", 5)
         key = ("npn" if kind == 1 else "pnp", vbe, vce)
-        for signal, current in zip(TOL, currents):
+        for signal, current in zip(CURRENTS, currents):
             live[(*key, "27", signal)] = -current
         rows = output(exe, str(kind), str(vc), str(vb), str(gmin), cwd=work)
         for row in rows.splitlines():

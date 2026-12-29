@@ -1,0 +1,63 @@
+* SG13G2: the unmodified pnpMPA card
+* SPDX-License-Identifier: MIT
+* freq: 1e6
+.options reltol=1e-9 abstol=1e-18 vntol=1e-12 gmin=1e-30
+.lib "$CAPSAICIN_PDK_SG13G2/cornerHBT.lib" hbt_typ
+vc1 c1 0 dc -2 ac 1
+vb1 b1 0 dc -0.55 ac 0
+x1 c1 b1 0 pnpMPA
+vc2 c2 0 dc -2 ac 0
+vb2 b2 0 dc -0.55 ac 1
+x2 c2 b2 0 pnpMPA
+vc3 c3 0 dc -2 ac 1
+vb3 b3 0 dc -0.65 ac 0
+x3 c3 b3 0 pnpMPA
+vc4 c4 0 dc -2 ac 0
+vb4 b4 0 dc -0.65 ac 1
+x4 c4 b4 0 pnpMPA
+vc5 c5 0 dc -2 ac 0
+vb5 b5 0 dc -0.75 ac 0
+x5 c5 b5 0 pnpMPA
+vc6 c6 0 dc -2 ac 0
+vb6 b6 0 dc -0.85 ac 0
+x6 c6 b6 0 pnpMPA
+vc7 c7 0 dc -0.05 ac 0
+vb7 b7 0 dc -0.75 ac 0
+x7 c7 b7 0 pnpMPA
+vc8 c8 0 dc -0 ac 0
+vb8 b8 0 dc -0.7 ac 0
+x8 c8 b8 0 pnpMPA
+vc9 c9 0 dc 0.75 ac 0
+vb9 b9 0 dc -0 ac 0
+x9 c9 b9 0 pnpMPA
+vc10 c10 0 dc 0.9 ac 0
+vb10 b10 0 dc -0 ac 0
+x10 c10 b10 0 pnpMPA
+vc11 c11 0 dc -1 ac 1
+vb11 b11 0 dc -0 ac 0
+x11 c11 b11 0 pnpMPA
+vc12 c12 0 dc -1 ac 0
+vb12 b12 0 dc -0 ac 1
+x12 c12 b12 0 pnpMPA
+vc13 c13 0 dc -1 ac 1
+vb13 b13 0 dc 0.5 ac 0
+x13 c13 b13 0 pnpMPA
+vc14 c14 0 dc -1 ac 0
+vb14 b14 0 dc 0.5 ac 1
+x14 c14 b14 0 pnpMPA
+vc15 c15 0 dc -2 ac 0
+vb15 b15 0 dc -1 ac 0
+x15 c15 b15 0 pnpMPA
+vc16 c16 0 dc -0.05 ac 1
+vb16 b16 0 dc -0.55 ac 0
+x16 c16 b16 0 pnpMPA
+vc17 c17 0 dc -0.05 ac 0
+vb17 b17 0 dc -0.55 ac 1
+x17 c17 b17 0 pnpMPA
+vc18 c18 0 dc 0.55 ac 1
+vb18 b18 0 dc -0 ac 0
+x18 c18 b18 0 pnpMPA
+vc19 c19 0 dc 0.55 ac 0
+vb19 b19 0 dc -0 ac 1
+x19 c19 b19 0 pnpMPA
+.end

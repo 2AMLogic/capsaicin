@@ -8,6 +8,10 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- `tools/oracle/bsimcmg-device --check` compares all four terminal currents
+  and the DC conductance matrix of generated n- and p-channel BSIM-CMG
+  devices with pinned ngspice. The generated constructors reject cards that
+  request a topology the block cannot simulate (#602).
 - The Verilog-A compiler lowers `@(initial_step)` initializers whose values
   can be reconstructed on every evaluation, including literal-name
   `$simparam` reads with explicitly supplied initial values.
@@ -21,6 +25,11 @@ changed, and why it matters. The format is set out in
   operating point, AC and transient analyses, checked against ngspice. It
   comes with `Limiter::Breakdown`, which limits a junction into reverse
   breakdown ([`docs/diode.md`](docs/diode.md), #585).
+- The built-in Gummel-Poon bipolar transistor (`level = 1` `npn` and `pnp`),
+  `capsaicin::bjt`, checked against ngspice in DC, AC and transient. Bandgap
+  and temperature-sensor circuits on the sky130 `pnp`, gf180mcu and SG13G2
+  `pnpMPA` cards can now be solved; cards with excess phase (`ptf`), such as
+  the sky130 `npn`, are refused (#599).
 - The Verilog-A time integral `idt`, in all its forms: an initial condition,
   a reset, and an absolute tolerance or a nature. Generated blocks solve it at
   the operating point, linearize it for AC and integrate it in a transient.
