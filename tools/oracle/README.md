@@ -258,7 +258,7 @@ this repository exercises that path.
 ### The decks
 
 [`decks/psp103.sp.in`](decks/psp103.sp.in) and
-[`decks/bsimcmg.sp.in`](decks/bsimcmg.sp.in) are the two oracle decks.
+[`decks/bsimcmg.sp.in`](decks/bsimcmg.sp.in) are the transistor oracle decks.
 Each is a template with one placeholder, `@PSP103_OSDI@` or
 `@BSIMCMG_OSDI@`, for the path `--path` prints: a deck loads a compiled
 model by path, and the wrapper's `-n` keeps every `.spiceinit` out of a
@@ -275,9 +275,14 @@ index and the current in amperes, with the tolerance and the floor they
 are checked within.
 
 ```sh
-tools/oracle/test-osdi.sh            # both decks against their expected files
-tools/oracle/test-osdi.sh --record   # the expected files, rewritten from the oracle
+tools/oracle/test-osdi.sh            # the four decks against their expected files
+tools/oracle/test-osdi.sh --record   # validate and rewrite the expected files from the oracle
 ```
+
+Each deck must produce every required vector and sample index exactly once,
+with finite values. The recording command validates the sample sets before
+building candidate reference files and replaces the previous files only
+after the checks pass.
 
 **Tolerance and floor.** A current is checked within `reltol` of the
 expected one. A current below `floor` on both sides is not judged: the
@@ -379,8 +384,8 @@ tools/oracle/mom-device --keep     # leave the crate in place, and print where
 [`decks/cap_cmomi.sp.in`](decks/cap_cmomi.sp.in) and
 [`decks/cap_cmomf.sp.in`](decks/cap_cmomf.sp.in) run DC, six AC frequencies
 and a transient ramp; `test-osdi.sh` holds the oracle to their expected files
-within `reltol` 1e-9 and a floor of 1e-16. The tolerances the blocks are held
-within, and what was measured, are in
+within `reltol` 1e-9 and a floor of 1e-16, with 61 transient samples per
+vector. The tolerances the blocks are held within, and what was measured, are in
 [`docs/verilog-a.md`](../../docs/verilog-a.md), "The MoM capacitor blocks".
 [`include/constants.vams`](include/constants.vams) is this repository's own
 stand-in for the standard header the PDK does not ship.

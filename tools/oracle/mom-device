@@ -19,7 +19,7 @@
 # The sources are those of the checkout tools/oracle/osdi --source provides,
 # at the revision tools/oracle/osdi.lock pins. Both include the standard
 # "disciplines.vams" and "constants.vams", which the PDK does not ship under
-# those names. The run stages them beside a copy of the checkout:
+# those names. The run stages only the two model files and these headers:
 # disciplines.vams is the PDK's verbatim copy of the Accellera file
 # (mosvar/discipline.h, docs/sources.md), and constants.vams is this
 # repository's own (include/constants.vams). The generated Rust is derived
@@ -89,11 +89,22 @@ module_dir() {
   esac
 }
 
-# stage SOURCE-ROOT DEST: a copy of the checkout with the two standard headers
-# in include/, so that every path the compiler is given is relative.
+# copy_models SOURCE-ROOT DEST: the two pinned model files at their relative
+# paths, without any other files from the checkout.
+copy_models() {
+  local module dir
+  for module in $MODULES; do
+    dir=$(module_dir "$module")
+    mkdir -p "$2/$dir"
+    cp "$1/$dir/$module.va" "$2/$dir/$module.va"
+  done
+}
+
+# stage SOURCE-ROOT DEST: the model files with the two standard headers in
+# include/, so that every path the compiler is given is relative.
 stage() {
+  copy_models "$1" "$2"
   mkdir -p "$2/include"
-  cp -R "$1/." "$2/"
   cp "$1/$PSP_DISCIPLINE" "$2/include/disciplines.vams"
   cp "$CONSTANTS" "$2/include/constants.vams"
 }
@@ -233,8 +244,19 @@ for module in $MODULES; do
 done
 
 if [ "$CHECK" = 1 ]; then
-  cp -R "$SOURCE" "$WORK/elsewhere"
+  # A second checkout location with unrelated files that must not enter the
+  # stage, even if they are read-only or affect Cargo's configuration.
+  copy_models "$SOURCE" "$WORK/elsewhere"
+  mkdir -p "$WORK/elsewhere/$(dirname "$PSP_DISCIPLINE")" \
+    "$WORK/elsewhere/include" "$WORK/elsewhere/.cargo"
+  cp "$SOURCE/$PSP_DISCIPLINE" "$WORK/elsewhere/$PSP_DISCIPLINE"
+  printf 'unrelated header\n' >"$WORK/elsewhere/include/constants.vams"
+  chmod a-w "$WORK/elsewhere/include/constants.vams"
+  printf 'invalid cargo configuration\n' >"$WORK/elsewhere/.cargo/config.toml"
   stage "$WORK/elsewhere" "$WORK/elsewhere-stage"
+  [ ! -e "$WORK/elsewhere-stage/.cargo" ] || die 'the stage contains unrelated checkout configuration'
+  cmp -s "$CONSTANTS" "$WORK/elsewhere-stage/include/constants.vams" \
+    || die 'the stage does not contain the intended constants header'
   for module in $MODULES; do check_module "$module"; done
   # Nothing of the blocks is tracked: the Rust is derived from the sources.
   tracked=$(git -C "$ROOT" ls-files -- '*cap_cmom*.rs')

@@ -72,6 +72,8 @@ changed, and why it matters. The format is set out in
 
 ### Fixed
 
+- `tools/oracle/test-osdi.sh --record` preserves the expected files if the
+  oracle returns incomplete, duplicate or nonfinite samples (#583).
 - The block of a large Verilog-A module, such as PSP's, builds with debug
   information and optimized: the emitter writes a long `evaluate` and
   `evaluate_charge` as several methods, where rustc overflowed its stack or

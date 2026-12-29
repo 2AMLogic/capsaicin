@@ -2485,8 +2485,9 @@ tools/oracle/mom-device --check
 ```
 
 **Headers.** Both sources include `disciplines.vams` and `constants.vams`,
-which the PDK does not ship under those names. The command stages, beside a
-copy of the checkout, `mosvar/discipline.h` as `disciplines.vams` (a verbatim
+which the PDK does not ship under those names. The command copies the two
+model files at their pinned relative paths into each staging directory,
+with `mosvar/discipline.h` as `disciplines.vams` (a verbatim
 copy of the Accellera file, which its terms allow, [`sources.md`](sources.md))
 and [`tools/oracle/include/constants.vams`](../tools/oracle/include/constants.vams)
 as `constants.vams`. The latter is written in this repository and defines
