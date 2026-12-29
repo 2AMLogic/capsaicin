@@ -716,10 +716,20 @@ self-authored cards:
 - The `delta_x` of (7.3.3) is `1e-3 Toxp`, not `1e-3 Toxe`.
 - `Qsub0` is linear, `-Cox (Vgse - VFBeff - Vbseff - Vgsteff)`, where that
   voltage is negative.
-- `Abulk` of the charge model (7.2.10) has no `ags` term. A negative
-  geometry-scaled `clc` aborts model setup even with an even `cle` and
-  `paramchk = 0` (`aborted/clc_{negative,scaled}.sp`). Zero and positive
-  scaled values pass (`charge_clc.sp`).
+- `Abulk` of the charge model (7.2.10) has no `ags` term. The oracle
+  checks the geometry-scaled `clc` even with `cle = 2` and `paramchk = 0`.
+  A single device with negative `clc` aborts setup
+  (`aborted/clc_{negative,scaled}.sp`). Zero and positive scaled values
+  pass (`charge_clc.sp`).
+- On 4.5 the check reaches the last geometry of a shared model. In
+  `charge_clc_shared.sp`, `clc = 1e-7` and `lclc = -2e-7` give a negative
+  coefficient at L = 1 µm and a positive one at L = 3 µm. With the shorter
+  device first, the oracle uses its negative coefficient and gives
+  9.90564 fC of gate charge and 16.2586 µA of drain current. Reversing
+  the order aborts setup. On 4.6 both orders abort
+  (`aborted/clc_shared_*.sp`). Supply the last geometry with
+  `Dc::with_checked_geometry` or `Dc::with_checked_size` for the 4.5 case.
+  Without it, the core refuses a negative scaled `clc`.
 - `voffcvl` has no effect, and chapter 7 has no such parameter.
 - `ckappas` and `ckappad` are floored at 0.02 V. On the 4.5 line the
   oracle does not apply one floor throughout (below).
@@ -748,8 +758,12 @@ self-authored cards:
 - Where the threshold's temperature shift sits at `tnom` (`tempmod = 2`,
   and 3 on the 4.6 line), `Vfbzb` moves by `-kt1 (T/Tnom - 1)` and takes
   no `kt1l` term.
-- A negative `xpart` disables the intrinsic charges and capacitances;
-  overlap and fringing remain.
+- A negative `xpart` disables intrinsic charges and capacitances. Overlap
+  and fringing remain. Setup still requires positive effective C-V length
+  and width, a finite `nf` of at least one and a positive finite `m`.
+  The `aborted/charge_*.sp` decks check these limits on both release lines.
+  `charge_instance.sp` checks the disabled partition on valid geometry and
+  the fractional controls `nf = 1.5` and `m = 0.5`.
 
 **The body column in saturation.** Once `vds` passes `Vdsat,CV - 0.02 V`,
 the capacitances the oracle prints in the body voltage are not the
@@ -774,6 +788,10 @@ The decks:
   C-V length and width, fingers and `m`. Below saturation all twelve
   capacitances of the gate, drain and body rows are compared, and at the
   other biases those of the gate and drain columns.
+- `charge_poly.sp` checks signed `@m[cgs]` on both release lines at
+  `2e-5` relative tolerance and a floor of `1e-18 F`. With `ngate = 2e18`,
+  W = 100 µm, L = 1 µm and `(vds, vgs, vbs) = (0, 0.896, -0.5)` V at
+  27 °C, the oracle gives −401.925 aF.
 - `charge_body.sp` (tolerance `1e-5`): the body column against the central
   difference of the oracle's charges.
 - `charge_ac/` (tolerance `1e-3`, floor `1e-18 F`): the whole matrix with
@@ -1656,10 +1674,12 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `1.0001e23`, on either side of the cutoff.
   At gate doping above `1e18 cm⁻³` and positive `Vgvo = Vgs - Vfb - Φs`,
   (1.2.4) to (1.2.6) give an unlimited drop `U = a (Vgvo - U)²`, with
-  `a = Coxe² / (2 q NGATE εsi)` in SI units. The oracle subtracts a
-  smaller drop `D` from `Vgs - Vth` in (3.1.6a). At small depletion the
-  measured ratio `D/U` approaches 0.95726. At large depletion `D`
-  approaches 1.12 V.
+  `a = Coxe² / (2 q NGATE εsi)` in SI units. The signed capacitance in
+  `charge_poly.sp` agrees with `q = 1.6021766208e-19 C` in this coefficient.
+  The depletion width and Debye length use `1.60219e-19 C`. The oracle
+  subtracts a smaller drop `D` from `Vgs - Vth` in (3.1.6a). At small
+  depletion the measured ratio `D/U` approaches 0.95726. At large depletion
+  `D` approaches 1.12 V.
   On the intrinsic card of `poly_gate_depletion.sp` with `k1 = 0`, the
   strong-inversion drop can be read as `Vgs - @m[vth] - @m[vgsteff]`.
   At `Vds = 1 V`, `Vgs` from 2.4 to 20 V and gate dopings of `5e18`,

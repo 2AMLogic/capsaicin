@@ -5,7 +5,7 @@
 //! `docs/bsim4.md`, "The intrinsic charges and capacitances".
 
 use super::dc::{
-    limited_one_plus, Dc, Unsupported, KELVIN, ORACLE_CHARGE, ORACLE_EPS0, ORACLE_EPS_SI,
+    limited_one_plus, Dc, Sized, Unsupported, KELVIN, ORACLE_CHARGE, ORACLE_EPS0, ORACLE_EPS_SI,
     THERMAL_VOLTAGE_PER_KELVIN,
 };
 use super::params::{Instance, Params, Release};
@@ -103,6 +103,8 @@ impl Dc {
         if p.xpart < 0.0 {
             return Ok(TerminalCharges::default());
         }
+        let size = dc.size(inst)?;
+        let scale = inst.m * inst.nf;
         // The source and drain exchange roles below zero drain bias.
         let reverse = at.vds < 0.0;
         let mut result = TerminalCharges::default();
@@ -119,12 +121,11 @@ impl Dc {
                 (vg, vb) = (vg - vd, vb - vd);
                 vd = -vd;
             }
-            let [mut qd, qg, mut qs, qb] = dc.forward_charges(inst, vd, vg, vb)?;
+            let [mut qd, qg, mut qs, qb] = dc.forward_charges(&size, vd, vg, vb)?;
             if reverse {
                 (qd, qs) = (qs, qd);
             }
             for (row, q) in [qd, qg, qs, qb].into_iter().enumerate() {
-                let scale = inst.m * inst.nf.max(1.0);
                 result.charge[row] = dc.sign() * scale * q.value;
                 result.capacitance[row][column] = scale * q.slope;
             }
@@ -153,7 +154,7 @@ impl Dc {
             return Err(Unsupported("a capacitance model other than capmod = 2"));
         }
         let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
-        let (length, width) = dc.charge_dimensions(inst)?;
+        let size = dc.dimensions(inst)?;
         // The oracle's model check zeroes a negative overlap coefficient, but
         // only for the sizes and analyses it sets up after the check has
         // first run, so one card gives two answers (`docs/bsim4.md`).
@@ -182,15 +183,16 @@ impl Dc {
             let depletion = 0.5 * kappa * ((1.0 - 4.0 * overlap / kappa).sqrt() - 1.0);
             v * (fixed + p.cf) + (v - overlap - depletion) * lightly_doped
         };
-        let scale = dc.sign() * inst.m * inst.nf.max(1.0);
+        let scale = inst.m * inst.nf;
         let source = side(at.vgs, p.cgso, p.cgsl, ckappas);
         let drain = side(at.vgs - at.vds, p.cgdo, p.cgdl, ckappad);
-        let body = p.cgbo * length;
-        let (qs, qd) = (width * source.value, width * drain.value);
+        let body = p.cgbo * size.leffcv;
+        let (qs, qd) = (size.weffcv * source.value, size.weffcv * drain.value);
         let qb = body * (at.vgs - at.vbs);
-        let cs = inst.m * inst.nf.max(1.0) * width * source.slope;
-        let cd = inst.m * inst.nf.max(1.0) * width * drain.slope;
-        let cb = inst.m * inst.nf.max(1.0) * body;
+        let cs = scale * size.weffcv * source.slope;
+        let cd = scale * size.weffcv * drain.slope;
+        let cb = scale * body;
+        let scale = dc.sign() * scale;
         TerminalCharges {
             charge: [
                 -scale * qd,
@@ -208,51 +210,23 @@ impl Dc {
         .finite()
     }
 
-    /// The length and width of the charge model: (1.3.5) to (1.3.9) with the
-    /// C-V reductions.
-    fn charge_dimensions(&self, inst: &Instance) -> Result<(f64, f64), Unsupported> {
-        let p = &self.params;
-        let le = inst.l + p.xl;
-        let we = inst.w / inst.nf.max(1.0) + p.xw;
-        let or = |given: bool, own: f64, dc: f64| if given { own } else { dc };
-        let (l_lln, w_lwn) = (le.powf(p.lln), we.powf(p.lwn));
-        let dl = or(p.dlc_given, p.dlc, p.lint)
-            + or(p.llc_given, p.llc, p.ll) / l_lln
-            + or(p.lwc_given, p.lwc, p.lw) / w_lwn
-            + or(p.lwlc_given, p.lwlc, p.lwl) / (l_lln * w_lwn);
-        let (l_wln, w_wwn) = (le.powf(p.wln), we.powf(p.wwn));
-        let dw = or(p.dwc_given, p.dwc, p.wint)
-            + or(p.wlc_given, p.wlc, p.wl) / l_wln
-            + or(p.wwc_given, p.wwc, p.ww) / w_wwn
-            + or(p.wwlc_given, p.wwlc, p.wwl) / (l_wln * w_wwn);
-        let (length, width) = (le - 2.0 * dl, we - 2.0 * dw);
-        let positive = |v: f64| v.is_finite() && v > 0.0;
-        if !positive(length) || !positive(width) {
-            return Err(Unsupported(
-                "invalid effective length or width of the charge model",
-            ));
-        }
-        Ok((length, width))
-    }
-
     /// The charges `[qd, qg, qs, qb]` of one finger of the equivalent
     /// n-channel device in forward operation, on a card already scaled to
     /// the instance.
     fn forward_charges(
         &self,
-        inst: &Instance,
+        s: &Sized,
         vds: Dual,
         vgs: Dual,
         vbs: Dual,
     ) -> Result<[Dual; 4], Unsupported> {
         let p = &self.params;
-        let s = self.size(inst)?;
-        let (length, width) = self.charge_dimensions(inst)?;
+        let (length, width) = (s.leffcv, s.weffcv);
         let vt = self.vt();
-        let b = self.body(&s, vbs);
+        let b = self.body(s, vbs);
         let vbseff = b.vbs_eff;
-        let swing = self.swing_factor(&s, &b, vds);
-        let vth = self.vth_n(&s, &b, vds, &swing)?.vth;
+        let swing = self.swing_factor(s, &b, vds);
+        let vth = self.vth_n(s, &b, vds, &swing)?.vth;
         let k1ox = s.k1 * p.toxe() / p.toxm();
         let k2ox = s.k2 * p.toxe() / p.toxm();
         if !(k1ox > 0.0 && p.moin > 0.0 && p.noff > 0.0) {
@@ -263,13 +237,13 @@ impl Dc {
 
         // (7.2.14): the flat-band voltage from the threshold at zero bias.
         let zero = Dual::from(0.0);
-        let b0 = self.body(&s, zero);
-        let swing0 = self.swing_factor(&s, &b0, zero);
+        let b0 = self.body(s, zero);
+        let swing0 = self.swing_factor(s, &b0, zero);
         // The zero-bias threshold holds `(k1ox - k1) sqrt(Phis) sqrt(1 +
         // lpeb/Leff)`; that and a further `k1 sqrt(Phis)` come out of it.
         let body_term = (k1ox - s.k1) * (1.0 + p.lpeb / s.leff).sqrt() + s.k1;
         let mut vfbzb =
-            self.vth_n(&s, &b0, zero, &swing0)?.vth.value - s.phis - body_term * s.sqrt_phis;
+            self.vth_n(s, &b0, zero, &swing0)?.vth.value - s.phis - body_term * s.sqrt_phis;
         // Where the threshold's temperature shift sits at `tnom` (`tempmod`
         // 2, and 3 on the 4.6 line), the oracle's flat-band voltage moves by
         // `-kt1 (T/Tnom - 1)` and takes no `kt1l` term.
@@ -286,7 +260,7 @@ impl Dc {
 
         // (7.2.13): the smoothed flat-band voltage, on the gate voltage less
         // the poly-gate depletion.
-        let vgse = vgs - self.poly_gate_drop(&s, vgs);
+        let vgse = vgs - self.poly_gate_drop(s, vgs);
         let v0 = vfbzb - vgse + vbseff - 0.02;
         let vgbacc = 0.5 * (v0 + (v0 * v0 + 0.08 * vfbzb.abs()).sqrt());
         let vfbeff = vfbzb - vgbacc;
@@ -548,7 +522,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_charges_require_nonnegative_scaled_clc() {
+    fn scaled_clc_follows_the_release_and_the_checked_geometry() {
         let mut p = Params::default();
         for (name, value) in [
             ("clc", 1e-7),
@@ -558,19 +532,62 @@ mod tests {
         ] {
             assert!(p.set(name, value));
         }
-        let dc = Dc::new(p, Polarity::Nmos, 27.0);
-        let at_length = |l| {
-            let inst = Instance {
-                w: 1e-6,
-                l,
-                ..Instance::default()
-            };
-            dc.terminal_charges(&inst, 0.05, 1.0, -0.2)
+        let device = |l| Instance {
+            w: 1e-6,
+            l,
+            ..Instance::default()
         };
-        // The same card gives negative, zero and positive clc at these lengths.
-        assert!(at_length(1e-6).unwrap_err().0.contains("clc"));
-        at_length(2e-6).unwrap();
-        at_length(4e-6).unwrap();
+        let short = device(1e-6);
+        let long = device(3e-6);
+        for version in [4.5, 4.6] {
+            assert!(p.set("version", version));
+            let dc = Dc::new(p.clone(), Polarity::Nmos, 27.0);
+            let at = |dc: &Dc, inst: &Instance| dc.terminal_charges(inst, 0.05, 1.0, -0.2);
+            assert!(at(&dc, &short).unwrap_err().0.contains("clc"));
+            at(&dc, &device(2e-6)).unwrap();
+            at(&dc, &long).unwrap();
+
+            let checked_short = dc.clone().with_checked_geometry(&short);
+            assert!(at(&checked_short, &long).unwrap_err().0.contains("clc"));
+            let checked_long = dc.with_checked_geometry(&long);
+            assert_eq!(at(&checked_long, &short).is_ok(), version == 4.5);
+        }
+    }
+
+    #[test]
+    fn charge_setup_validates_counts_even_when_intrinsic_charge_is_disabled() {
+        let mut p = Params::default();
+        assert!(p.set("xpart", -1.0));
+        let dc = Dc::new(p, Polarity::Nmos, 27.0);
+        let mut inst = Instance::default();
+        for charges in [Dc::terminal_charges as Model, Dc::overlap_charges] {
+            for (nf, m) in [
+                (0.5, 1.0),
+                (f64::NAN, 1.0),
+                (f64::INFINITY, 1.0),
+                (1.0, 0.0),
+                (1.0, -1.0),
+                (1.0, f64::NAN),
+                (1.0, f64::INFINITY),
+            ] {
+                inst.nf = nf;
+                inst.m = m;
+                assert!(charges(&dc, &inst, 0.05, 1.0, -0.2).is_err());
+            }
+            inst.nf = 1.5;
+            inst.m = 0.5;
+            charges(&dc, &inst, 0.05, 1.0, -0.2).unwrap();
+        }
+        assert_eq!(
+            dc.terminal_charges(&inst, 0.05, 1.0, -0.2).unwrap(),
+            TerminalCharges::default()
+        );
+        assert!(
+            dc.overlap_charges(&inst, 0.05, 1.0, -0.2)
+                .unwrap()
+                .capacitance[1][1]
+                > 0.0
+        );
     }
 
     #[test]

@@ -1455,9 +1455,9 @@ impl Params {
 pub struct Instance {
     pub w: f64,
     pub l: f64,
-    /// `nf`: number of fingers.
+    /// `nf`: finite finger count of at least one.
     pub nf: f64,
-    /// `m`: parallel multiplicity.
+    /// `m`: positive finite parallel multiplicity.
     pub m: f64,
     /// `sa`, `sb`, `sd`: the stress distances, in metres.
     pub sa: f64,

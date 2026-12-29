@@ -3214,6 +3214,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "charge_partition.sp",
         "charge_terms.sp",
         "charge_clc.sp",
+        "charge_clc_shared.sp",
+        "charge_instance.sp",
+        "charge_poly.sp",
         "charge_geometry.sp",
         "charge_p.sp",
         "charge_46.sp",
@@ -4955,8 +4958,8 @@ fn a_4_6_geometry_scaled_ud1_activates_away_from_tnom() {
     assert_eq!(dc.drain_current(&inst, vds, vgs, vbs).unwrap(), point.id);
 }
 
-/// The decks of `bsim4_decks/aborted/`, sorted. Each has one device at one
-/// bias and one degenerate card or instance value.
+/// The decks of `bsim4_decks/aborted/`, sorted. Each isolates one degenerate
+/// card or instance value, including the two sizes of a shared clc card.
 fn aborted_decks() -> Vec<PathBuf> {
     let mut decks: Vec<PathBuf> = fs::read_dir(decks_dir().join("aborted"))
         .expect("tests/bsim4_decks/aborted exists")
@@ -4968,12 +4971,11 @@ fn aborted_decks() -> Vec<PathBuf> {
 }
 
 /// The oracle aborts the operating point of each degenerate card, and both
-/// DC current entry points refuse the card by the parameter of the deck's
-/// `* refuse:` comment. Where the oracle's parameter check is fatal, it
-/// names the same parameter; otherwise the oracle accepts the card and
-/// fails to solve its operating point. The refusal holds as the comparison
-/// sets a deck up, with the geometry of the one device confirmed, and
-/// without the confirmation: a confirmed geometry does not make an unchecked
+/// DC current entry points refuse the failing instance by the parameter in
+/// the deck's `* refuse:` comment. Charge probes also check both charge APIs.
+/// A fatal parameter check names the same parameter. Other failures occur
+/// during the operating point solve. The refusal holds with and without
+/// confirmation of the last geometry. Confirmation does not make an unchecked
 /// card a checked one (`a2_zero.sp`, `a2_negative.sp`), and a card is a
 /// checked one at the `paramchk` the oracle reads as 1 alone: not at 2
 /// (`a2_zero_paramchk_2.sp`), and not at 1.5, which it reads as 2
@@ -5006,6 +5008,17 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "pclm_negative.sp",
         "clc_negative.sp",
         "clc_scaled.sp",
+        "clc_shared_45_long_first.sp",
+        "clc_shared_46_long_first.sp",
+        "clc_shared_46_short_first.sp",
+        "charge_length_45.sp",
+        "charge_length_46.sp",
+        "charge_width_45.sp",
+        "charge_width_46.sp",
+        "charge_nf_45.sp",
+        "charge_nf_46.sp",
+        "charge_m_45.sp",
+        "charge_m_46.sp",
         "fprout_negative.sp",
         "a2_zero.sp",
         "a2_zero_paramchk_2.sp",
@@ -5064,7 +5077,7 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         let refuse = refuse[0];
         let fatal: Vec<&str> = diagnostic
             .lines()
-            .filter(|l| l.starts_with("Fatal:"))
+            .filter(|l| l.starts_with("Fatal"))
             .collect();
         if fatal.is_empty() {
             assert!(
@@ -5080,23 +5093,27 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
             );
         }
 
-        // One device, so that the abort is this card's alone.
         let circuit = parse(&deck);
-        assert_eq!(circuit.devices.len(), 1, "{deck_name}");
-        let device = &circuit.devices[0];
         let devices = resolve_deck(&circuit, None, &deck_name);
-        let [fet] = devices.as_slice() else {
-            panic!("{deck_name}: the line holds more than one MOSFET");
+        let checked = checked_geometries(&circuit, &devices);
+        // On a shared card the diagnostic identifies the failing size.
+        let fet = match devices.as_slice() {
+            [one] => one,
+            [_, _] => devices
+                .iter()
+                .find(|fet| diagnostic.contains(&format!("device instance {}", fet.oracle)))
+                .expect("the shared model diagnostic names the failing instance"),
+            _ => panic!("{deck_name}: expected one device or a pair on a shared model"),
         };
         let inst = &fet.instance;
-        let checked = checked_geometries(&circuit, &devices);
+        let last = &devices.last().unwrap().instance;
         assert_eq!(
             fet.model.as_ref().and_then(|model| checked.get(model)),
-            Some(&[inst.w, inst.l, inst.nf]),
-            "{deck_name}: the setup confirms the geometry of the one device"
+            Some(&[last.w, last.l, last.nf]),
+            "{deck_name}: the setup confirms the last geometry"
         );
         let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
-        let [d, g, s, b] = &device.nodes;
+        let [d, g, s, b] = &fet.nodes;
         let (vds, vgs, vbs) = (node(d) - node(s), node(g) - node(s), node(b) - node(s));
         for (setup, dc) in [
             ("confirmed", dc_for_device(fet, &checked)),
@@ -5105,10 +5122,18 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
                 Dc::new(fet.params.clone(), fet.polarity, inst.temp),
             ),
         ] {
-            for result in [
+            let mut results = vec![
                 dc.drain_current(inst, vds, vgs, vbs).map(|_| ()),
                 dc.evaluate(inst, vds, vgs, vbs).map(|_| ()),
-            ] {
+            ];
+            // Charge setup failures also apply to both charge entry points.
+            if text.contains("[qg]") {
+                results.extend([
+                    dc.terminal_charges(inst, vds, vgs, vbs).map(|_| ()),
+                    dc.overlap_charges(inst, vds, vgs, vbs).map(|_| ()),
+                ]);
+            }
+            for result in results {
                 let Err(error @ Unsupported(_)) = result else {
                     panic!("{deck_name}: the degenerate card returned a value ({setup})");
                 };

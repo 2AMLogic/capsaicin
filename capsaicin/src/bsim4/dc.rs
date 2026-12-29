@@ -38,6 +38,10 @@ pub(super) const ORACLE_CHARGE: f64 = 1.60219e-19; // C
 pub(super) const ORACLE_EPS0: f64 = 8.85418e-12; // F/m
 pub(super) const ORACLE_EPS_SI: f64 = 1.03594e-10; // F/m
 
+// The poly-gate depletion coefficient uses a different charge constant
+// from the depletion width and Debye length (charge_poly.sp).
+const POLY_GATE_CHARGE: f64 = 1.6021766208e-19; // C
+
 const NARROW_STEP: f64 = 1.0e-8;
 
 /// A feature of the card or the instance that the DC core is not yet held
@@ -154,12 +158,23 @@ pub struct LeakageConductances {
     pub gmb: f64,
 }
 
+/// Effective dimensions of one finger, in metres (1.3.1 to 1.3.9).
+pub(super) struct Dimensions {
+    leff: f64,
+    weffp: f64,
+    pub(super) weffcj: f64,
+    pub(super) leffcv: f64,
+    pub(super) weffcv: f64,
+}
+
 /// The quantities that depend on the instance geometry and the temperature
 /// but not on the bias: section 1.3 and the doping terms of 2.2 and 2.4.
 pub(super) struct Sized {
     pub(super) leff: f64,
     pub(super) weffp: f64,
     pub(super) weffcj: f64,
+    pub(super) leffcv: f64,
+    pub(super) weffcv: f64,
     pub(super) phis: f64,
     pub(super) sqrt_phis: f64,
     /// The zero-body-bias depletion capacitance per unit area (3.1.6a).
@@ -408,7 +423,9 @@ impl Dc {
     /// model, the instance it sets up last, and evaluates every other size of
     /// that model as written, as an unchecked card. Without the record,
     /// current calculations that need one of these adjustments return
-    /// [`Unsupported`].
+    /// [`Unsupported`]. On the 4.5 line this record also identifies the
+    /// geometry where a negative scaled `clc` aborts setup, even at
+    /// `paramchk = 0`. On 4.6 the check applies at every size.
     pub fn with_checked_size(mut self, size: [f64; 3]) -> Self {
         self.checked_geometry = Some(size);
         self
@@ -536,13 +553,6 @@ impl Dc {
                 "vbm at or above zero on a card that omits k1 and k2",
             ));
         }
-        // The oracle aborts setup on a negative geometry-scaled clc, even
-        // with paramchk=0 or an integer cle (aborted/clc_scaled.sp).
-        if p.clc < 0.0 {
-            return Err(Unsupported(
-                "a negative charge-model length coefficient (clc)",
-            ));
-        }
         if p.dvt1w < 0.0 {
             return Err(Unsupported("a negative dvt1w"));
         }
@@ -615,11 +625,6 @@ impl Dc {
         // The external resistances the card writes negative are set to zero
         // at the temperature of evaluation
         // (`temperature_scaled_resistances`).
-        if self.has_terminal_resistance(inst) && !(inst.m.is_finite() && inst.m > 0.0) {
-            return Err(Unsupported(
-                "a non-positive or non-finite multiplier m with terminal resistances",
-            ));
-        }
         if p.pdits < 0.0 {
             // The oracle stops on a negative value on a checked and an
             // unchecked card alike.
@@ -826,17 +831,19 @@ impl Dc {
         Ok(p.ku0 / factor)
     }
 
-    /// The effective channel length, the effective width of one finger and
-    /// the effective junction width (1.3.1 to 1.3.9), in metres. The drawn
-    /// size is reduced by `lint` and `wint` with their length and width
-    /// terms; `dlc` and `dwc` belong to the charge model. None of these
-    /// takes the geometry scaling, so they are the same on the card and
-    /// on its scaled copy.
-    pub(super) fn dimensions(&self, inst: &Instance) -> Result<(f64, f64, f64), Unsupported> {
+    /// Setup requires positive DC, junction and C-V dimensions even when
+    /// `xpart` disables intrinsic charge. The reductions themselves are
+    /// unscaled, so the original card and its scaled copy agree here.
+    pub(super) fn dimensions(&self, inst: &Instance) -> Result<Dimensions, Unsupported> {
         let p = &self.params;
-        let nf = inst.nf.max(1.0);
+        if !inst.nf.is_finite() || inst.nf < 1.0 {
+            return Err(Unsupported("a non-finite finger count or nf below one"));
+        }
+        if !inst.m.is_finite() || inst.m <= 0.0 {
+            return Err(Unsupported("a non-positive or non-finite multiplier m"));
+        }
         let le = inst.l + p.xl;
-        let we = inst.w / nf + p.xw;
+        let we = inst.w / inst.nf + p.xw;
 
         // (1.3.5) to (1.3.8)
         let (l_lln, w_lwn) = (le.powf(p.lln), we.powf(p.lwn));
@@ -851,29 +858,82 @@ impl Dc {
         if !weffp.is_finite() || weffp <= 0.0 {
             return Err(Unsupported("invalid effective channel width"));
         }
-        // (1.3.9): the diffusion width takes the C-V reductions, which
-        // default to their DC counterparts.
-        let wlc = if p.wlc_given { p.wlc } else { p.wl };
-        let wwc = if p.wwc_given { p.wwc } else { p.ww };
-        let wwlc = if p.wwlc_given { p.wwlc } else { p.wwl };
-        // `dwc` defaults to `wint` and `dwj` to the effective `dwc`; an
-        // explicit zero is kept.
-        let dwc = if p.dwc_given { p.dwc } else { p.wint };
-        let dwj = if p.dwj_given { p.dwj } else { dwc };
-        let weffcj = we - 2.0 * (dwj + wlc / l_wln + wwc / w_wwn + wwlc / (l_wln * w_wwn));
+        // The C-V reductions default to their DC counterparts. The
+        // junction width uses the same terms, with dwj in place of dwc.
+        let or = |given: bool, own: f64, dc: f64| if given { own } else { dc };
+        let dlc = or(p.dlc_given, p.dlc, p.lint)
+            + or(p.llc_given, p.llc, p.ll) / l_lln
+            + or(p.lwc_given, p.lwc, p.lw) / w_lwn
+            + or(p.lwlc_given, p.lwlc, p.lwl) / (l_lln * w_lwn);
+        let dwc = or(p.dwc_given, p.dwc, p.wint);
+        let dwj = or(p.dwj_given, p.dwj, dwc);
+        let width_reduction = |base: f64| {
+            base + or(p.wlc_given, p.wlc, p.wl) / l_wln
+                + or(p.wwc_given, p.wwc, p.ww) / w_wwn
+                + or(p.wwlc_given, p.wwlc, p.wwl) / (l_wln * w_wwn)
+        };
+        let weffcj = we - 2.0 * width_reduction(dwj);
         if !weffcj.is_finite() || weffcj <= 0.0 {
             return Err(Unsupported("invalid effective junction width"));
         }
-        Ok((leff, weffp, weffcj))
+        let leffcv = le - 2.0 * dlc;
+        let weffcv = we - 2.0 * width_reduction(dwc);
+        if !leffcv.is_finite() || leffcv <= 0.0 {
+            return Err(Unsupported("invalid effective channel length for C-V"));
+        }
+        if !weffcv.is_finite() || weffcv <= 0.0 {
+            return Err(Unsupported("invalid effective channel width for C-V"));
+        }
+        Ok(Dimensions {
+            leff,
+            weffp,
+            weffcj,
+            leffcv,
+            weffcv,
+        })
+    }
+
+    fn scaled_params(&self, inst: &Instance) -> Result<Params, Unsupported> {
+        let size = self.dimensions(inst)?;
+        self.params
+            .scaled_for_dc(size.leff, size.weffp)
+            .ok_or(Unsupported(
+                "a geometry-scaled parameter outside the finite range",
+            ))
+    }
+
+    /// On 4.5 only the checked geometry must have nonnegative clc. On
+    /// 4.6 each size must pass. A single device or an unknown setup must
+    /// pass at its own size on either line (aborted/clc_scaled.sp).
+    fn check_clc(&self, inst: &Instance, params: &Params) -> Result<(), Unsupported> {
+        let checked_clc = match self.checked_geometry {
+            Some([w, l, nf])
+                if self.params.geometry.clc != [0.0; 3]
+                    && self.parameter_check_reaches(inst) == Some(false) =>
+            {
+                let checked = Instance {
+                    w,
+                    l,
+                    nf,
+                    ..Instance::default()
+                };
+                self.scaled_params(&checked)?.clc
+            }
+            _ => params.clc,
+        };
+        if checked_clc < 0.0 || (params.release == Release::Bsim46 && params.clc < 0.0) {
+            return Err(Unsupported(
+                "a negative charge-model length coefficient (clc)",
+            ));
+        }
+        Ok(())
     }
 
     /// Scale the card to the effective dimensions of one finger, then
     /// check that the resulting threshold parameters are supported.
     fn for_instance(&self, inst: &Instance) -> Result<Dc, Unsupported> {
-        let (leff, weffp, _) = self.dimensions(inst)?;
-        let params = self.params.scaled_for_dc(leff, weffp).ok_or(Unsupported(
-            "a geometry-scaled parameter outside the finite range",
-        ))?;
+        let params = self.scaled_params(inst)?;
+        self.check_clc(inst, &params)?;
         let dc = Dc {
             params,
             polarity: self.polarity,
@@ -1000,7 +1060,13 @@ impl Dc {
         // The cards write dopings in cm⁻³; the equations are in metres.
         let ndep = p.ndep * 1.0e6;
         let nsd = p.nsd * 1.0e6;
-        let (leff, weffp, weffcj) = self.dimensions(inst)?;
+        let Dimensions {
+            leff,
+            weffp,
+            weffcj,
+            leffcv,
+            weffcv,
+        } = self.dimensions(inst)?;
         if !ndep.is_finite() || ndep <= 0.0 {
             return Err(Unsupported(
                 "effective channel doping ndep outside the positive finite range",
@@ -1071,6 +1137,8 @@ impl Dc {
             leff,
             weffp,
             weffcj,
+            leffcv,
+            weffcv,
             phis,
             sqrt_phis: phis.sqrt(),
             cdep0: ORACLE_EPS_SI / xdep0,
@@ -1221,10 +1289,10 @@ impl Dc {
     /// point, so it is refused.
     fn scalable_network(&self, inst: &Instance) -> Result<SubstrateNetwork, Unsupported> {
         let p = &self.params;
-        let (leff, weffp, _) = self.dimensions(inst)?;
-        let length = leff * 1.0e6;
-        let width = weffp * 1.0e6;
-        let fingers = inst.nf.max(1.0);
+        let size = self.dimensions(inst)?;
+        let length = size.leff * 1.0e6;
+        let width = size.weffp * 1.0e6;
+        let fingers = inst.nf;
         let refused = || {
             Unsupported(
                 "a negative or non-finite resistance of the scalable substrate network (rbodymod = 2)",
@@ -1581,7 +1649,7 @@ impl Dc {
         let drain_diffusion = Self::diffusion_resistance(p.rsh, inst.nrd);
         let diodes = self.diodes(inst)?;
         let network = self.substrate_network(inst)?;
-        let width = (1.0e6 * self.size(inst)?.weffcj).powf(p.wr) * inst.nf.max(1.0);
+        let width = (1.0e6 * self.size(inst)?.weffcj).powf(p.wr) * inst.nf;
         let flat_band = if p.ngate > 0.0 {
             THERMAL_VOLTAGE_PER_KELVIN * (p.tnom + KELVIN) * (p.ngate / p.nsd).ln()
         } else {
@@ -1933,7 +2001,7 @@ impl Dc {
         }
 
         let ngate = self.params.ngate * 1.0e6;
-        let a = self.coxe().powi(2) / (2.0 * ORACLE_CHARGE * ngate * ORACLE_EPS_SI);
+        let a = self.coxe().powi(2) / (2.0 * POLY_GATE_CHARGE * ngate * ORACLE_EPS_SI);
         let vox = 2.0 * vgvo / (1.0 + (1.0 + 4.0 * a * vgvo).sqrt());
         let depletion = a * vox * vox;
 
@@ -2635,7 +2703,7 @@ impl Dc {
         }
         // The series resistance and the CLM factor see one finger.
         let finger_conductance = gch / (1.0 + rds * gch);
-        let idso = inst.nf.max(1.0) * finger_conductance * vdseff;
+        let idso = inst.nf * finger_conductance * vdseff;
         // (5.7.5) to (5.7.7): channel-length modulation. The CLM and SCBE
         // length is `litl`, above.
         let pvag_term = limited_one_plus(p.pvag * vgsteff / esatl_ov);
@@ -2765,7 +2833,7 @@ impl Dc {
             let limit = velocity
                 * op.map_or(charge_width.value, |op| op.charge_width)
                 * limit_overdrive
-                * inst.nf.max(1.0);
+                * inst.nf;
             if !limit.value.is_finite() || limit.value <= 0.0 {
                 return Err(Unsupported(
                     "a non-positive or non-finite source-end current limit",

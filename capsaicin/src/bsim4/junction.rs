@@ -265,7 +265,7 @@ impl Dc {
             Side::Source => (given(inst.as_), given(inst.ps)),
             Side::Drain => (given(inst.ad), given(inst.pd)),
         };
-        let fingers = inst.nf.max(1.0);
+        let fingers = inst.nf;
         let dmci = given(p.dmci).unwrap_or(p.dmcg);
         let contact = p.dmcg - p.dmcgt;
         let derived = if p.geomod == 0 && fingers.fract() == 0.0 {
@@ -345,9 +345,9 @@ impl Dc {
     /// junction at the operating temperature.
     fn depletions(&self, inst: &Instance, side: Side) -> Result<[Depletion; 3], Unsupported> {
         let p = &self.params;
-        let (_, _, weffcj) = self.dimensions(inst)?;
+        let weffcj = self.dimensions(inst)?.weffcj;
         let (area, perimeter) = self.junction_geometry(inst, side, weffcj);
-        let sizes = [area, perimeter, Some(weffcj * inst.nf.max(1.0))];
+        let sizes = [area, perimeter, Some(weffcj * inst.nf)];
         let delta = self.temp_k - (p.tnom + KELVIN);
         let temperature = [[p.tcj, p.tpb], [p.tcjsw, p.tpbsw], [p.tcjswg, p.tpbswg]];
         let written = p.junction_capacitances(side == Side::Drain);
@@ -410,9 +410,9 @@ impl Dc {
             }
         };
         let later = p.release == Release::Bsim46;
-        let (_, _, weffcj) = self.dimensions(inst)?;
+        let weffcj = self.dimensions(inst)?.weffcj;
         let (area, perimeter) = self.junction_geometry(inst, side, weffcj);
-        let gate_width = weffcj * inst.nf.max(1.0);
+        let gate_width = weffcj * inst.nf;
         let unknown = Unsupported(
             "a junction area or perimeter that only the layout of this geomod or finger count decides",
         );
