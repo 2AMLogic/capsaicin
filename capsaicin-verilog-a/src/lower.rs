@@ -670,6 +670,34 @@ struct VariableValue {
     assigned: Formula,
 }
 
+/// The reads of `target` in `value` that only pass its old value on to the
+/// new one: those reached through `+`, `-`, `*` and parentheses alone. These
+/// operations on reals raise no evaluation error and decide nothing, so a
+/// value retained from an earlier evaluation shows only if the new value is
+/// read in turn. Any other read, such as an argument, a condition or a
+/// divisor, is an ordinary one.
+fn carried_reads(value: &Expr, target: &str) -> HashSet<*const Name> {
+    let mut found = HashSet::new();
+    let mut pending = vec![value];
+    while let Some(expr) = pending.pop() {
+        match &expr.kind {
+            ExprKind::Ident(name) if name.text == target => {
+                found.insert(name as *const Name);
+            }
+            ExprKind::Paren(inner) | ExprKind::Unary(UnaryOp::Plus | UnaryOp::Minus, inner) => {
+                pending.push(inner);
+            }
+            ExprKind::Binary(
+                BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply,
+                left,
+                right,
+            ) => pending.extend([&**left, &**right]),
+            _ => {}
+        }
+    }
+    found
+}
+
 /// The most function calls one inside another that are expanded.
 const MAX_CALL_DEPTH: usize = 64;
 
@@ -1377,6 +1405,9 @@ struct ModelRun<'a, 'b> {
     /// The `while` loops that enclose what is being lowered, innermost
     /// last (LRM 5.9). Empty outside every loop.
     loop_runs: Vec<LoopRun>,
+    /// The reads of the assignment being lowered that are not observations
+    /// (see `carried_reads`).
+    carried_reads: HashSet<*const Name>,
     /// Number of analog operators lowered. Comparing this before and after
     /// an expression detects operators in its syntax, even in nested calls.
     analog_operators: usize,
@@ -1516,6 +1547,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             variables: Vec::new(),
             conditionals: 0,
             loop_runs: Vec::new(),
+            carried_reads: HashSet::new(),
             analog_operators: 0,
             constant: None,
             temperature: None,
@@ -3013,6 +3045,15 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 },
             )) => {
                 let ty = previous.number.ty;
+                // Reading the target to compute its next value observes
+                // nothing (see `carried_reads`).
+                let carried = if ty == Type::Real {
+                    carried_reads(value, &name.text)
+                } else {
+                    HashSet::new()
+                };
+                let carries = !carried.is_empty();
+                let outer = std::mem::replace(&mut self.carried_reads, carried);
                 let number = self
                     .resolve(value, Some(ty))
                     .unwrap_or(Number::unlowered(ty, false))
@@ -3020,7 +3061,15 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 if let Some(node) = number.node {
                     self.check_statement(node);
                 }
+                self.carried_reads = outer;
                 self.assign(position, index, number);
+                if carries {
+                    // The new value is as much this evaluation's own as the
+                    // old one was: a later read of it is checked as such.
+                    if let Binding::Variable { value, .. } = &mut self.names[position].1 {
+                        value.assigned = previous.assigned;
+                    }
+                }
                 return;
             }
             Some((_, Binding::Parameter(_))) => self.report(
@@ -4555,7 +4604,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 }
                 let missing = self.reach.not(value.assigned);
                 let unassigned = self.reach.and(self.path, missing);
-                if unassigned != Formula::FALSE {
+                if unassigned != Formula::FALSE && !self.carried_reads.contains(&(name as *const _))
+                {
                     self.variables[index]
                         .unassigned_reads
                         .push((site.clone(), unassigned));

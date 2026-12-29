@@ -9,6 +9,11 @@
 //! path of the instance that never assigns the variable selects its
 //! declaration value.
 //!
+//! A read that only passes the value on to the same variable, as in
+//! `x = x * k`, is not checked: the new value counts as assigned where the
+//! old one did, and the reads of it are checked (see `carried_reads` in
+//! `lower`).
+//!
 //! The conditions of statements are therefore kept as boolean formulas
 //! ([`Formula`], a reduced ordered binary decision diagram) over the
 //! conditions the source writes. A condition that is fixed for the

@@ -1109,7 +1109,23 @@ miss the assignment are fixed for the instance and never assign, as in
 `if (mode != 0) x = 1.0;` or a `case` on a parameter with no `default`. It
 is refused when the write depends on something that varies, when it follows
 the read in the same evaluation, or when a parameter path reads and then
-writes (`if (p) x = 2.0 * x;`), which accumulates. A module whose
+writes (`if (p) x = 2.0 * x;`) and the result is then read, which
+accumulates.
+
+A retained value that nothing observes is accepted (#567). A read of a
+`real` variable in an assignment to that variable, reached through `+`,
+`-`, `*`, unary signs and parentheses alone, as in `x = x * k;`, only
+passes the old value on. The new value counts as assigned in this
+evaluation where the old one did, and every later read is checked on that
+basis. So `if (p) x = V(a); if (q) x = x * k; if (p) I(a) <+ x;` lowers:
+with `p` false and `q` true, `x` accumulates, but no contribution, check or
+output reads it. The same module with an unguarded read of `x` is refused,
+at that read. Any other read of the old value is an ordinary one: an
+argument of a call, a condition, a divisor or dividend, the right-hand side
+of another variable's assignment, or an update of an `integer`. These can
+decide something or raise an evaluation error. The crate has no output
+variables, so a variable is observed only where the source reads it. A
+module whose
 conditions grow past the analysis bound of 262144 decision nodes refuses
 the reads it could not decide.
 
@@ -1177,7 +1193,7 @@ return value included, and an integer division by a varying divisor.
 
 #### The constructs of BSIM-CMG 107.0.0
 
-**Status, 2026-12-28 (#547, #548, #562).** The input is `cmc_models/bsimcmg107/bsimcmg.va`
+**Status, 2026-12-29 (#547, #548, #562, #567).** The input is `cmc_models/bsimcmg107/bsimcmg.va`
 of `CedarEDA/CMC.jl` at `548cc7aec3fabcc6765b38eaa8ecef1b2630607a`, read
 with stand-ins, not committed, for `disciplines.vams` and `constants.vams`
 (the latter defining `M_PI` and `P_CELSIUS0`), through the `resolve`
@@ -1188,12 +1204,11 @@ cargo run -p capsaicin-verilog-a --example resolve -- \
   -I <dir of the stand-ins> <CMC.jl>/cmc_models/bsimcmg107/bsimcmg.va
 ```
 
-The model does not lower yet. The run reports two diagnostics, both
-`unsupported_operation`, "may read a value retained from a previous analog
-evaluation", and both true retention under the rule above: `CDSCDR_i` and
-`VSAT1R_i` are assigned under `ASYMMOD != 0`, and later multiplied in place
-under `CDSCDRN1 != 0` and `VSAT1RN1 != 0`. With `ASYMMOD = 0` and a nonzero
-factor parameter, each evaluation multiplies what the last one left.
+The run reports no diagnostic: the model lowers (#567). `CDSCDR_i` and
+`VSAT1R_i`, the last two refused before, are assigned under `ASYMMOD != 0`,
+multiplied in place under `CDSCDRN1 != 0` and `VSAT1RN1 != 0`, and read
+otherwise only under `ASYMMOD != 0`. With `ASYMMOD = 0` and a nonzero factor
+parameter the value still accumulates, unobserved ("Retained values").
 
 Before #562 the run reported 28 variables. They sort as follows:
 
@@ -1201,7 +1216,7 @@ Before #562 the run reported 28 variables. They sort as follows:
 |---|---|
 | every read follows an assignment on each path that reaches it (20) | `LeffCV_acc`, `T3`, `nVtm`, `beta`, `PTWGR_t`, `cdop`, `dvth_all`, `veseff`, `UC_t`, `RSDRR_t`, `RDDRR_t`, `Vdsat`, `VSAT1R_t`, `MEXPR_t`, `sid`, `PTWGR_i`, `PDIBL1R_i`, `MEXPR_i`, `UC_i`, `UC1_i` |
 | a parameter path reads a variable it never assigns, so reads zero (6) | `Tcen0` (`QMTCENCVA_i < 0`), and `PHIBE_i`, `K1_i`, `K11_i`, `K1SAT_i`, `K1SAT1_i` (`BULKMOD = 0`) |
-| true retained value (2) | `CDSCDR_i`, `VSAT1R_i` |
+| retained value that nothing observes (2) | `CDSCDR_i`, `VSAT1R_i` |
 
 The model's three zero potential contributions
 (`bsimcmg_body.include` lines 3914, 3924 and 3932) stand under
@@ -2047,8 +2062,8 @@ solves it at the default tolerances and again at 1e-12, and compares.
 | `smoke_selector_case` | four selectors, one per item of the fixture's two `case` statements, three in forward and one in reverse bias, at 27 °C | behavioural sources with the fixture's equations as ternaries | four, at 300.15 K |
 
 The `retention` fixture in `capsaicin-verilog-a-devices/tests/compiled/`
-compares the current and conductance of nine instances from "Retained values"
-with `retention.expected` within 1e-12 relative, in both the graph and the
+compares the current and conductance of nine instances from "Retained values",
+an unobserved accumulation included, with `retention.expected` within 1e-12 relative, in both the graph and the
 generated block. `retention.sp` prints them with the commands below and
 `retention` in place of `flow_reads`.
 
