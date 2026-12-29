@@ -24,6 +24,10 @@ changed, and why it matters. The format is set out in
   resistances and the substrate network. Forward-biased and breakdown
   points that were refused are now evaluated and checked against ngspice
   (#577).
+- The pinned gf180mcu 10 V asymmetric devices are compared with ngspice in
+  reverse operation down to a drain bias of -10 V, where the drain junction
+  conducts behind the wrapper's resistors. The comparison stopped at -0.5 V
+  before (#120).
 - Verilog-A branches with a contributed voltage, `V(a, b) <+ x`, and reads
   of the current through such a branch, a short included. The generated
   block states the currents the circuit solves for (`Block::flows`). This is
