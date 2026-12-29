@@ -56,6 +56,9 @@ oracle, no unmeasured performance claims, and measure before optimizing.
   #19). The DC core lands in increments, each feature held to the oracle or
   refused; the table of record is
   [`docs/bsim4.md`](docs/bsim4.md#the-dc-core-feature-set-and-status).
+  The comparison of drain current and conductances with the oracle on both
+  PDKs' cards (#120) is complete, with the exceptions that page lists; #121,
+  charge and capacitance, is next in the epic's order.
 - **Sweep engine (#20), phase 1 done.** The job model
   ([`docs/sweeps.md`](docs/sweeps.md)), Monte Carlo semantics and sampling
   ([`docs/monte-carlo.md`](docs/monte-carlo.md)), and the benchmark protocol
@@ -73,13 +76,6 @@ model.
 
 ## Now
 
-- **BSIM4 DC core against the oracle** (#120, `loom:very-important`). The
-  item every stage takes first. Two things remain: the features the core
-  still refuses, in the "not yet held" and "deferred" rows of
-  [`docs/bsim4.md`](docs/bsim4.md#the-dc-core-feature-set-and-status), and
-  the comparison of drain current and conductances with the oracle on both
-  PDKs, across bias, geometry, bin, corner and temperature, within the
-  committed tolerance. #120 stays open until that comparison passes.
 - **Sparse LU: measured choice, reusable symbolic phase and a batched
   interface** (#15, `loom:important`; PR #82 approved). It closes phase 1 of
   the linear core. The review says the choice shows on the two `large` corpus

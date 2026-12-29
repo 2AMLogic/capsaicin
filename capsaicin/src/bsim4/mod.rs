@@ -16,8 +16,7 @@
 //! decks do not yet reach return [`Unsupported`]. For each card in
 //! `bsim4_decks/aborted/`, both current entry points name the parameter
 //! that prevents evaluation.
-//! Charge and the remaining output-conductance terms follow under #120
-//! and #121.
+//! Charge and capacitance follow under #121.
 //!
 //! The reference is the BSIM4.5.0 manual (BSIM Group, UC Berkeley, 2005,
 //! `docs/sources.md`, row "BSIM4.5.0 manual"). The Berkeley reference code

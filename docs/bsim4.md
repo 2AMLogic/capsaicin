@@ -337,6 +337,33 @@ to inventory.
 
 ## The DC core: feature set and status
 
+**Status (2026-12-29, #120).** The drain current and conductances of the DC
+core are compared with ngspice-47 on the model cards of both PDKs across
+bias, geometry, bin, corner and temperature, on the decks, tolerances and
+exceptions this page records. Reproduce the comparison, with no deck
+skipped, from the corpus trees:
+
+```sh
+cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr --source gf180mcu_fd_pr
+eval "$(cargo run -q -p capsaicin-corpus -- env)"
+CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test --release -p capsaicin --test bsim4_oracle
+```
+
+What the comparison does not cover:
+
+- Pinned sky130 cells whose MOSFETs sit between internal nodes, which need
+  a circuit solve around the device: `aM02W5p00L0p25` of
+  `rf_nfet_01v8_lvt`, `mcM04W5p00L0p15` of `rf_pfet_01v8` and the
+  extracted 20 V cells without a subcircuit. The network of a grid wrapper
+  where its own diodes conduct is left out for the same reason. #607 tracks
+  these cases.
+- The `special_*` FETs that are BSIM3 cards (`level = 49`).
+- The points the core refuses by name, in the "deferred" and "degenerate"
+  rows of the table and in "The source and drain junction diodes", and a
+  body-dependent external contact at a body lifted more than a volt forward
+  of the source ("The substrate-resistance network").
+- Charge and capacitance (#121).
+
 The first increment of phase 2 (#120) is `capsaicin::bsim4`
 (`capsaicin/src/bsim4/`), written from the BSIM4.5.0 manual. It records
 here, before the code, which features the cards enable and which of them
@@ -2588,20 +2615,11 @@ sizes off their centres that the oracle refuses, such as the 1 µm × 0.15 µm
 device of bin `.80`: the oracle gives no value at a refused size, so there is
 nothing there to hold.
 
-The gf180mcu cards that remain for the next increments: `pfet_06v0`
-declares `version = 4.6`, which the oracle runs as 4.6.5; it is held at
-the five corners and at −40, 25 and 125 °C, with the DITS output
-conductance (`pdits = 0.01`) and `prt = 454` (the `pfet_06v0` section
-above);
-`nfet_06v0_nvt` is held since the pocket-implant increment, at the
-`typical` corner (the `nfet_06v0_nvt` section below), and at its other
-four corners on the default grid; the two `10v0_asym_core` cards are
-4.6 cards not compared yet;
-the 3.3 V cards
-carry `tvoff`, held since the
-offset-scaling increment (`nfet_03v3` below); all three carry
-`rdswmin` (`100`, `50` and `20`), which the DC core holds since the
-minimum-resistance increment.
+The gf180mcu cards of this section and the next ones are all held:
+`pfet_06v0` (a 4.6 card, with the DITS output conductance and
+`prt = 454`), `nfet_06v0_nvt`, the two 3.3 V cards with `tvoff`, and the
+two 4.6 `10v0_asym_core` cards through their wrappers ("The pinned
+gf180mcu 10 V asymmetric pair" below).
 
 ### The pinned gf180mcu `nfet_03v3` card (ngspice-47, 2026-12-17)
 
