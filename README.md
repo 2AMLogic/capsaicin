@@ -12,7 +12,9 @@ nonlinear devices are blocks, checked against ngspice; it sweeps a circuit's
 small-signal response over frequency, around the operating point where the
 circuit is nonlinear (`capsaicin::ac`), also checked against ngspice. It
 integrates linear circuits in time with trapezoidal or Gear-2 steps
-(`capsaicin::transient`), checked against the same oracle.
+(`capsaicin::transient`), checked against the same oracle. The Gummel-Poon
+bipolar transistor (`capsaicin::bjt`, [`docs/bjt.md`](docs/bjt.md)) is a
+device block checked against ngspice in DC, AC and transient.
 The BSIM4 DC core (`capsaicin::bsim4`) checks threshold voltage, drain
 current and conductances for supported n- and p-channel configurations
 against ngspice on the committed decks. Its coverage and remaining gaps
@@ -161,6 +163,8 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   decide on.
 - [`docs/sources.md`](docs/sources.md): the register of external sources,
   their licences and what may be opened.
+- [`docs/bjt.md`](docs/bjt.md): the bipolar transistor, what it refuses and
+  where it differs from ngspice.
 - [`docs/bsim4.md`](docs/bsim4.md): which BSIM4 the sky130 and gf180mcu
   cards declare, the selectors they set, and what the oracle does with
   them.
