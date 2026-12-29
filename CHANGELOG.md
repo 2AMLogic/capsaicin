@@ -39,6 +39,14 @@ changed, and why it matters. The format is set out in
 - `tools/oracle/psp-matrix` records terminal currents, conductances and
   capacitances at 480 PSP operating points. `tools/oracle/psp-device`
   compares the generated block with those measurements (#576).
+- The pinned gf180mcu 3.3 V and 6 V standard devices (`nfet_03v3`, `pfet_03v3`,
+  `nfet_06v0`, `pfet_06v0` and `nfet_06v0_nvt`) are compared with ngspice at a
+  forward body bias of 0.5 V, junction currents included, at the corners and
+  temperatures of their decks. The instances of the cards' own decks, and the
+  6 V and native devices, had no forward body bias before (#120).
+- The 16 V instance of the sky130 `nfet_g5v0d16v0` decks at the `ff` and `sf`
+  corners and at -40 °C, where the lifted body's junction carries up to
+  18.6 mA, is compared with ngspice; it was left out before (#120).
 - The BSIM4 DC core reports the source and drain junction currents and
   conductances (`ibs`, `ibd`, `gbs`, `gbd`) for `diomod` 0, 1 and 2,
   including trap-assisted tunnelling, and solves them with the terminal
