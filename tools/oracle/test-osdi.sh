@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the oracle's Verilog-A models, tools/oracle/osdi, and for the
-# PSP and BSIM-CMG decks run through the pinned ngspice with them loaded.
+# PSP, BSIM-CMG and MoM capacitor decks run through the pinned ngspice with
+# them loaded.
 #
 #   tools/oracle/test-osdi.sh [--record]
 #
@@ -8,8 +9,8 @@
 # one fails. The first run installs the compiler and the models (network,
 # under a minute); later runs use the local install.
 #
-#   --record   rewrite the two expected files under expected/ from what the
-#              oracle prints for the decks, then run the checks as usual
+#   --record   validate complete recordings of all four decks and rewrite
+#              their expected files under expected/ if the checks pass
 #
 # CI runs this in .github/workflows/oracle.yml, on x86-64 only: the compiler
 # publishes no Linux arm64 binary. The expected files name no ngspice
@@ -25,7 +26,8 @@ DECKS=$HERE/decks
 EXPECTED=$HERE/expected
 ORACLE_HOME=${CAPSAICIN_ORACLE_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/capsaicin/oracle}
 WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+RECORD_DIR=''
+trap 'rm -rf "${WORK:?}"; if [ -n "$RECORD_DIR" ]; then rm -rf "${RECORD_DIR:?}"; fi' EXIT
 
 case ${1:-} in
   --record) RECORD=1 ;;
@@ -224,6 +226,13 @@ holds 'the changed include is the pinned one again' cmp -s "$stale/$include" "$p
 rm "${stale:?}/${include:?}"
 pass 'osdi --source over a missing include exits 0' stale_source
 holds 'the missing include is there again' cmp -s "$stale/$include" "$psp_source/$include"
+for dir_key in CMOMI_DIR CMOMF_DIR; do
+  mom_dir=$(sed -n "s/^$dir_key=//p" "$PIN")
+  mom=$mom_dir/$(basename "$mom_dir").va
+  printf '// changed\n' >>"${stale:?}/${mom:?}"
+  pass "osdi --source over a changed $(basename "$mom") exits 0" stale_source
+  holds "the changed $(basename "$mom") is the pinned one again" cmp -s "$stale/$mom" "$psp_source/$mom"
+done
 : >"${stale:?}/${psp_dir:?}/disciplines.vams"
 pass 'osdi --source over an added file exits 0' stale_source
 holds 'the added file is gone' test ! -e "$stale/$psp_dir/disciplines.vams"
@@ -243,55 +252,64 @@ results() {
 # <vector>"; each of its rows holds the index, the sweep value and the vector.
 printed() {
   awk '
-    function flush() { if (name != "") for (k = 0; k < n; k++) printf "%s\t%d\t%s\n", name, k, val[k]; name = ""; n = 0 }
     /^Index[ \t]+v-sweep[ \t]+/ {
-      flush()
       line = $0
       sub(/^Index[ \t]+v-sweep[ \t]+/, "", line)
       gsub(/[ \t]+$/, "", line)
       name = line
       next
     }
-    /^[0-9]+\t/ { if (name != "") { split($0, f, "\t"); val[n++] = f[3] }; next }
-    END { flush() }
+    /^[0-9]+\t/ { if (name != "") { split($0, f, "\t"); printf "%s\t%s\t%s\n", name, f[1], f[3] }; next }
   '
 }
 
-# compare EXPECTED GOT: non-zero when a current differs from the expected
+# compare EXPECTED GOT [SHAPE-ONLY]: non-zero when a current differs from the expected
 # file beyond its tolerance, or when the two do not hold the same vectors and
-# points. A current passes when it is within the file's relative tolerance
-# of the expected one, or when both are below the file's floor. It prints
+# points exactly once, or when a number in either file is not finite. With
+# SHAPE-ONLY=1, EXPECTED specifies only the required vector/index pairs, so
+# recordings can be validated independently of the reference values. A current
+# passes when it is within the file's relative tolerance of the expected one,
+# or when both are below the file's floor. It prints
 # how many currents were checked and how many were below the floor, and
 # names what differs on stderr.
 compare() {
-  awk '
-    FNR == 1 { file++ }
-    file == 1 {
+  awk -v shape_only="${3:-0}" '
+    # finite: whether s is a decimal number that a double holds. A NaN would
+    # pass every tolerance comparison below.
+    function finite(s) {
+      if (s !~ /^[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?$/) return 0
+      return s + 0 <= 1.7976931348623157e308 && s + 0 >= -1.7976931348623157e308
+    }
+    FILENAME == ARGV[1] {
       if ($1 == "reltol") { reltol = $2; next }
       if ($1 == "floor") { floor = $2; next }
       if ($0 ~ /^#/ || NF == 0) next
       if (($1 SUBSEP $2) in want) { printf "%s[%s] is expected twice\n", $1, $2 > "/dev/stderr"; status = 1 }
+      if (!shape_only && (NF != 3 || !finite($3))) { printf "%s[%s]: expected %s is not a finite sample\n", $1, $2, $3 > "/dev/stderr"; status = 1 }
       want[$1 SUBSEP $2] = $3
       order[++points] = $1 SUBSEP $2
       next
     }
-    $0 ~ /^#/ { next }
+    $0 ~ /^#/ || NF == 0 { next }
     {
       key = $1 SUBSEP $2
       if (!(key in want)) { printf "the oracle printed %s[%s], which is not expected\n", $1, $2 > "/dev/stderr"; status = 1; next }
-      seen[key]++
+      if (seen[key]++) { printf "the oracle printed %s[%s] twice\n", $1, $2 > "/dev/stderr"; status = 1 }
+      if (NF != 3 || !finite($3)) { printf "%s[%s]: got %s, not a finite sample\n", $1, $2, $3 > "/dev/stderr"; status = 1 }
       got[key] = $3
     }
     END {
+      if (!points) { print "no expected samples" > "/dev/stderr"; status = 1 }
       for (i = 1; i <= points; i++) {
         key = order[i]
         split(key, part, SUBSEP)
         if (!seen[key]) { printf "the oracle printed nothing for %s[%s]\n", part[1], part[2] > "/dev/stderr"; status = 1; continue }
+        checked++
+        if (shape_only) continue
         w = want[key]
         g = got[key]
         wm = (w < 0 ? -w : w)
         gm = (g < 0 ? -g : g)
-        checked++
         if (wm < floor && gm < floor) { below++; continue }
         d = g - w
         if (d < 0) d = -d
@@ -302,10 +320,48 @@ compare() {
           status = 1
         }
       }
-      printf "%d currents checked, %d below the floor\n", checked, below
+      if (shape_only) printf "%d samples checked\n", checked
+      else printf "%d currents checked, %d below the floor\n", checked, below
       exit status
     }
   ' "$1" "$2"
+}
+
+# sample_keys DECK: the independent sample contract for each deck. Each MoM
+# port has one DC current, six complex AC currents and 61 transient currents
+# (0 to 600 ps in 10 ps steps). Each PLUS node also has 61 voltage samples.
+sample_keys() {
+  awk -v deck="$1" '
+    function samples(name, n, i) {
+      for (i = 0; i < n; i++) printf "%s\t%d\n", name, i
+    }
+    BEGIN {
+      if (deck == "psp103" || deck == "bsimcmg") {
+        samples("i(vda)", 5)
+        samples("i(vds)", 5)
+        samples(deck == "psp103" ? "i(vdb)" : "i(vg)", 5)
+        exit
+      }
+      if (deck == "cap_cmomi") { instances = 6; ports = "pms" }
+      else if (deck == "cap_cmomf") { instances = 3; ports = "pm" }
+      else exit 1
+      for (k = 1; k <= instances; k++) {
+        for (p = 1; p <= length(ports); p++) {
+          port = substr(ports, p, 1) k
+          samples("dc:i(v" port ")", 1)
+          samples("ac:i(v" port ").re", 6)
+          samples("ac:i(v" port ").im", 6)
+          samples("tran:i(vt" port ")", 61)
+        }
+        samples("tran:v(tp" k ")", 61)
+      }
+    }
+  '
+}
+
+validate_samples() {
+  sample_keys "$1" >"$WORK/sample.keys" || return 1
+  compare "$WORK/sample.keys" "$2" 1
 }
 
 # meets NAME EXPECTED GOT: the oracle's currents meet the expected file.
@@ -314,40 +370,133 @@ meets() {
   if out=$(compare "$2" "$3" 2>&1); then ok "$name ($out)"; else bad "$name" "$out"; fi
 }
 
+# A nonfinite number on either side is refused.
+printf 'reltol 1e-6\nfloor 1e-16\nx\t0\t1.0\n' >"$WORK/finite.expected"
+printf 'x\t0\t1.0\n' >"$WORK/finite.got"
+pass 'the comparison accepts finite numbers' compare "$WORK/finite.expected" "$WORK/finite.got"
+for bad_number in nan NaN -nan inf -inf 1e999; do
+  printf 'x\t0\t%s\n' "$bad_number" >"$WORK/nonfinite.got"
+  fail "the comparison refuses $bad_number from the oracle" compare "$WORK/finite.expected" "$WORK/nonfinite.got"
+  printf 'reltol 1e-6\nfloor 1e-16\nx\t0\t%s\n' "$bad_number" >"$WORK/nonfinite.expected"
+  fail "the comparison refuses an expected $bad_number" compare "$WORK/nonfinite.expected" "$WORK/finite.got"
+done
+
 mkdir -p "$WORK/run"
 pass 'the PSP deck runs through the oracle' results psp103 PSP103_OSDI "$psp_osdi" "$WORK/run"
 printf '%s\n' "$out" | printed >"$WORK/psp103.got"
-holds 'the PSP deck printed three vectors of five points' test "$(wc -l <"$WORK/psp103.got" | tr -d '[:space:]')" = 15
 pass 'the BSIM-CMG deck runs through the oracle' results bsimcmg BSIMCMG_OSDI "$bsimcmg_osdi" "$WORK/run"
 printf '%s\n' "$out" | printed >"$WORK/bsimcmg.got"
-holds 'the BSIM-CMG deck printed three vectors of five points' test "$(wc -l <"$WORK/bsimcmg.got" | tr -d '[:space:]')" = 15
 
-# record NAME MODEL: the expected file of the deck NAME, from what the oracle
-# just printed into the work directory.
+# The MoM capacitor decks print every current and voltage by name, under an
+# "@@ dc", "@@ ac <n>" or "@@ tran" line that names the analysis. Their
+# currents are far smaller than a transistor's, so their floor is lower.
+MOM_FLOOR=1e-16
+
+# printed_mom: one "analysis:vector index value" line per number of a MoM
+# deck's output (on stdin). A complex number gives two vectors, ".re" and
+# ".im", indexed by the AC point; a transient vector is indexed by time point.
+printed_mom() {
+  awk '
+    $1 == "@@" { tag = $2; point = tag == "ac" ? $3 : 0; name = ""; next }
+    tag == "" { next }
+    tag != "tran" && /^[iv]\([a-z0-9]+\) = / {
+      n = split($3, z, ",")
+      if (n == 2) { printf "%s:%s.re\t%s\t%s\n", tag, $1, point, z[1]; printf "%s:%s.im\t%s\t%s\n", tag, $1, point, z[2] }
+      else printf "%s:%s\t%s\t%s\n", tag, $1, point, z[1]
+      next
+    }
+    tag == "tran" && /^Index[ \t]+[iv]\(/ { name = $2; next }
+    tag == "tran" && name != "" && /^[0-9]+\t/ { split($0, f, "\t"); printf "tran:%s\t%s\t%s\n", name, f[1], f[2]; next }
+  '
+}
+
+# record DECK GOT DEST: validate the complete sample set before writing a
+# candidate reference file, even when recording without a previous fixture.
 record() {
+  local deck=$1 model floor
+  validate_samples "$deck" "$2" || return 1
+  case $deck in
+    psp103) model="PSP $upstream_psp"; floor=$FLOOR ;;
+    bsimcmg) model="BSIM-CMG $upstream_bsimcmg"; floor=$FLOOR ;;
+    cap_cmomi|cap_cmomf) model=''; floor=$MOM_FLOOR ;;
+  esac
   {
-    echo "# The $1 oracle deck (tools/oracle/decks/$1.sp.in) through the pinned"
-    echo "# ngspice, with the $2 model that tools/oracle/osdi compiled: what each"
-    echo "# print gave, one line per sweep point: the vector, its index and the"
-    echo "# current in amperes. The biases are the deck's."
+    echo "# The $deck oracle deck (tools/oracle/decks/$deck.sp.in) through the pinned"
+    if [ -n "$model" ]; then
+      echo "# ngspice, with the $model model that tools/oracle/osdi compiled: what each"
+      echo "# print gave, one line per sweep point: the vector, its index and the"
+      echo "# current in amperes. The biases are the deck's."
+    else
+      echo "# ngspice, with the model that tools/oracle/osdi compiled from the PDK's"
+      echo "# $deck.va: one line per printed number: analysis and vector, index of the"
+      echo "# AC or time point, and the value in amperes or volts. The biases are"
+      echo "# the deck's."
+    fi
     echo "# Oracle: tools/oracle/ngspice, built from the pin tools/oracle/ngspice.lock"
     echo "# names. Compiler: $compiler_line"
     echo "# Recorded $(date -u +%F) with: tools/oracle/test-osdi.sh --record"
-    echo "# The next two lines are the relative tolerance the currents are checked"
-    echo "# within, and the current in amperes below which both sides pass unchecked."
+    if [ -n "$model" ]; then
+      echo "# The next two lines are the relative tolerance the currents are checked"
+      echo "# within, and the current in amperes below which both sides pass unchecked."
+    else
+      echo "# The next two lines are the relative tolerance the oracle is checked"
+      echo "# within, and the magnitude below which both sides pass unchecked."
+    fi
     echo "reltol $RELTOL"
-    echo "floor $FLOOR"
-    cat "$WORK/$1.got"
-  } >"$EXPECTED/$1.txt"
+    echo "floor $floor"
+    cat "$2"
+  } >"$3"
 }
 
-if [ "$RECORD" = 1 ]; then
-  record psp103 "PSP $upstream_psp"
-  record bsimcmg "BSIM-CMG $upstream_bsimcmg"
+# Each deck with its placeholder, spelled out: macOS's Bash 3.2 has no ${x^^}.
+for pair in cap_cmomi:CAP_CMOMI_OSDI cap_cmomf:CAP_CMOMF_OSDI; do
+  deck=${pair%:*}
+  pass "osdi --path $deck exits 0" "$OSDI" --path "$deck"
+  mom_osdi=$out
+  holds "--path $deck is the file --version named" test "$mom_osdi" = "$(model_path "$deck")"
+  pass "the $deck deck runs through the oracle" results "$deck" "${pair#*:}" "$mom_osdi" "$WORK/run"
+  printf '%s\n' "$out" | printed_mom >"$WORK/$deck.got"
+done
+
+# Every expected vector and index must appear exactly once, with a finite
+# value, in both recording and comparison runs.
+for deck in psp103 bsimcmg cap_cmomi cap_cmomf; do
+  pass "the $deck deck printed every required sample" validate_samples "$deck" "$WORK/$deck.got"
+done
+
+reference_dir=$EXPECTED
+if [ "$RECORD" = 1 ] && [ "$failed" -eq 0 ]; then
+  # Build candidates on the reference files' filesystem. Publish them by
+  # rename only after all checks pass, so a failed run preserves the fixtures.
+  RECORD_DIR=$(mktemp -d "$EXPECTED/.recording.XXXXXX")
+  for deck in psp103 bsimcmg cap_cmomi cap_cmomf; do
+    record "$deck" "$WORK/$deck.got" "$RECORD_DIR/$deck.txt"
+  done
+  reference_dir=$RECORD_DIR
 fi
 
-meets 'the PSP deck meets its expected file' "$EXPECTED/psp103.txt" "$WORK/psp103.got"
-meets 'the BSIM-CMG deck meets its expected file' "$EXPECTED/bsimcmg.txt" "$WORK/bsimcmg.got"
+for deck in psp103 bsimcmg cap_cmomi cap_cmomf; do
+  meets "the $deck deck meets its expected file" "$reference_dir/$deck.txt" "$WORK/$deck.got"
+done
+
+# A valid recording can be made without an existing reference, while a bad
+# recording must preserve the bytes of an existing reference file.
+sample_keys cap_cmomf | awk '{ printf "%s\t%s\t1.0\n", $1, $2 }' >"$WORK/record-valid.got"
+pass 'a complete MoM recording succeeds' record cap_cmomf "$WORK/record-valid.got" "$WORK/record-test.txt"
+cp "$WORK/record-test.txt" "$WORK/record-original.txt"
+for defect in vector point index duplicate nonfinite; do
+  case $defect in
+    vector) awk '$1 != "tran:v(tp3)"' "$WORK/record-valid.got" ;;
+    point) awk '$1 != "tran:v(tp3)" || $2 != 60' "$WORK/record-valid.got" ;;
+    index) awk '$1 == "ac:i(vp1).re" && $2 == 5 { $2 = 6 } { print }' "$WORK/record-valid.got" ;;
+    duplicate) awk '{ print } $1 == "ac:i(vp1).im" && $2 == 0 { print }' "$WORK/record-valid.got" ;;
+    nonfinite) awk '$1 == "dc:i(vp1)" { $3 = "NaN" } { print }' "$WORK/record-valid.got" ;;
+  esac >"$WORK/record-invalid.got"
+  fail "recording refuses MoM samples with $defect corruption" record \
+    cap_cmomf "$WORK/record-invalid.got" "$WORK/record-test.txt"
+  holds "the $defect recording leaves the reference intact" cmp -s \
+    "$WORK/record-test.txt" "$WORK/record-original.txt"
+done
 
 # Without its pre_osdi line a deck has no model: the pinned ngspice alone
 # evaluates neither PSP nor BSIM-CMG, so the models are what was measured.
@@ -374,10 +523,10 @@ perturb() {
 within=$(awk -v r="$RELTOL" 'BEGIN { printf "%.15g", 1 + r / 2 }')
 beyond=$(awk -v r="$RELTOL" 'BEGIN { printf "%.15g", 1 + 10 * r }')
 for deck in psp103 bsimcmg; do
-  perturb "$EXPECTED/$deck.txt" "$WORK/$deck-within.txt" "$within"
+  perturb "$reference_dir/$deck.txt" "$WORK/$deck-within.txt" "$within"
   pass "a current of the $deck deck off by half a tolerance still meets the file" \
     compare "$WORK/$deck-within.txt" "$WORK/$deck.got"
-  perturb "$EXPECTED/$deck.txt" "$WORK/$deck-beyond.txt" "$beyond"
+  perturb "$reference_dir/$deck.txt" "$WORK/$deck-beyond.txt" "$beyond"
   fail "a current of the $deck deck off by ten tolerances fails the comparison" \
     compare "$WORK/$deck-beyond.txt" "$WORK/$deck.got"
   has 'the failure names the error and the tolerance' 'tolerance'
@@ -441,6 +590,14 @@ printf 'x' >>"$WORK/tampered/osdi/psp103.osdi"
 fail 'a model file changed after the build is refused' osdi "$WORK/tampered" --version
 has 'the refusal names the models directory' "$WORK/tampered/osdi"
 
+for model in cap_cmomi cap_cmomf; do
+  rm -rf "$WORK/tampered"
+  mkdir -p "$WORK/tampered"
+  cp -R "$ORACLE_HOME/locks" "$ORACLE_HOME/osdi" "$WORK/tampered/"
+  printf 'x' >>"$WORK/tampered/osdi/$model.osdi"
+  fail "a $model file changed after the build is refused" osdi "$WORK/tampered" --version
+done
+
 # A models directory the script did not build is refused, not replaced.
 mkdir -p "$WORK/foreign/locks" "$WORK/foreign/osdi"
 cp -R "$ORACLE_HOME/locks/." "$WORK/foreign/locks/"
@@ -452,6 +609,12 @@ has 'the refusal names the directory' "$WORK/foreign/osdi"
 holds 'no compiled model is tracked in the repository' test -z "$(git -C "$HERE" ls-files -- '*.osdi')"
 
 # --- summary --------------------------------------------------------------------------
+
+if [ "$RECORD" = 1 ] && [ "$failed" -eq 0 ]; then
+  for deck in psp103 bsimcmg cap_cmomi cap_cmomf; do
+    mv "$RECORD_DIR/$deck.txt" "$EXPECTED/$deck.txt"
+  done
+fi
 
 printf '%d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" -eq 0 ]

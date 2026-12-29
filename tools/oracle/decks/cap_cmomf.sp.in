@@ -1,0 +1,108 @@
+* cap_cmomf: DC, AC and transient ramp of the SG13G2 cap_cmomf model
+*
+* Instances N1.. take their ports from voltage sources of their own, so
+* that every port current is read: the DC point holds PLUS at 100 V, MINUS
+* at -30 V, large enough that the 1 pS DC anchors carry
+* currents above the noise; the AC points drive PLUS with 1.
+* Instances T1.. (NT1..) repeat the same geometries behind 1 kOhm from one
+* piecewise-linear ramp, up and down, and every port current and the
+* voltage of PLUS are read on the 10 ps grid.
+*
+vp1 p1 0 dc 100 ac 1
+vm1 m1 0 dc -30
+N1 p1 m1 cap_cmomf_mod w=5u l=5u mmin=1 mmax=5 m=1
+vp2 p2 0 dc 100 ac 1
+vm2 m2 0 dc -30
+N2 p2 m2 cap_cmomf_mod w=12u l=30u mmin=2 mmax=4 m=3
+vp3 p3 0 dc 100 ac 1
+vm3 m3 0 dc -30
+N3 p3 m3 cap_cmomf_mod w=40u l=8u mmin=1 mmax=1 m=2
+vt t 0 pwl(0 0 20p 0 120p 1 300p 1 400p 0)
+rt1 t a1 1k
+vtp1 a1 tp1 0
+vtm1 tm1 0 0
+NT1 tp1 tm1 cap_cmomf_mod w=5u l=5u mmin=1 mmax=5 m=1
+rt2 t a2 1k
+vtp2 a2 tp2 0
+vtm2 tm2 0 0
+NT2 tp2 tm2 cap_cmomf_mod w=12u l=30u mmin=2 mmax=4 m=3
+rt3 t a3 1k
+vtp3 a3 tp3 0
+vtm3 tm3 0 0
+NT3 tp3 tm3 cap_cmomf_mod w=40u l=8u mmin=1 mmax=1 m=2
+.model cap_cmomf_mod cap_cmomf
+.control
+pre_osdi @CAP_CMOMF_OSDI@
+set numdgt=15
+set width=200
+set nobreak
+op
+echo @@ dc
+print i(vp1)
+print i(vm1)
+print i(vp2)
+print i(vm2)
+print i(vp3)
+print i(vm3)
+ac lin 1 1meg 1meg
+echo @@ ac 0
+print i(vp1)
+print i(vm1)
+print i(vp2)
+print i(vm2)
+print i(vp3)
+print i(vm3)
+ac lin 1 1g 1g
+echo @@ ac 1
+print i(vp1)
+print i(vm1)
+print i(vp2)
+print i(vm2)
+print i(vp3)
+print i(vm3)
+ac lin 1 10g 10g
+echo @@ ac 2
+print i(vp1)
+print i(vm1)
+print i(vp2)
+print i(vm2)
+print i(vp3)
+print i(vm3)
+ac lin 1 30g 30g
+echo @@ ac 3
+print i(vp1)
+print i(vm1)
+print i(vp2)
+print i(vm2)
+print i(vp3)
+print i(vm3)
+ac lin 1 50g 50g
+echo @@ ac 4
+print i(vp1)
+print i(vm1)
+print i(vp2)
+print i(vm2)
+print i(vp3)
+print i(vm3)
+ac lin 1 100g 100g
+echo @@ ac 5
+print i(vp1)
+print i(vm1)
+print i(vp2)
+print i(vm2)
+print i(vp3)
+print i(vm3)
+tran 10p 600p 0 0.1p
+linearize
+echo @@ tran
+print i(vtp1)
+print i(vtm1)
+print v(tp1)
+print i(vtp2)
+print i(vtm2)
+print v(tp2)
+print i(vtp3)
+print i(vtm3)
+print v(tp3)
+.endc
+.end

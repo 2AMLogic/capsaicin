@@ -2526,6 +2526,62 @@ all zero.
 - **SG13G2 library cards**, their subcircuit geometry and circuit-level use:
   #250.
 
+#### The MoM capacitor blocks
+
+**Status, 2026-12-29 (#568).** `cap_cmomi` and `cap_cmomf` of the pinned
+SG13G2 PDK emit with no diagnostic, and their blocks are held to the oracle
+in DC, AC and a transient ramp. No change to the front end or the emitter was
+needed beyond #563. The Rust is derived from the sources and is never
+committed: [`tools/oracle/mom-device`](../tools/oracle/README.md#the-mom-capacitor-blocks)
+writes both blocks outside the repository, compiles them with their
+comparison and removes the crate; CI runs it with `--check`.
+
+```sh
+tools/oracle/mom-device --check
+```
+
+**Headers.** Both sources include `disciplines.vams` and `constants.vams`,
+which the PDK does not ship under those names. The command copies the two
+model files at their pinned relative paths into each staging directory,
+with `mosvar/discipline.h` as `disciplines.vams` (a verbatim
+copy of the Accellera file, which its terms allow, [`sources.md`](sources.md))
+and [`tools/oracle/include/constants.vams`](../tools/oracle/include/constants.vams)
+as `constants.vams`. The latter is written in this repository and defines
+`M_TWO_PI`, the one constant the two sources use; it is not a copy of the
+Accellera file.
+
+**Instances.** `cap_cmomi` (9 unknowns: three ports, four internal nodes and
+the flows of the two inductive branches) runs six: every `feed` code, layer
+counts 2 to 5, bottom metals 1 to 4 and multipliers 1 to 4. `cap_cmomf` runs
+three, with multipliers 1 to 3. The decks
+[`cap_cmomi.sp.in`](../tools/oracle/decks/cap_cmomi.sp.in) and
+[`cap_cmomf.sp.in`](../tools/oracle/decks/cap_cmomf.sp.in) state them.
+
+| Check | Tolerance | Largest measured: `cap_cmomi` | `cap_cmomf` |
+|---|---|---|---|
+| DC port currents | 1e-9 relative plus 2e-16 A | 2.8e-17 A | 2e-16 relative |
+| AC port currents, 1 MHz to 100 GHz | 1e-7 of the complex magnitude | 7.4e-9, at 1 MHz | 2.8e-15 |
+| Transient ramp, every port current and V(PLUS) | 1e-4 of the vector's peak | 8.2e-6 | 1.1e-7 |
+| `dI/dV`, `dQ/dV` against central differences | 1e-7 of the largest of the equation | 2.6e-13 | 2.5e-14 |
+| Currents and charges summed over the nodes | 1e-12 of their magnitudes | 5.5e-17 | 0 |
+| A lane against the instance alone | bit identity | equal | equal |
+
+Measured on 2026-12-29 on x86-64 Linux, against the oracle
+[`tools/oracle/ngspice.lock`](../tools/oracle/ngspice.lock) pins. The DC and
+1 MHz AC differences are roundoff: an ampere-scale conductance in series with
+picoampere leakage turns one unit in the last place of a node voltage into
+about 1e-17 A. Without the charges of its two flow equations, the series
+inductances, `cap_cmomi` leaves the oracle's AC response by 1.1e-4 at 1 GHz
+and by 77 % at 100 GHz, so the AC points do hold the inductance.
+
+**gmin.** Neither model reads `gmin`, and the oracle adds none to a compiled
+model's branches, while a generated block places the circuit's `gmin` across
+its current branches. DC and AC solve at `gmin = 0`. `TransientAnalysis` takes
+no `gmin` and uses 1e-12 S, which equals the models' own DC anchors, so the
+comparison runs each block's transient inside a wrapper that evaluates it at
+zero. With the default left in place the substrate current of `cap_cmomi` is
+off by 1 pS times `V(PLUS)`.
+
 ## What would change this
 
 - #25 finds that the models need language well beyond algebra and `ddt`

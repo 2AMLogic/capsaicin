@@ -25,3 +25,5 @@ PSP_REF=e73adb4045731ddec21634146d536380057f6a26
 PSP_DIR=ihp-sg13g2/libs.tech/verilog-a/psp103
 PSP_DISCIPLINE=ihp-sg13g2/libs.tech/verilog-a/mosvar/discipline.h
 PSP_VERSION=103.8.2
+CMOMI_DIR=ihp-sg13g2/libs.tech/verilog-a/cap_cmomi
+CMOMF_DIR=ihp-sg13g2/libs.tech/verilog-a/cap_cmomf
