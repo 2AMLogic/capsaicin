@@ -312,8 +312,20 @@ balance of a floating capacitor node. It increases the companion interval
 until the voltages and branch currents also satisfy the static equations
 within the analysis tolerances. The fallback uses the time-zero source
 values. Its companions determine the initial state without advancing time.
+A Verilog-A time integral still obeys its operating-point equation during
+this solve. Integration starts from that solution on the first time step.
 The floating capacitive divider in `tests/gmin_oracle.rs` checks startup
 and the ensuing waveform against ngspice.
+
+The [divider and integral deck](../capsaicin-verilog-a-devices/tests/idt_decks/reset_floating_start.sp)
+checks the midpoint and integral output from zero through 160 µs against
+ngspice-47. Changing its input to `vin in 0 1` exposes a difference in the
+time-zero sample. The model sets the integral to 0.5 V at this bias. With
+the output load, this gives 0.4999995 V, the value capsaicin reports.
+After transient operating-point recovery, ngspice reports 0.25999974 V at
+zero and 0.5000155 V at 16 ns. That second sample follows from the
+model's 0.5 V initial value and its 1000 V/s integrand. Both outputs agree
+within 1 µV at every positive time recorded by ngspice through 160 µs.
 
 Each block's charge history starts at the resulting voltages with zero
 charge derivative. Generated block branches carry zero circuit `gmin`
@@ -331,7 +343,8 @@ companion models of the step as above, and the circuit is solved for the
 Newton update `J dx = b - J x` from absolute voltages: the iterate starts
 at the predictor, or at the last accepted point where a step has none,
 and the block's limiters and the current check of
-[`newton.md`](newton.md) decide when it has settled. The residual `b - J x`
+[`newton.md`](newton.md), with its allowance for the rounding of a large
+companion, decide when it has settled. The residual `b - J x`
 is formed with each capacitor, inductor, coupling and block term as a
 difference from the iterate, so a large companion of a very short step
 does not round a static current away. The accepted capacitor current is

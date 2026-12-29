@@ -114,6 +114,16 @@ const SHORTEST_RESTART: f64 = 1e-9;
 /// The floor of the step, as a multiple of the time: ten machine
 /// epsilons, within round-off of the time itself.
 const FLOOR: f64 = 10.0 * f64::EPSILON;
+/// The longest step, as a fraction of the ceiling, over which a time
+/// integral's reset may engage or release, at a `reltol` of [`RESET_RELTOL`]
+/// or more; a tighter one shortens it in proportion. The value a released
+/// integral keeps is the one of the point before the switch, so the
+/// resolution of the switch is its accuracy, whatever the ceiling and
+/// however fast the initial condition moves there. A longer step that
+/// switches one is rejected.
+const RESET_STEP: f64 = 1e-9;
+/// The `reltol` at which [`RESET_STEP`] applies as it stands.
+const RESET_RELTOL: f64 = 1e-3;
 
 /// The time-integration method. Both start at order one, with backward
 /// Euler, at time zero and after every breakpoint, and rise to order two
@@ -646,6 +656,9 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     /// without nonlinear instances, whose steps solve the linear system
     /// once.
     groups: Vec<Group<'a>>,
+    /// The unknown and tolerance of every time integral of the blocks that
+    /// has a tolerance on its integrand.
+    integrals: Vec<(usize, f64)>,
     /// Which unknowns are flows of a block, weighed and predicted as the
     /// currents of voltage sources are.
     flows: Vec<bool>,
@@ -661,6 +674,9 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
 /// Which history supplies the companion models of a trial.
 #[derive(Clone, Copy)]
 enum StepStart {
+    /// The zero-bias staged history used to initialize a singular DC circuit.
+    /// Time integrals still obey their operating-point equations here.
+    Startup,
     Accepted,
     Staged,
 }
@@ -917,6 +933,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             jump: None,
             half_jump: None,
             groups,
+            integrals: Vec::new(),
             flows,
             newton_rhs: vec![0.0; n],
             update: vec![0.0; n],
@@ -1045,6 +1062,9 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             };
         }
         if !self.groups.is_empty() {
+            if self.tran.uic {
+                self.initial_integrals()?;
+            }
             self.seed_blocks(StepStart::Accepted)?;
         }
         Ok(())
@@ -1192,8 +1212,34 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         if let Some(reason) = self.solve_step(t_new, true, &coefficients, StepStart::Accepted)? {
             return self.reject(t, proposal, h, 0.0, Failure::Newton(reason));
         }
-        let (estimate, worst) = if predicted {
-            self.error(coefficients.error_factor)
+        // A reset that engages or releases is a corner no source announces.
+        // Close in on it by shorter steps, then take it as a breakpoint: the
+        // error estimate measures a jump that does not shrink with the step.
+        let switched = self.switches();
+        let accuracy = (self.newton_options.reltol / RESET_RELTOL).min(1.0);
+        let resolution = self.max_step * RESET_STEP * accuracy;
+        // The search also ends when no shorter step reaches an earlier
+        // representable point: the shorter proposal must neither round to
+        // this endpoint again nor land on the same stop.
+        let shorter = (h * SMALLEST_CUT).max(FLOOR * t);
+        let retry = t + shorter;
+        let earlier = retry > t && retry < t_new && retry < stop - stop.abs() * waveform::ROUNDING;
+        // A release also has to be close enough for the value it keeps,
+        // however fast the initial condition moves there.
+        let unresolved = switched
+            && (h > resolution || (h > self.max_step * FLOOR && !self.releases_resolved()));
+        if unresolved && earlier {
+            // Locating a switch is not a failure to converge: it does not
+            // count towards the rejection limit, and it ends at the
+            // resolution.
+            self.state.rejected += 1;
+            self.state.step = shorter;
+            return Ok(false);
+        }
+        let (estimate, worst) = if switched {
+            (0.0, None)
+        } else if predicted {
+            self.error(coefficients.error_factor, h)
         } else {
             match self.halving_error(t_new, &coefficients)? {
                 StepCheck::Estimate(error) => error,
@@ -1228,7 +1274,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 self.cross_jump_blocks(t_new)?;
             }
         }
-        self.commit(t_new, h, (landed && breakpoint) || jumped, jumped, ratio);
+        let restart = (landed && breakpoint) || jumped || switched;
+        self.commit(t_new, h, restart, jumped, ratio);
         self.flat_before = jumped;
         if jumped && self.groups.is_empty() {
             self.apply_jump();
@@ -1599,9 +1646,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                     &self.state.x,
                     &self.predicted,
                     self.tran.vntol,
-                    h * self.tran.abstol,
                     self.tran.abstol,
-                    h * self.tran.vntol,
+                    h,
                 )
             });
         for (old, whole, halves, absolute, unknown) in capacitors.chain(inductors).chain(charges) {
@@ -1737,17 +1783,20 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
 
     /// The error estimate `E`, the weighted RMS norm of the correction
     /// scaled by `factor`, and the unknown with the largest share.
-    fn error(&self, factor: f64) -> (f64, Option<usize>) {
+    fn error(&self, factor: f64, h: f64) -> (f64, Option<usize>) {
         let nodes = self.assembly.node_count();
         let mut sum = 0.0;
         let mut largest = 0.0;
         let mut worst = None;
         for i in 0..self.solved.len() {
-            let weight = if i < nodes && !self.flows[i] {
-                self.tran.reltol * self.state.x[i].abs() + self.tran.vntol
-            } else {
-                self.tran.reltol * self.state.x[i].abs() + self.tran.abstol
-            };
+            let weight =
+                if let Some(&(_, tolerance)) = self.integrals.iter().find(|&&(at, _)| at == i) {
+                    self.tran.reltol * self.state.x[i].abs() + h * tolerance
+                } else if i < nodes && !self.flows[i] {
+                    self.tran.reltol * self.state.x[i].abs() + self.tran.vntol
+                } else {
+                    self.tran.reltol * self.state.x[i].abs() + self.tran.abstol
+                };
             let scaled = ((self.solved[i] - self.predicted[i]) / weight).abs();
             if !scaled.is_finite() {
                 return (f64::INFINITY, Some(i));
@@ -1785,7 +1834,9 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         let s = &self.state;
         let (x, capacitor_voltage) = match start {
             StepStart::Accepted => (&s.x, &s.capacitor_voltage),
-            StepStart::Staged => (&self.staged_x, &self.staged_capacitor_voltage),
+            StepStart::Startup | StepStart::Staged => {
+                (&self.staged_x, &self.staged_capacitor_voltage)
+            }
         };
         for k in 0..self.admittance.len() {
             let farads = a.capacitors.farads[k];
@@ -1957,7 +2008,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         }
         let previous = match start {
             StepStart::Accepted => &self.state.x,
-            StepStart::Staged => &self.staged_x,
+            StepStart::Startup | StepStart::Staged => &self.staged_x,
         };
         for (v, &previous) in voltages.iter_mut().zip(previous) {
             *v += previous;

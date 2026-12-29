@@ -1,5 +1,5 @@
-SG13G2 MOSVAR gate ramp from +2 V to -2 V
-Vdrive g 0 PWL(0 2 200n -2)
+SG13G2 MOSVAR gate ramp from @START@ V to @STOP@ V
+Vdrive g 0 PWL(0 @START@ 200n @STOP@)
 Vwell bi 0 0.01
 Ndevice g bi 0 dut @INSTANCE@
 .model dut mosvar @MODEL@

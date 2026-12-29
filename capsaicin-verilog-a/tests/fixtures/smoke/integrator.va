@@ -1,0 +1,14 @@
+// A smoke-test model of the time-integral operator idt (LRM 4.5.4). Written
+// for this repository: none of it is copied from a PDK or another simulator.
+`include "disciplines.va"
+
+// idt with an initial condition that reads a voltage, and a nonlinear
+// integrand that feeds back its own value.
+module smoke_integrator(in, ctl, out);
+  inout in, ctl, out;
+  electrical in, ctl, out;
+  parameter real k = 1000.0 from (0:inf);
+  parameter real start = 0.5;
+
+  analog I(out) <+ V(out) - idt(k * (V(in) - 0.5 * V(out) * V(out)), start + 0.25 * V(ctl));
+endmodule

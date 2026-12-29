@@ -6,18 +6,15 @@ changed, and why it matters. The format is set out in
 
 ## Unreleased
 
-### Changed
-
-- A generated Verilog-A block no longer carries the circuit's `gmin` across its
-  branches in an operating point, AC or transient solution, as the oracle adds
-  none to a compiled model. It is still raised across them during gmin
-  stepping. An operating point with a floating capacitive node reports a
-  singular circuit. Transient startup can initialize the node from its
-  charge balance. `Block` has a new method, `gmin_only_while_stepping`, false
-  by default (#594).
-
 ### Added
 
+- The Verilog-A time integral `idt`, in all its forms: an initial condition,
+  a reset, and an absolute tolerance or a nature. Generated blocks solve it at
+  the operating point, linearize it for AC and integrate it in a transient.
+  SG13G2's non-quasi-static PSP needs it (#578). For code that implements or
+  matches these types: `Block` gains `evaluate_dynamic`, `Charges` carries
+  `IntegralState`, the graph's `Input` gains `Dynamic` and `Model` gains
+  `integrals`.
 - The IHP SG13G2 MoM capacitors, `cap_cmomi` and `cap_cmomf`, are compiled for
   the ngspice oracle, and `tools/oracle/mom-device` generates their Rust blocks
   from the pinned PDK sources and checks them against ngspice in DC, AC and
@@ -38,6 +35,10 @@ changed, and why it matters. The format is set out in
   reverse operation down to a drain bias of -10 V, where the drain junction
   conducts behind the wrapper's resistors. The comparison stopped at -0.5 V
   before (#120).
+- The pinned gf180mcu 5 V and `_dss` FETs are compared with ngspice at a
+  forward body bias of 0.5 V, junction currents included, across five
+  corners and three temperatures. The comparison stopped at 0.3 V before
+  (#120).
 - Verilog-A branches with a contributed voltage, `V(a, b) <+ x`, and reads
   of the current through such a branch, a short included. The generated
   block states the currents the circuit solves for (`Block::flows`). This is
@@ -87,6 +88,16 @@ changed, and why it matters. The format is set out in
   block comes from and carries the source's notices, with `--notice` for a
   statement that stands outside the files it reads (#526).
 
+### Changed
+
+- A generated Verilog-A block no longer carries the circuit's `gmin` across its
+  branches in an operating point, AC or transient solution, as the oracle adds
+  none to a compiled model. It is still raised across them during gmin
+  stepping. An operating point with a floating capacitive node reports a
+  singular circuit. Transient startup can initialize the node from its
+  charge balance. `Block` has a new method, `gmin_only_while_stepping`, false
+  by default (#594).
+
 ### Fixed
 
 - `tools/oracle/test-osdi.sh --record` preserves the expected files if the
@@ -101,3 +112,7 @@ changed, and why it matters. The format is set out in
   another project's licence, as a register entry does (#49).
 - The sources register names the licence read from each source's own licence
   file at a pinned revision, in place of a group licence (#53).
+- A block with a very large conductance, such as the node that carries the
+  long charge delay of the SG13G2 MOS varactor, no longer fails a transient
+  with `NonConvergence` when only the rounding of a voltage moves its
+  current. The ascending varactor ramp now runs (#592).
