@@ -169,6 +169,10 @@
 //! source and drain junction capacitances (`capbs`, `capbd`; 10.2 and 12.6)
 //! on both release lines and polarities, over bias, geometry, temperature
 //! and, on the pinned cards, corner.
+//! The `charge_*` and `pinned_*_charge` decks hold the intrinsic charges and
+//! capacitances of chapter 7, and `charge_ac/` the capacitance with gate
+//! overlap, fringing and junction depletion (`docs/bsim4.md`, "The intrinsic
+//! charges and capacitances").
 //! With `CAPSAICIN_BSIM4_REPORT` set, the core refusals are tallied per
 //! device (`docs/bsim4.md`).
 //! The cold decks hold their 0.5 V forward body or reversed drain bias, with
@@ -425,7 +429,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use capsaicin::bsim4::{Dc, Instance, OperatingPoint, Params, Polarity, Unsupported};
+use capsaicin::bsim4::{
+    Dc, Instance, OperatingPoint, Params, Polarity, Release, TerminalCharges, Unsupported,
+};
 use capsaicin_modelcard::{
     BinRule, Instance as Call, Library, LibraryBuilder, ResolvedInstance, SeriesResistance,
 };
@@ -1144,6 +1150,48 @@ fn check(
         error <= rtol,
         "{deck_name}: @{instance}[{parameter}] = {got:.9e}, oracle {want:.9e}, error {error:.2e} > {rtol:.0e}"
     );
+}
+
+/// Floors of the intrinsic charges and capacitances: the charge in coulombs,
+/// and the capacitance of `docs/models.md` in farads.
+const CHARGE_FLOOR: f64 = 1.0e-19;
+const CAPACITANCE_FLOOR: f64 = 1.0e-18;
+
+/// `qg`, `qd`, `qs`, `qb`, or `c` with a charge and a voltage terminal.
+fn is_charge_observable(name: &str) -> bool {
+    let terminal = |c: char| "dgsb".contains(c);
+    let mut letters = name.chars();
+    match (letters.next(), name.len()) {
+        (Some('q'), 2) => letters.all(terminal),
+        (Some('c'), 3) => letters.all(terminal),
+        _ => false,
+    }
+}
+
+/// An oracle observable of [`TerminalCharges`] with the floor of its class.
+/// The oracle prints the charges and capacitances of the equivalent
+/// n-channel device, with the drain the operating drain: a p-channel card's
+/// charges change sign, and below zero drain bias `d` and `s` exchange.
+fn terminal_observable(
+    terminals: &TerminalCharges,
+    name: &str,
+    type_sign: f64,
+    reverse: bool,
+) -> (f64, f64) {
+    let index = |letter: u8| match (letter, reverse) {
+        (b'd', false) | (b's', true) => 0,
+        (b'g', _) => 1,
+        (b's', false) | (b'd', true) => 2,
+        _ => 3,
+    };
+    match name.as_bytes() {
+        [b'q', i] => (type_sign * terminals.charge[index(*i)], CHARGE_FLOOR),
+        [b'c', i, j] => (
+            terminals.capacitance[index(*i)][index(*j)],
+            CAPACITANCE_FLOOR,
+        ),
+        _ => panic!("{name} is not a charge observable"),
+    }
 }
 
 /// Solve for the substrate current whose drop across the operating drain
@@ -3163,6 +3211,19 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "threshold_potentials.sp",
         "threshold_temperature.sp",
         "threshold_terms.sp",
+        "charge_partition.sp",
+        "charge_terms.sp",
+        "charge_clc.sp",
+        "charge_clc_shared.sp",
+        "charge_instance.sp",
+        "charge_poly.sp",
+        "charge_geometry.sp",
+        "charge_p.sp",
+        "charge_46.sp",
+        "charge_temperature.sp",
+        "charge_cold.sp",
+        "charge_tempmod.sp",
+        "charge_body.sp",
         "junction_capacitance.sp",
         "junction_capacitance_temperature.sp",
         "junction_capacitance_cold.sp",
@@ -3782,6 +3843,19 @@ fn compare_deck(deck: &Path, circuit: &Deck, library: Option<&Library>) {
                 "ibd" => (point.ibd, JUNCTION_CURRENT_FLOOR),
                 "gbs" => (point.gbs, JUNCTION_CONDUCTANCE_FLOOR),
                 "gbd" => (point.gbd, JUNCTION_CONDUCTANCE_FLOOR),
+                // Gate tunneling is off on every card of both PDKs
+                // (`igcmod = igbmod = 0`): no current is modelled, and the
+                // oracle prints none.
+                "igs" | "igd" | "igb" | "igcs" | "igcd" => {
+                    assert_eq!(want, 0.0, "{deck_name}: @{instance}[{parameter}]");
+                    (0.0, 0.0)
+                }
+                charge if is_charge_observable(charge) => {
+                    let terminals = dc
+                        .terminal_charges(inst, vds, vgs, vbs)
+                        .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"));
+                    terminal_observable(&terminals, charge, type_sign, reverse)
+                }
                 "capbs" | "capbd" => {
                     let junctions = dc
                         .junction_charges(inst, vds, vgs, vbs)
@@ -4884,8 +4958,8 @@ fn a_4_6_geometry_scaled_ud1_activates_away_from_tnom() {
     assert_eq!(dc.drain_current(&inst, vds, vgs, vbs).unwrap(), point.id);
 }
 
-/// The decks of `bsim4_decks/aborted/`, sorted. Each has one device at one
-/// bias and one degenerate card or instance value.
+/// The decks of `bsim4_decks/aborted/`, sorted. Each isolates one degenerate
+/// card or instance value, including the two sizes of a shared clc card.
 fn aborted_decks() -> Vec<PathBuf> {
     let mut decks: Vec<PathBuf> = fs::read_dir(decks_dir().join("aborted"))
         .expect("tests/bsim4_decks/aborted exists")
@@ -4897,12 +4971,11 @@ fn aborted_decks() -> Vec<PathBuf> {
 }
 
 /// The oracle aborts the operating point of each degenerate card, and both
-/// DC current entry points refuse the card by the parameter of the deck's
-/// `* refuse:` comment. Where the oracle's parameter check is fatal, it
-/// names the same parameter; otherwise the oracle accepts the card and
-/// fails to solve its operating point. The refusal holds as the comparison
-/// sets a deck up, with the geometry of the one device confirmed, and
-/// without the confirmation: a confirmed geometry does not make an unchecked
+/// DC current entry points refuse the failing instance by the parameter in
+/// the deck's `* refuse:` comment. Charge probes also check both charge APIs.
+/// A fatal parameter check names the same parameter. Other failures occur
+/// during the operating point solve. The refusal holds with and without
+/// confirmation of the last geometry. Confirmation does not make an unchecked
 /// card a checked one (`a2_zero.sp`, `a2_negative.sp`), and a card is a
 /// checked one at the `paramchk` the oracle reads as 1 alone: not at 2
 /// (`a2_zero_paramchk_2.sp`), and not at 1.5, which it reads as 2
@@ -4933,6 +5006,19 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "pditsl_negative.sp",
         "pclm_zero.sp",
         "pclm_negative.sp",
+        "clc_negative.sp",
+        "clc_scaled.sp",
+        "clc_shared_45_long_first.sp",
+        "clc_shared_46_long_first.sp",
+        "clc_shared_46_short_first.sp",
+        "charge_length_45.sp",
+        "charge_length_46.sp",
+        "charge_width_45.sp",
+        "charge_width_46.sp",
+        "charge_nf_45.sp",
+        "charge_nf_46.sp",
+        "charge_m_45.sp",
+        "charge_m_46.sp",
         "fprout_negative.sp",
         "a2_zero.sp",
         "a2_zero_paramchk_2.sp",
@@ -4991,7 +5077,7 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         let refuse = refuse[0];
         let fatal: Vec<&str> = diagnostic
             .lines()
-            .filter(|l| l.starts_with("Fatal:"))
+            .filter(|l| l.starts_with("Fatal"))
             .collect();
         if fatal.is_empty() {
             assert!(
@@ -5007,23 +5093,27 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
             );
         }
 
-        // One device, so that the abort is this card's alone.
         let circuit = parse(&deck);
-        assert_eq!(circuit.devices.len(), 1, "{deck_name}");
-        let device = &circuit.devices[0];
         let devices = resolve_deck(&circuit, None, &deck_name);
-        let [fet] = devices.as_slice() else {
-            panic!("{deck_name}: the line holds more than one MOSFET");
+        let checked = checked_geometries(&circuit, &devices);
+        // On a shared card the diagnostic identifies the failing size.
+        let fet = match devices.as_slice() {
+            [one] => one,
+            [_, _] => devices
+                .iter()
+                .find(|fet| diagnostic.contains(&format!("device instance {}", fet.oracle)))
+                .expect("the shared model diagnostic names the failing instance"),
+            _ => panic!("{deck_name}: expected one device or a pair on a shared model"),
         };
         let inst = &fet.instance;
-        let checked = checked_geometries(&circuit, &devices);
+        let last = &devices.last().unwrap().instance;
         assert_eq!(
             fet.model.as_ref().and_then(|model| checked.get(model)),
-            Some(&[inst.w, inst.l, inst.nf]),
-            "{deck_name}: the setup confirms the geometry of the one device"
+            Some(&[last.w, last.l, last.nf]),
+            "{deck_name}: the setup confirms the last geometry"
         );
         let node = |n: &str| circuit.nodes.get(n).copied().unwrap_or(0.0);
-        let [d, g, s, b] = &device.nodes;
+        let [d, g, s, b] = &fet.nodes;
         let (vds, vgs, vbs) = (node(d) - node(s), node(g) - node(s), node(b) - node(s));
         for (setup, dc) in [
             ("confirmed", dc_for_device(fet, &checked)),
@@ -5032,10 +5122,18 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
                 Dc::new(fet.params.clone(), fet.polarity, inst.temp),
             ),
         ] {
-            for result in [
+            let mut results = vec![
                 dc.drain_current(inst, vds, vgs, vbs).map(|_| ()),
                 dc.evaluate(inst, vds, vgs, vbs).map(|_| ()),
-            ] {
+            ];
+            // Charge setup failures also apply to both charge entry points.
+            if text.contains("[qg]") {
+                results.extend([
+                    dc.terminal_charges(inst, vds, vgs, vbs).map(|_| ()),
+                    dc.overlap_charges(inst, vds, vgs, vbs).map(|_| ()),
+                ]);
+            }
+            for result in results {
                 let Err(error @ Unsupported(_)) = result else {
                     panic!("{deck_name}: the degenerate card returned a value ({setup})");
                 };
@@ -5656,4 +5754,176 @@ fn spice_numbers_carry_their_scale() {
         1.0,
         "`c` is no scale factor for the oracle (capsaicin-netlist/tests/probes/unscaled_c.sp)"
     );
+}
+
+/// The response with gate overlap, fringing and junction depletion: the
+/// decks of `bsim4_decks/charge_ac/` excite one terminal of a copy of each
+/// device at 1 MHz, and the references are `-Im(I_i) / (2 pi f)`, the whole
+/// capacitance matrix at the applied terminals. No device there has a
+/// terminal resistance, so those are the intrinsic device's; the substrate
+/// network of the sky130 cards is inside the tolerance at this frequency.
+/// `update_ac.py` writes the decks and the references.
+#[test]
+fn overlap_fringing_and_junction_capacitances_match_the_oracle_s_ac_response() {
+    let directory = decks_dir().join("charge_ac");
+    let mut loaded = Libraries::new();
+    // Seven biases give 7 × 16 entries per model. Only the synthetic 4.5
+    // models omit two columns at each of the two high drain biases.
+    let full = 7 * 16;
+    let partial = full - 2 * 2 * 4;
+    for (name, expected_count) in [
+        ("overlap", 8 * partial + full),
+        ("overlap_p", 2 * partial),
+        ("junction", partial),
+        ("pinned_sky130", 4 * full),
+        ("pinned_gf180mcu", 4 * full),
+    ] {
+        let path = directory.join(format!("{name}.sp"));
+        let circuit = parse(&path);
+        let library = load_library(&circuit, name, &mut loaded);
+        if circuit.library.is_some() && library.is_none() {
+            assert!(!require_pdk(), "{name} requires its pinned PDK");
+            eprintln!("skipping {name}: its PDK is not set");
+            continue;
+        }
+        let reference = path.with_extension("expected");
+        let text = expected_text(&reference);
+        let rtol = tolerance(&reference, &text);
+        let rows = expected(&text);
+        let value = oracle_values(&rows, name);
+        let devices = resolve_deck(&circuit, library, name);
+        let checked = checked_geometries(&circuit, &devices);
+        let source = fs::read_to_string(&path).unwrap();
+        let mut compared = 0;
+        for line in source.lines() {
+            let Some(line) = line.strip_prefix("* device ") else {
+                continue;
+            };
+            let mut fields = line.split_whitespace();
+            let device = fields.next().unwrap();
+            fields.next().expect("the model");
+            let [vd, vg, vb] = [(); 3].map(|()| spice_number(fields.next().unwrap()));
+            // The copy whose drain is excited stands for the four.
+            let first = circuit
+                .devices
+                .iter()
+                .find(|d| d.name[1..] == format!("{}d", &device[1..]))
+                .unwrap_or_else(|| panic!("{name}: no copy of {device}"));
+            let [found] = <[Resolved; 1]>::try_from(resolve(&circuit, library, name, first))
+                .unwrap_or_else(|_| panic!("{name}: {device} holds more than one MOSFET"));
+            for wired in found.series.iter().flatten() {
+                let ohms = wired
+                    .ohms_at(circuit.temp, &|_: &str| 0.0)
+                    .unwrap_or_else(|e| panic!("{name}: {device}: {e}"));
+                assert!(ohms == 0.0, "{name}: {device} has {ohms} ohm on a terminal");
+            }
+            let dc = dc_for_device(&found, &checked);
+            let (inst, polarity) = (&found.instance, &found.polarity);
+            let intrinsic = dc.terminal_charges(inst, vd, vg, vb).unwrap();
+            let overlap = dc.overlap_charges(inst, vd, vg, vb).unwrap();
+            let junctions = dc.junction_charges(inst, vd, vg, vb).unwrap();
+            let mut total = intrinsic.capacitance;
+            for (row, add) in total.iter_mut().zip(overlap.capacitance) {
+                for (value, add) in row.iter_mut().zip(add) {
+                    *value += add;
+                }
+            }
+            for (node, junction) in [(2, junctions[0]), (0, junctions[1])] {
+                let c = junction.capacitance;
+                total[node][node] += c;
+                total[3][3] += c;
+                total[node][3] -= c;
+                total[3][node] -= c;
+            }
+            // In saturation 4.5 reports a different body derivative, which
+            // also enters its operating-source column (docs/bsim4.md).
+            // All columns agree on 4.6 and at the pinned wrapper biases.
+            let type_sign = if *polarity == Polarity::Nmos {
+                1.0
+            } else {
+                -1.0
+            };
+            let skip_body_derivative = found.params.release == Release::Bsim45
+                && !name.starts_with("pinned_")
+                && vd.abs() >= 1.0;
+            for (i, row) in total.iter().enumerate() {
+                for (j, got) in row.iter().enumerate() {
+                    let (ti, tj) = (b"dgsb"[i] as char, b"dgsb"[j] as char);
+                    // Forward the operating source is `s`, in reverse `d`.
+                    let operating_source = if type_sign * vd < 0.0 { 'd' } else { 's' };
+                    if skip_body_derivative && (tj == 'b' || tj == operating_source) {
+                        continue;
+                    }
+                    let want = value(device, &format!("c{ti}{tj}"));
+                    check(
+                        name,
+                        device,
+                        &format!("c{ti}{tj}"),
+                        *got,
+                        want,
+                        CAPACITANCE_FLOOR,
+                        rtol,
+                    );
+                    compared += 1;
+                }
+            }
+        }
+        assert_eq!(compared, expected_count, "{name}");
+    }
+}
+
+/// Each pair measures the same gate current at W = L = 1 um. Only the
+/// shared deck adds a second width to each model. A change larger than the
+/// AC tolerance makes a single-instance overlap coefficient ambiguous.
+#[test]
+fn the_oracle_answers_the_refused_overlap_cards_by_deck_order() {
+    let directory = decks_dir().join("charge_ac");
+    let single = expected(&expected_text(&directory.join("single.expected")));
+    let shared_path = directory.join("shared.expected");
+    let text = expected_text(&shared_path);
+    let rtol = tolerance(&shared_path, &text);
+    let shared = expected(&text);
+    let value = oracle_values(&shared, "shared");
+    assert_eq!(single.len(), 10);
+    assert_eq!(single.len(), shared.len());
+    for (device, terminal, alone) in &single {
+        let together = value(device, terminal);
+        assert!(
+            (alone - together).abs() > rtol * together.abs().max(CAPACITANCE_FLOOR),
+            "{device}: alone {alone:e}, shared {together:e}"
+        );
+    }
+}
+
+/// The body column in saturation, against the derivative of the oracle's own
+/// charges: `charge_body.sp` solves each point at `vbs - h`, `vbs` and
+/// `vbs + h`, and the capacitance here at the middle one is their central
+/// difference.
+#[test]
+fn the_body_column_in_saturation_is_the_derivative_of_the_oracle_s_charges() {
+    let deck = decks_dir().join("charge_body.sp");
+    let circuit = parse(&deck);
+    let reference = deck.with_extension("expected");
+    let rows = expected(&expected_text(&reference));
+    let value = oracle_values(&rows, "charge_body");
+    let (points, rest) = circuit.devices.as_chunks::<3>();
+    assert!(rest.is_empty() && points.len() >= 18);
+    for [low, middle, high] in points {
+        let at = |device: &Device| {
+            let [d, g, _, b] = &device.nodes;
+            (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b])
+        };
+        let (params, polarity, inst) = single(resolve(&circuit, None, "charge_body", middle));
+        let (vds, vgs, vbs) = at(middle);
+        let terminals = Dc::new(params, polarity, inst.temp)
+            .terminal_charges(&inst, vds, vgs, vbs)
+            .unwrap();
+        let step = at(high).2 - at(low).2;
+        for name in ["qg", "qd", "qs", "qb"] {
+            let want = (value(&high.name, name) - value(&low.name, name)) / step;
+            let column = format!("c{}b", &name[1..]);
+            let (got, floor) = terminal_observable(&terminals, &column, 1.0, vds < 0.0);
+            check("charge_body", &middle.name, &column, got, want, floor, 1e-5);
+        }
+    }
 }

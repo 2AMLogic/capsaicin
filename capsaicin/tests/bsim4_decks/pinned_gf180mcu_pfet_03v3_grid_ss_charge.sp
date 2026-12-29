@@ -1,0 +1,66 @@
+* Intrinsic charges and capacitances at a stride of pinned_gf180mcu_pfet_03v3_grid_ss.sp.
+* reltol: 1e-3
+* observe: @m.x10.m0[qg] @m.x10.m0[qd] @m.x10.m0[qs] @m.x10.m0[qb] @m.x10.m0[cgg] @m.x10.m0[cgd] @m.x10.m0[cdg] @m.x10.m0[cdd] @m.x10.m0[cbg] @m.x10.m0[cbd] @m.x23.m0[qg] @m.x23.m0[qd] @m.x23.m0[qs] @m.x23.m0[qb] @m.x23.m0[cgg] @m.x23.m0[cgd] @m.x23.m0[cdg] @m.x23.m0[cdd] @m.x23.m0[cbg] @m.x23.m0[cbd] @m.x36.m0[qg] @m.x36.m0[qd] @m.x36.m0[qs] @m.x36.m0[qb] @m.x36.m0[cgg] @m.x36.m0[cgd] @m.x36.m0[cdg] @m.x36.m0[cdd] @m.x36.m0[cbg] @m.x36.m0[cbd] @m.x49.m0[qg] @m.x49.m0[qd] @m.x49.m0[qs] @m.x49.m0[qb] @m.x49.m0[cgg] @m.x49.m0[cgd] @m.x49.m0[cdg] @m.x49.m0[cdd] @m.x49.m0[cbg] @m.x49.m0[cbd] @m.x62.m0[qg] @m.x62.m0[qd] @m.x62.m0[qs] @m.x62.m0[qb] @m.x62.m0[cgg] @m.x62.m0[cgd] @m.x62.m0[cdg] @m.x62.m0[cdd] @m.x62.m0[cbg] @m.x62.m0[cbd] @m.x75.m0[qg] @m.x75.m0[qd] @m.x75.m0[qs] @m.x75.m0[qb] @m.x75.m0[cgg] @m.x75.m0[cgd] @m.x75.m0[cdg] @m.x75.m0[cdd] @m.x75.m0[cbg] @m.x75.m0[cbd] @m.x88.m0[qg] @m.x88.m0[qd] @m.x88.m0[qs] @m.x88.m0[qb] @m.x88.m0[cgg] @m.x88.m0[cgd] @m.x88.m0[cdg] @m.x88.m0[cdd] @m.x88.m0[cbg] @m.x88.m0[cbd] @m.x101.m0[qg] @m.x101.m0[qd] @m.x101.m0[qs] @m.x101.m0[qb] @m.x101.m0[cgg] @m.x101.m0[cgd] @m.x101.m0[cdg] @m.x101.m0[cdd] @m.x101.m0[cbg] @m.x101.m0[cbd] @m.x114.m0[qg] @m.x114.m0[qd] @m.x114.m0[qs] @m.x114.m0[qb] @m.x114.m0[cgg] @m.x114.m0[cgd] @m.x114.m0[cdg] @m.x114.m0[cdd] @m.x114.m0[cbg] @m.x114.m0[cbd] @m.x127.m0[qg] @m.x127.m0[qd] @m.x127.m0[qs] @m.x127.m0[qb] @m.x127.m0[cgg] @m.x127.m0[cgd] @m.x127.m0[cdg] @m.x127.m0[cdd] @m.x127.m0[cbg] @m.x127.m0[cbd] @m.x140.m0[qg] @m.x140.m0[qd] @m.x140.m0[qs] @m.x140.m0[qb] @m.x140.m0[cgg] @m.x140.m0[cgd] @m.x140.m0[cdg] @m.x140.m0[cdd] @m.x140.m0[cbg] @m.x140.m0[cbd] @m.x153.m0[qg] @m.x153.m0[qd] @m.x153.m0[qs] @m.x153.m0[qb] @m.x153.m0[cgg] @m.x153.m0[cgd] @m.x153.m0[cdg] @m.x153.m0[cdd] @m.x153.m0[cbg] @m.x153.m0[cbd] @m.x166.m0[qg] @m.x166.m0[qd] @m.x166.m0[qs] @m.x166.m0[qb] @m.x166.m0[cgg] @m.x166.m0[cgd] @m.x166.m0[cdg] @m.x166.m0[cdd] @m.x166.m0[cbg] @m.x166.m0[cbd] @m.x179.m0[qg] @m.x179.m0[qd] @m.x179.m0[qs] @m.x179.m0[qb] @m.x179.m0[cgg] @m.x179.m0[cgd] @m.x179.m0[cdg] @m.x179.m0[cdd] @m.x179.m0[cbg] @m.x179.m0[cbd] @m.x192.m0[qg] @m.x192.m0[qd] @m.x192.m0[qs] @m.x192.m0[qb] @m.x192.m0[cgg] @m.x192.m0[cgd] @m.x192.m0[cdg] @m.x192.m0[cdd] @m.x192.m0[cbg] @m.x192.m0[cbd]
+.include "$CAPSAICIN_PDK_GF180MCU/design.spice"
+.lib "$CAPSAICIN_PDK_GF180MCU/sm141064.spice" ss
+.temp 27
+x10 d10 g10 0 b10 pfet_03v3 w=1u l=0.28u
+vd10 d10 0 0
+vg10 g10 0 -2.475
+vb10 b10 0 0
+x23 d23 g23 0 b23 pfet_03v3 w=1u l=0.28u
+vd23 d23 0 -0.825
+vg23 g23 0 -2.475
+vb23 b23 0 0
+x36 d36 g36 0 b36 pfet_03v3 w=1u l=0.28u
+vd36 d36 0 -1.65
+vg36 g36 0 -2.475
+vb36 b36 0 0
+x49 d49 g49 0 b49 pfet_03v3 w=1u l=0.28u
+vd49 d49 0 -2.475
+vg49 g49 0 -2.475
+vb49 b49 0 0
+x62 d62 g62 0 b62 pfet_03v3 w=1u l=0.28u
+vd62 d62 0 -3.3
+vg62 g62 0 -2.475
+vb62 b62 0 0
+x75 d75 g75 0 b75 pfet_03v3 w=1u l=0.28u
+vd75 d75 0 0
+vg75 g75 0 -2.475
+vb75 b75 0 1.65
+x88 d88 g88 0 b88 pfet_03v3 w=1u l=0.28u
+vd88 d88 0 -0.825
+vg88 g88 0 -2.475
+vb88 b88 0 1.65
+x101 d101 g101 0 b101 pfet_03v3 w=1u l=0.28u
+vd101 d101 0 -1.65
+vg101 g101 0 -2.475
+vb101 b101 0 1.65
+x114 d114 g114 0 b114 pfet_03v3 w=1u l=0.28u
+vd114 d114 0 -2.475
+vg114 g114 0 -2.475
+vb114 b114 0 1.65
+x127 d127 g127 0 b127 pfet_03v3 w=1u l=0.28u
+vd127 d127 0 -3.3
+vg127 g127 0 -2.475
+vb127 b127 0 1.65
+x140 d140 g140 0 b140 pfet_03v3 w=1u l=0.28u
+vd140 d140 0 0
+vg140 g140 0 -2.475
+vb140 b140 0 3.3
+x153 d153 g153 0 b153 pfet_03v3 w=1u l=0.28u
+vd153 d153 0 -0.825
+vg153 g153 0 -2.475
+vb153 b153 0 3.3
+x166 d166 g166 0 b166 pfet_03v3 w=1u l=0.28u
+vd166 d166 0 -1.65
+vg166 g166 0 -2.475
+vb166 b166 0 3.3
+x179 d179 g179 0 b179 pfet_03v3 w=1u l=0.28u
+vd179 d179 0 -2.475
+vg179 g179 0 -2.475
+vb179 b179 0 3.3
+x192 d192 g192 0 b192 pfet_03v3 w=1u l=0.28u
+vd192 d192 0 -3.3
+vg192 g192 0 -2.475
+vb192 b192 0 3.3

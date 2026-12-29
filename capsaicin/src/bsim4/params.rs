@@ -233,6 +233,7 @@ macro_rules! parameters {
                 let selector = Self::integer_selector(value);
                 match name {
                     "binunit" => self.binunit = selector,
+                    "capmod" => self.capmod = Self::reset_selector(selector, 0..=2, 2),
                     "geomod" => self.geomod = selector,
                     "tempmod" => self.tempmod = Self::reset_selector(selector, 0..=3, 0),
                     "diomod" => self.diomod = Self::reset_selector(selector, 0..=2, 1),
@@ -394,6 +395,7 @@ macro_rules! geometry_scaled {
                     p.dsub = p.drout;
                 }
                 p.inherit_source_leakage();
+                crate::bsim4::charge::resolve_overlap_defaults(&mut p);
                 // Round each inverse geometry factor before multiplying the card
                 // term. At cancellation this decides whether nsub is positive.
                 let unit = if p.binunit == 1 { 1.0e-6 } else { 1.0 };
@@ -451,6 +453,9 @@ geometry_scaled! {
     agidl, bgidl, cgidl, egidl, agisl, bgisl, cgisl, egisl,
     // Width at bias (1.3.2a).
     dwg, dwb,
+    // Charge and capacitance (Chapter 7).
+    noff, voffcv, clc, cle, acde, moin,
+    cgsl, cgdl, ckappas, ckappad, cf,
 }
 
 parameters! {
@@ -484,6 +489,44 @@ parameters! {
     /// the reset holds for it where the card is scaled for an instance
     /// (`Params::scaled`).
     pub tempmod: i32 = 0,
+    /// `capmod`: intrinsic capacitance model. Values outside 0 to 2 reset to 2.
+    /// The charge model supports 2.
+    pub capmod: i32 = 2,
+    /// `xpart`: channel charge partition; below 0.5 the 40/60 drain/source
+    /// split, at 0.5 50/50, above it 0/100.
+    pub xpart: f64 = 0.0,
+    /// `noff`, `voffcv`: the charge model's own swing and threshold offset
+    /// (7.2.9).
+    pub noff: f64 = 1.0,
+    pub voffcv: f64 = 0.0,
+    /// `clc`, `cle`: channel-length modulation of the charge model (7.2.8).
+    pub clc: f64 = 1.0e-7,
+    pub cle: f64 = 0.6,
+    /// `acde`, `moin`: the charge thickness in accumulation and depletion
+    /// (7.3.2) and the surface potential in inversion (7.3.5).
+    pub acde: f64 = 1.0,
+    pub moin: f64 = 15.0,
+    /// `llc`, `lwc`, `lwlc`: length reductions of the charge model; omitted
+    /// ones take `ll`, `lw` and `lwl`.
+    pub llc: f64 = 0.0,
+    pub lwc: f64 = 0.0,
+    pub lwlc: f64 = 0.0,
+    /// `cgso`, `cgdo`, `cgbo`: gate overlap capacitance with the source
+    /// and drain per unit width, and with the body per unit length, in F/m.
+    /// Omitted ones are computed (Appendix A, note 6) from the base
+    /// parameters, where the card is scaled for an instance.
+    pub cgso: f64 = 0.0,
+    pub cgdo: f64 = 0.0,
+    pub cgbo: f64 = 0.0,
+    /// `cgsl`, `cgdl`, `ckappas`, `ckappad`: the bias-dependent overlap
+    /// (7.5.2); an omitted `ckappad` takes `ckappas`.
+    pub cgsl: f64 = 0.0,
+    pub cgdl: f64 = 0.0,
+    pub ckappas: f64 = 0.6,
+    pub ckappad: f64 = 0.6,
+    /// `cf`: outer fringing capacitance per unit width in F/m; omitted it
+    /// is computed (7.5.1).
+    pub cf: f64 = 0.0,
     /// `diomod`: junction diode model; 0, 1 and 2. A card's value is read
     /// as the oracle reads it, and any other integer is reset to 1, on a
     /// card (`Params::set`) and in this field alike.
@@ -1163,6 +1206,18 @@ parameters! {
         /// `wint` and `dwj` to the effective `dwc`.
         "dwc" => dwc_given,
         "dwj" => dwj_given,
+        /// Whether the card wrote `dlc`, `llc`, `lwc` or `lwlc`: `dlc`
+        /// defaults to `lint`, the others to their DC counterparts.
+        "dlc" => dlc_given,
+        "llc" => llc_given,
+        "lwc" => lwc_given,
+        "lwlc" => lwlc_given,
+        /// Whether the card wrote `cgso`, `cgdo`, `cgbo`, `cf` or `ckappad`.
+        "cgso" => cgso_given,
+        "cgdo" => cgdo_given,
+        "cgbo" => cgbo_given,
+        "cf" => cf_given,
+        "ckappad" => ckappad_given,
         /// Whether the card wrote `ud`: an omitted value takes the
         /// default of its [`Release`].
         "ud" => ud_given,
@@ -1276,9 +1331,9 @@ impl Params {
     /// `mobmod` is the model of the card's line (`mobility_model`), with
     /// the defaults of `mobmod = 0` for an omitted `ua`, `uc` and `uc1`
     /// where the check resets it; `tempmod` is the model of the card's line
-    /// (`temperature_model`); `rdsmod` is 0 unless it is 1; and `diomod`
-    /// is 1 outside 0 to 2, `permod` 1 outside 0 and 1 and `rbodymod` 0
-    /// outside 0 to 2 (`set_selector`). A card read through `set` carries
+    /// (`temperature_model`); `rdsmod` is 0 unless it is 1. Outside 0 to 2,
+    /// `capmod` resets to 2, `diomod` to 1 and `rbodymod` to 0. Outside 0
+    /// and 1, `permod` resets to 1 (`set_selector`). A card read through `set` carries
     /// all of this already, except the `mobmod` of 3 and the `tempmod` of 3
     /// it keeps for its line to decide. A selector written to the public
     /// field does not, and the values of the model selected before it stay
@@ -1296,6 +1351,7 @@ impl Params {
         if self.rdsmod != 1 {
             self.rdsmod = 0;
         }
+        self.capmod = Self::reset_selector(self.capmod, 0..=2, 2);
         self.tempmod = self.temperature_model();
         self.diomod = Self::reset_selector(self.diomod, 0..=2, 1);
         self.permod = Self::reset_selector(self.permod, 0..=1, 1);
@@ -1399,9 +1455,9 @@ impl Params {
 pub struct Instance {
     pub w: f64,
     pub l: f64,
-    /// `nf`: number of fingers.
+    /// `nf`: finite finger count of at least one.
     pub nf: f64,
-    /// `m`: parallel multiplicity.
+    /// `m`: positive finite parallel multiplicity.
     pub m: f64,
     /// `sa`, `sb`, `sd`: the stress distances, in metres.
     pub sa: f64,

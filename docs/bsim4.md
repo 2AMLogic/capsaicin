@@ -672,6 +672,160 @@ The decks, each observable within `1.6e-8` of the oracle:
 Refused: an area or perimeter that only an underived layout decides, where a
 capacitance uses it, and a non-finite capacitance parameter.
 
+### The intrinsic charges and capacitances (ngspice-47, 2026-12-29)
+
+`Dc::terminal_charges` gives the gate and channel charges of `capmod = 2`
+(chapter 7, the equations of 7.4.3) and their derivatives, and
+`Dc::overlap_charges` those of the gate overlap and outer fringing (7.5).
+Neither includes the junction charge of `Dc::junction_charges`. NQS is not
+modelled, and there is no gate tunneling current: the oracle prints zero for
+`igs`, `igd`, `igb`, `igcs` and `igcd` on the pinned cards
+(`pinned_*_gate_current.sp`).
+
+**Order, signs and reference.** Both results are in the terminal order
+drain, gate, source, body of an instance line. `charge[i]` is the charge on
+terminal `i` in coulombs at the applied voltages, the physical terminal
+whatever the sign of `vds`; a p-channel card carries the sign opposite to
+its n-channel equivalent. The four intrinsic charges sum to zero, and they
+carry their own reference: they are not zero at zero bias (the flat-band
+voltage is not). `capacitance[i][j]` is `d charge[i] / d v[j]`, so the
+diagonal is positive, and rows and columns sum to zero. Both are the
+intrinsic device's behind its terminal resistances and substrate network,
+times `nf` and `m`.
+
+The oracle's `@m[qg]`, `@m[qd]`, `@m[qs]`, `@m[qb]` and `@m[c??]` are those
+of the equivalent n-channel device in the operating frame: a p-channel
+card prints the charges of the n-channel one, and below zero drain bias `d`
+and `s` are exchanged, in the charges and in both indices of a capacitance.
+The capacitances need no sign change. An AC analysis at the terminals
+reports the physical matrix.
+
+What the manual leaves open or prints differently, as measured on
+self-authored cards:
+
+- The smoothed flat-band voltage of 7.4.3 takes `Vgse`, the gate voltage
+  less poly-gate depletion, in `V0`, where the page prints `Vgs`.
+- The charge thickness of accumulation and depletion (7.3.2) takes its
+  field from `Vgse - Vbseff - Vfbzb`, the bias-independent flat-band
+  voltage; with `VFBeff` there the field would vanish in accumulation.
+- Its Debye length is at the nominal temperature.
+- `Vfbzb` smooths with `0.08 |Vfbzb|` under the root.
+- Where (7.2.14) subtracts `K1 sqrt(Phis)` from the zero-bias threshold,
+  the oracle subtracts `((K1ox - K1) sqrt(1 + LPEB/Leff) + K1) sqrt(Phis)`,
+  and leaves out the `dvtp0` pocket-implant shift.
+- The `delta_x` of (7.3.3) is `1e-3 Toxp`, not `1e-3 Toxe`.
+- `Qsub0` is linear, `-Cox (Vgse - VFBeff - Vbseff - Vgsteff)`, where that
+  voltage is negative.
+- `Abulk` of the charge model (7.2.10) has no `ags` term. The oracle
+  checks the geometry-scaled `clc` even with `cle = 2` and `paramchk = 0`.
+  A single device with negative `clc` aborts setup
+  (`aborted/clc_{negative,scaled}.sp`). Zero and positive scaled values
+  pass (`charge_clc.sp`).
+- On 4.5 the check reaches the last geometry of a shared model. In
+  `charge_clc_shared.sp`, `clc = 1e-7` and `lclc = -2e-7` give a negative
+  coefficient at L = 1 µm and a positive one at L = 3 µm. With the shorter
+  device first, the oracle uses its negative coefficient and gives
+  9.90564 fC of gate charge and 16.2586 µA of drain current. Reversing
+  the order aborts setup. On 4.6 both orders abort
+  (`aborted/clc_shared_*.sp`). Supply the last geometry with
+  `Dc::with_checked_geometry` or `Dc::with_checked_size` for the 4.5 case.
+  Without it, the core refuses a negative scaled `clc`.
+- `voffcvl` has no effect, and chapter 7 has no such parameter.
+- `ckappas` and `ckappad` are floored at 0.02 V. On the 4.5 line the
+  oracle does not apply one floor throughout (below).
+- An omitted `cgbo` is `2 dwc Cox` (Appendix A, note 6), though the table
+  of A.8 gives 0.
+- Omitted overlap and fringing parameters are resolved before the length,
+  width and area terms. A computed `cgso` or `cgdo` takes the base `cgsl`,
+  `cgdl` and `xj`; an omitted `cf` or `ckappad` takes its base value (for
+  `ckappad` the base `ckappas`) and then its own geometry terms.
+- A negative `cf`, `cgsl` or `cgdl` is kept as it is.
+- `overlap_charges` refuses a negative `cgso`, `cgdo` or `cgbo`, written
+  or computed. On 4.5 it also refuses `ckappas` or `ckappad` below 0.02 V
+  when the corresponding `cgsl` or `cgdl` is nonzero. The oracle's answer
+  depends on the deck. It uses the given value for the first size it sets
+  up. Every later size takes the checked value, as do later analyses on
+  some cards. At W = L = 1 um and
+  `(vds, vgs, vbs) = (0.05, -2, -0.2)` V, `cgso=-5e-10` gives a
+  gate-source entry of `+0.391 fF` in a fresh AC run, and `-0.109 fF` when
+  `op` runs first or a second width shares the card. The paired AC decks
+  `charge_ac/single.sp` and `shared.sp` measure the same 1 um device with
+  and without a 2 um instance on its model. On both release lines, sharing
+  the model changes its gate-body entry from −8.27715 to −8.77715 fF for
+  `cgbo=-5e-10` and from −8.78292 to −9.12823 fF for omitted `cgbo` with
+  `dwc=-2e-8`. Running `op` before `ac` on the single-width deck gives
+  −8.77715 fF for the written coefficient and −8.78292 fF for the omitted one.
+- Where the threshold's temperature shift sits at `tnom` (`tempmod = 2`,
+  and 3 on the 4.6 line), `Vfbzb` moves by `-kt1 (T/Tnom - 1)` and takes
+  no `kt1l` term.
+- A negative `xpart` disables intrinsic charges and capacitances. Overlap
+  and fringing remain. Setup still requires positive effective C-V length
+  and width, a finite `nf` of at least one and a positive finite `m`.
+  The `aborted/charge_*.sp` decks check these limits on both release lines.
+  `charge_instance.sp` checks the disabled partition on valid geometry and
+  the fractional controls `nf = 1.5` and `m = 0.5`.
+
+**The body column in saturation.** Once `vds` passes `Vdsat,CV - 0.02 V`,
+the capacitances the oracle prints in the body voltage are not the
+derivatives of the charges it prints on the 4.5 line: at `vds = 0.3 V`,
+`vgs = 0.8 V` on a synthetic card at `version = 4.5`, `@m[cgb]` is
+`-7.63e-17 F`, and the central difference of its own `@m[qg]` over `vbs` is
+`-8.48e-17 F`, which is what it prints at `version = 4.6`. The difference is in how the
+slope of `Abulk` in `vbs` reaches `Vcveff`, and it vanishes where `Abulk`
+does not depend on `vbs`. The gate and drain columns agree everywhere. The
+source column, formed from the other three, carries the same difference,
+and so does the oracle's AC response. This code keeps the derivative of the
+charge, which a Newton iteration needs; an AC comparison of the body or
+source column in saturation will see the difference.
+
+The decks:
+
+- `charge_{partition,terms,geometry,p,46,temperature,cold,tempmod}.sp` (tolerance
+  `2e-5`, floors `1e-19 C` and `1e-18 F`): the four charges over
+  accumulation to saturation, forward and reverse, at the three partitions,
+  both polarities, both release lines, -40, 27 and 125 C, poly depletion,
+  the bulk charge factor, the C-V parameters and their geometry terms, the
+  C-V length and width, fingers and `m`. Below saturation all twelve
+  capacitances of the gate, drain and body rows are compared, and at the
+  other biases those of the gate and drain columns.
+- `charge_poly.sp` checks signed `@m[cgs]` on both release lines at
+  `2e-5` relative tolerance and a floor of `1e-18 F`. With `ngate = 2e18`,
+  W = 100 µm, L = 1 µm and `(vds, vgs, vbs) = (0, 0.896, -0.5)` V at
+  27 °C, the oracle gives −401.925 aF.
+- `charge_body.sp` (tolerance `1e-5`): the body column against the central
+  difference of the oracle's charges.
+- `charge_ac/` (tolerance `1e-3`, floor `1e-18 F`): the whole matrix with
+  overlap, fringing and junction depletion by AC analysis at 1 MHz. On the
+  synthetic 4.5 cards the body and operating-source columns are left out
+  where `|vds|` is 1 V or more. The synthetic 4.6 card compares all sixteen
+  entries at every bias. The pinned wrappers (sky130 `nfet_01v8`,
+  `pfet_01v8`, `nfet_g5v0d10v5` and four fingers; gf180mcu 3.3 V and 6 V, both
+  polarities; `tt`/`typical` at 27 C) are compared over all sixteen entries
+  at `vds = 0` and in the off state. `charge_ac/update_ac.py` writes the
+  decks and references.
+- `pinned_*_charge.sp` (tolerance `1e-3`): charges and the gate and drain
+  columns on the pinned cards. Each takes a stride of the instances of a DC
+  deck of the same name: every default grid, at its corners and
+  temperatures, and the finger, reverse-operation and bin decks. It is a
+  sample of those points, not all of them.
+- The unit tests of `bsim4/charge.rs` hold conservation, and each
+  capacitance to the central difference of the charges (relative `1e-5`,
+  floor `1e-19 F`).
+
+Not covered yet, and left to further increments of #121:
+
+- The AC response of a pinned wrapper that conducts at `vds != 0`. On sky130
+  the substrate network's internal body node adds about `gmbs Rbody Cgb`
+  (some `1e-17 F`, `2e-3` of an entry) to the response at the ports, and at a
+  forward-biased junction far more. These functions give the intrinsic
+  device behind its DC solve, not that frequency response.
+- Wrappers with a terminal resistance, the sky130 RF path among them, and
+  the other catalogued devices, corners and temperatures in AC.
+- The whole of each default grid: `pinned_*_charge.sp` samples it.
+- `capmod` 0 and 1 are refused. Values outside 0 to 2 reset to 2 on both
+  release lines, through either `Params::set` or the public field.
+  `Params::set` reports `cvchargemod` as unknown. No pinned card writes it.
+
 ### What the oracle settled for the drain current (ngspice-47, 2026-12-16)
 
 Each statement comes from running the oracle on a deck written for the
@@ -1520,10 +1674,12 @@ zero, `vsat = 2e7`, `W = 10 µm`, `L = 1 µm`) unless named.
   `1.0001e23`, on either side of the cutoff.
   At gate doping above `1e18 cm⁻³` and positive `Vgvo = Vgs - Vfb - Φs`,
   (1.2.4) to (1.2.6) give an unlimited drop `U = a (Vgvo - U)²`, with
-  `a = Coxe² / (2 q NGATE εsi)` in SI units. The oracle subtracts a
-  smaller drop `D` from `Vgs - Vth` in (3.1.6a). At small depletion the
-  measured ratio `D/U` approaches 0.95726. At large depletion `D`
-  approaches 1.12 V.
+  `a = Coxe² / (2 q NGATE εsi)` in SI units. The signed capacitance in
+  `charge_poly.sp` agrees with `q = 1.6021766208e-19 C` in this coefficient.
+  The depletion width and Debye length use `1.60219e-19 C`. The oracle
+  subtracts a smaller drop `D` from `Vgs - Vth` in (3.1.6a). At small
+  depletion the measured ratio `D/U` approaches 0.95726. At large depletion
+  `D` approaches 1.12 V.
   On the intrinsic card of `poly_gate_depletion.sp` with `k1 = 0`, the
   strong-inversion drop can be read as `Vgs - @m[vth] - @m[vgsteff]`.
   At `Vds = 1 V`, `Vgs` from 2.4 to 20 V and gate dopings of `5e18`,
