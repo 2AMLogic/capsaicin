@@ -53,7 +53,7 @@ def check_tracking():
 
 def generate(work):
     source = work / "source"
-    url = output(HERE / "osdi", "--prepare-bsimcmg", source)
+    url = output(HERE / "osdi", "--prepare-bsimcmg", source, "--with-osdi")
     match = re.fullmatch(
         r"https://raw\.githubusercontent\.com/([^/]+/[^/]+)/([0-9a-f]{40})/.+", url
     )
@@ -103,6 +103,12 @@ def generate(work):
                 COMMAND,
                 "--notice",
                 "preparation.txt",
+                "--require-integer",
+                "NQSMOD=0",
+                "--require-integer",
+                "RGATEMOD=0",
+                "--require-integer",
+                "SHMOD=0",
                 "--module",
                 "bsimcmg",
                 "prepared/bsimcmg.va",
@@ -217,19 +223,6 @@ def compare(point, reference, stdout, worst):
         raise ValueError(f"{point}: missing block results {sorted(missing)}")
 
 
-def check_selectors(point, args):
-    # Each mutation is made to the same card sent through the normal binder.
-    for selector in ("nqsmod", "rgatemod", "shmod"):
-        bad = args.copy()
-        bad[bad.index(f"{selector}=0")] = f"{selector}=1"
-        rejected = subprocess.run(bad, capture_output=True, text=True, check=False)
-        message = f"bsimcmg requires {selector.upper()}=0, card requests 1"
-        if rejected.returncode != 1 or rejected.stderr.strip() != message:
-            raise ValueError(
-                f"{point}: incompatible {selector}=1 did not give {message!r}"
-            )
-
-
 def measure(work, exe):
     ngspice = output(HERE / "ngspice", "--path")
     template = DECK.read_text()
@@ -259,7 +252,7 @@ def measure(work, exe):
             ]
             args = [exe, str(vd), str(vg), *params]
             if d == 0.05 and g == 0:
-                check_selectors(point, args)
+                args.insert(1, "--check-selectors")
             actual = subprocess.run(args, capture_output=True, text=True, check=False)
             if actual.returncode:
                 raise ValueError(f"{point} generated block: {actual.stderr}")
@@ -301,7 +294,6 @@ def main():
     home.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="bsimcmg-device.", dir=home))
     try:
-        (work / "bsimcmg.osdi").symlink_to(output(HERE / "osdi", "--path", "bsimcmg"))
         measure(work, generate(work))
     finally:
         if args.keep:

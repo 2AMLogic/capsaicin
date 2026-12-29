@@ -2637,6 +2637,9 @@ The common preparation verifies the twelve input digests and runs
 `b48ea905a4907fc66611b4d087aa85b7dd883ae0`. It tags the instance parameters
 and spells the inclusive lower bound of `EOTACC` as `1e-10`. The Rust header
 records both revisions, the generating command and the source notices.
+For each run the OSDI helper verifies the installed model and copies it into
+the run directory under the install lock. All twelve decks load that copy,
+including when another worktree rebuilds the cache.
 OpenVAF supplies its standard includes. For Rust the repository supplies its
 smoke fixture's electrical discipline and the two constants the model uses
 (`M_PI` and `P_CELSIUS0 = 273.15`).
@@ -2645,9 +2648,13 @@ smoke fixture's electrical discipline and the two constants the model uses
 the four ports drain, gate, source and bulk (`e` in the model), and internal
 nodes `di` and `si`. The entry point defines `__RDSMOD__`. The preprocessor
 omits the gate-resistance, non-quasi-static and thermal nodes, so both
-cards require **RGATEMOD = NQSMOD = SHMOD = 0**. Each run tests a request for
-1 on each of these selectors separately through the card binder, for both
-polarities. The other settings are ordinary model parameters.
+cards require **RGATEMOD = NQSMOD = SHMOD = 0**. The emission command fixes
+these selectors with `--require-integer`. The generated instance binder and
+block constructors check the restrictions along with the model's parameter
+ranges. For each polarity the run tries 1 on each selector twice, first in a
+card passed to `BsimcmgInstance::bind`, then in a previously bound instance
+passed as the second lane of `Bsimcmg::from_instances`. The other settings
+are ordinary model parameters.
 [Oracle deck](../tools/oracle/decks/bsimcmg-device.sp.in)
 
 | Setting | n-channel | p-channel |
@@ -2684,7 +2691,7 @@ for roundoff across the access resistances. For gate and bulk rows it is
 2.45e-18 A and 3.47e-18 S.
 
 **Build cost.** On 2026-12-29, the command above built the fresh external
-crate and comparison executable in **8.61 s**, with **726.7 MiB** peak RSS.
+crate and comparison executable in **10.95 s**, with **742.2 MiB** peak RSS.
 The host ran Ubuntu 24.04.5 x86-64 on an AMD Ryzen AI Max+ 395 (16 cores,
 32 hardware threads, 124 GiB RAM). The compiler and Cargo were both 1.101.0
 (LLVM 23.1.8). The build used one Cargo job, one codegen unit,

@@ -7,29 +7,49 @@ use capsaicin::ac::AcAnalysis;
 use capsaicin::mna::{Ac, Circuit};
 use capsaicin::newton::{OperatingPoint, Options};
 pub use capsaicin_verilog_a_devices::support;
-use support::{Argument, Constants};
+use support::{Argument, BindError, Constants};
 
 const PORTS: [&str; 4] = ["d", "g", "s", "b"];
 
-fn bind(args: &[(&str, Argument)]) -> Result<Bsimcmg, String> {
-    let instance = BsimcmgInstance::bind(300.15, args).map_err(|e| e.to_string())?;
-    // These three features require nodes which the pinned entry point omits.
-    for (name, value) in [
-        ("NQSMOD", instance.NQSMOD),
-        ("RGATEMOD", instance.RGATEMOD),
-        ("SHMOD", instance.SHMOD),
-    ] {
-        if value != 0 {
-            return Err(format!("bsimcmg requires {name}=0, card requests {value}"));
-        }
+fn expect_rejection<T>(selector: &str, result: Result<T, BindError>) -> Result<(), String> {
+    match result {
+        Err(BindError::OutOfRange {
+            module: "bsimcmg",
+            parameter,
+            value: Argument::Integer(1),
+        }) if parameter == selector => Ok(()),
+        Err(error) => Err(format!("unexpected error for {selector}=1: {error}")),
+        Ok(_) => Err(format!("accepted {selector}=1 for the six-node topology")),
     }
-    let mut block = Bsimcmg::from_instances(&[instance]).map_err(|e| e.to_string())?;
-    block.constants = Constants::CODATA_2014;
-    Ok(block)
+}
+
+// Exercise the public constructors directly, including a later lane edited
+// after binding. Each test starts with the same valid card as the DC solve.
+fn check_selectors(card: &[(&str, Argument)], valid: &BsimcmgInstance) -> Result<(), String> {
+    let check = |name: &str, edit: fn(&mut BsimcmgInstance)| {
+        let mut incompatible = card.to_vec();
+        let (_, value) = incompatible
+            .iter_mut()
+            .find(|(key, _)| *key == name)
+            .ok_or_else(|| format!("test card is missing {name}"))?;
+        *value = 1.into();
+        expect_rejection(
+            name,
+            BsimcmgInstance::bind(valid.temperature, &incompatible),
+        )?;
+
+        let mut lanes = [valid.clone(), valid.clone()];
+        edit(&mut lanes[1]);
+        expect_rejection(name, Bsimcmg::from_instances(&lanes))
+    };
+    check("NQSMOD", |lane| lane.NQSMOD = 1)?;
+    check("RGATEMOD", |lane| lane.RGATEMOD = 1)?;
+    check("SHMOD", |lane| lane.SHMOD = 1)
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    let test_selectors = args.next_if(|arg| arg == "--check-selectors").is_some();
     let vd = args.next().ok_or("missing drain bias")?.parse()?;
     let vg = args.next().ok_or("missing gate bias")?.parse()?;
     let parameters = args
@@ -39,7 +59,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         })
         .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
     let overrides: Vec<_> = parameters.iter().map(|(k, v)| (&**k, v.clone())).collect();
-    let block = bind(&overrides)?;
+    let instance = BsimcmgInstance::bind(300.15, &overrides)?;
+    if test_selectors {
+        check_selectors(&overrides, &instance)?;
+    }
+    let mut block = Bsimcmg::from_instances(&[instance])?;
+    block.constants = Constants::CODATA_2014;
     assert_eq!(Bsimcmg::TERMINAL_NAMES, ["d", "g", "s", "e", "di", "si"]);
 
     let options = Options {

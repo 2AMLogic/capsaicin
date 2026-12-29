@@ -381,8 +381,9 @@ Both the default run and `--check` emit the block, build a fresh crate under
 ngspice. The cache defaults to `~/.cache/capsaicin/oracle` under Linux and
 respects `XDG_CACHE_HOME`. With `--check` a generated BSIM-CMG module in the
 Git index fails the run, including a renamed copy. Add `--keep` to inspect
-the generated Rust, its source notices, the twelve expanded decks and the
-ngspice result files. An ordinary run removes its temporary directory on exit.
+the generated Rust, its source notices, the verified OSDI snapshot that all
+twelve decks load, the expanded decks and the ngspice result files. An ordinary
+run removes its temporary directory on exit.
 
 The four-port test covers two selector cards at 27 °C. Each bias point has
 four current measurements and a 4 × 4 matrix of DC slopes, including the
