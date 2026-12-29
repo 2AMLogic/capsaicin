@@ -108,10 +108,10 @@ and the script, so a change to either builds once; then it runs
 The workflow's second job runs the PSP and BSIM-CMG decks
 ([below](#psp-and-bsim-cmg)). It waits for the first, restores the build the
 first has saved, provides the models with `tools/oracle/osdi --version` and
-runs `tools/oracle/test-osdi.sh` and `tools/oracle/psp-matrix`, on x86-64 only: the pinned model compiler
-publishes no Linux arm64 binary. The models are installed in that job on
-every run, not cached, since they take under a minute to compile. The job
-then installs the toolchain and runs `tools/oracle/psp-device --check`
+runs `tools/oracle/test-osdi.sh` and `tools/oracle/psp-matrix` on x86-64 only
+because the pinned model compiler publishes no Linux arm64 binary. The job
+installs the models on every run because they take under a minute to compile.
+Then it installs the toolchain and runs `tools/oracle/psp-device --check`
 ([below](#the-psp-block)), once the oracle has confirmed the expected file
 the block is held to. `capsaicin/tests/ci_workflow.rs` holds the job to the
 order of those steps and to the cache it shares.
@@ -144,8 +144,9 @@ test, independently of the script) and the configure options from
 `ngspice.lock`; `--path` names an executable that reports the same version;
 the pin is enforced (a binary reporting another version, a source with
 another checksum, a branch name as `PDKS_REF` and a foreign install
-directory are each refused); the oracle ignores `.spiceinit`; and the pin is
-named in exactly one file, with the version number in no doc or config.
+directory are each refused); the oracle ignores `.spiceinit`; and only the
+lock file configures the pin. Configuration reads the release from that pin.
+Recorded measurements can include both in their provenance.
 `capsaicin/tests/ci_workflow.rs` holds the device-oracle workflow to that
 pin: it writes no commit of its own and reads the pdks commit from
 `ngspice.lock`. It also checks that the workflow's `device-oracle/**` path

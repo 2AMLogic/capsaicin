@@ -184,6 +184,7 @@ pub mod lexer;
 pub mod lower;
 pub mod parser;
 pub mod preprocess;
+mod retention;
 pub mod source;
 
 pub use ast::{

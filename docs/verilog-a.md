@@ -866,12 +866,11 @@ assignment to initialise a variable from a signal. A variable the analog
 block never assigns keeps its declaration value, or zero of its type if
 it has no initialiser (3.2). An analog variable can retain its value
 between evaluations, including on re-entry to a named block (5.3.2). The
-graph has no instance state. For a variable the block assigns, the lowerer
-requires a preceding assignment on every path to a read and reports
-`unsupported_operation` at a read that may require the retained value.
-An assignment whose value is refused still assigns: its refusal is
-reported where the value stands, and a read after it does not also report
-a retained value.
+graph has no instance state, so a read that can see the value of an earlier
+evaluation is `unsupported_operation` ("Retained values" below). Any other
+read lowers. On a path of the instance that never assigns the variable it
+reads the declaration value, or zero (3.2), in the interpreter and in the
+generated block alike.
 Environment functions
 such as `$temperature` and `$vt` are diagnosed in constant expressions,
 including `$vt(t)` with an explicit temperature, and so are the instance
@@ -985,7 +984,7 @@ What each construct does:
 | `aliasparam name = parameter;` | an item of the module, one alias per declaration, attributes allowed (3.4.7, A.2.1.1); in a block it is a diagnostic | the alias is a name of the module's scope, so any other declaration of that name is `duplicate_symbol`; the parameter it names is resolved once every module-level declaration is read, so either order of declaration works, several aliases may name one parameter, and a `localparam` or a string parameter can be named. An alias of an unknown name is `unknown_symbol`, of a net, a variable, a branch or another alias `invalid_declaration`. `Model::aliases` lists them and `Model::alias` gives the parameter |
 | an alias in the equations | as written | `invalid_type`: the LRM asks the equations to name a parameter by its original name, not by its alias, so an alias has no value, cannot be assigned, and hides an access function of the same name as a parameter does. The message names the parameter |
 | `aliasparam name = $mfactor;` | a hierarchical parameter system function is a legal target (3.4.7, 9.18); another system function is `invalid_declaration` | the alias names the multiplier of the instance, for overriding it: `Model::mfactor_aliases` lists them and a generated block takes the name for `$mfactor`. An alias of `$xposition`, `$yposition`, `$angle`, `$hflip` or `$vflip` is `unsupported_operation`: the function is not lowered, so neither is its alias |
-| `while (c) s` | a statement (5.9.1, A.6.8) | lowered to a loop of the graph ("The graph" below): the test runs before each execution of the body, which runs zero, one or more times. A variable the body assigns is carried through it and is the loop's result after it. A variable is definitely assigned after the loop only if it was assigned on entry or the first test is a literal true and the body assigns it on every path; a variable assigned only in a loop that can be skipped is refused at a later read, as one that may need a retained value. A contribution in the body or `ddt` in the condition or body is `unsupported_operation` where it stands (5.9, 4.5.15) |
+| `while (c) s` | a statement (5.9.1, A.6.8) | lowered to a loop of the graph ("The graph" below): the test runs before each execution of the body, which runs zero, one or more times. A variable the body assigns is carried through it and is the loop's result after it. The loop assigns, for what follows it, what was assigned on entry and, when the first test holds, what the body assigns; a later read that a varying first test can leave unassigned is refused ("Retained values"). A contribution in the body or `ddt` in the condition or body is `unsupported_operation` where it stands (5.9, 4.5.15) |
 | `ddx(expr, probe)` | a call to a reserved word | exactly two arguments; the first a numeric expression and the second a scalar node potential, a branch to ground such as `V(a)` or `potential(a)` (4.5.6, Syntax 4-3). The probe is resolved as any signal access is, but a net it names to ground gets no voltage input. The derivative lowers to a subgraph of ordinary nodes ("Derivatives" below). A branch flow is a probe the LRM allows and the graph has no input for: `unsupported_operation` at the probe. `V(a, b)` and a named branch over two nets are `invalid_type`. A `ddx` may stand in a conditional or a loop as it keeps no state (4.5.15). A completed loop can supply a value held fixed with respect to the probe. A live carried value or a loop that depends on the probe gives `unsupported_operation` at the `ddx` call. As an analog operator it makes a `&&`, `\|\|` or `?:` around it evaluate every operand (4.2.3). A real remainder under a `ddx` is `unsupported_operation` at the remainder |
 | `white_noise(pwr [, name])`, `flicker_noise(pwr, exp [, name])` | calls to a reserved word | one or two, two or three arguments, whose names resolve; the optional name is a string literal (4.6.4). The source is zero: it is active in a small-signal noise analysis only (4.6.4), which the graph does not evaluate, and the nodes its arguments built are dropped after their names resolve |
 | `$mfactor` | a system function | takes no argument, and is an input of the graph, `Input::Mfactor`, the multiplier of the instance (9.18), 1.0 for one instance. Every contribution to a branch flow is multiplied by it, as the simulator applies that scaling automatically and no model can turn it off (6.3.6); a model that multiplies by `$mfactor` itself is scaled twice, which the lowering does not detect |
@@ -997,11 +996,12 @@ What each construct does:
 | `$fatal [ (n [, message...]) ]` | a system task | no argument, a number, or a number then a message in the form of `$strobe` (9.7.3). Like `$finish`, and it ends the simulation as an implicit `$finish` does |
 | `$simparam` in a parameter default | resolved at binding from the simulation parameters given there, else the fallback | lowers; a call with no fallback and no supplied name is a bind error |
 | `$mfactor`, `$param_given`, `$port_connected` in a parameter default, a range bound or an initialiser, and `$simparam` in a range bound or an initialiser | as above | `invalid_declaration`: a constant expression holds constant numbers and parameters only (3.4), and these read the instance or the simulator. The value keeps its type as a deferred one, so the uses that follow still check |
-| `V(a, b) <+ 0.0` | a contribution | a collapse when the branch ends as a zero-potential source. The emitter binds the final source type per instance ("The interface" below). A condition that can change, a short to ground and a nonzero potential contribution are `implicit_equation` |
-| `I(NOII)` in an expression | a signal access | the retained flow of the branch, zero here because its noise contribution is zero outside noise analysis. A probe, or the flow of a branch whose potential a contribution fixes, is `implicit_equation` ("Branches, voltages and contributions") |
+| `V(a, b) <+ x` | a contribution | the branch is a potential source whose flow the circuit solves for ("Branches, voltages and contributions"). `V(a, b) <+ 0.0` whose flow nothing reads is a collapse instead. The emitter binds the final source type per instance ("The interface" below). A source type switched under a condition that can change, and an unread zero to ground, are `implicit_equation` |
+| `I(NOII)` in an expression | a signal access | the retained flow of the branch, zero here because its noise contribution is zero outside noise analysis. A probe, a flow of a branch with no contribution, is `implicit_equation` ("Branches, voltages and contributions") |
 
-In a parameter default the four are refused, as `$temperature` is, and
-the PSP uses each of them in the analog block alone.
+In a parameter default `$mfactor`, `$param_given` and `$port_connected`
+are refused, as `$temperature` is. The PSP uses each of the four in the
+analog block alone.
 
 **The instance inputs and the noise functions (#522).** `Inputs` carries
 what an instance adds to the voltages and the parameters: `given`, whether
@@ -1064,6 +1064,71 @@ likewise retains its resolved type so that later expressions can check uses
 of the parameter. Now that the `ddx` calls lower, each capacitance is a
 node of the graph, and the pinned diagnostic list contains no
 retained-value errors either way.
+
+#### Retained values
+
+A read is refused if some instance has two evaluations such that one
+reaches the read before assigning the variable and the other assigns it.
+The lowerer decides this from the conditions of the `if`, `case` and
+`while` statements around each read and assignment (LRM 5.8, 5.9):
+
+- A condition is **fixed for the instance** when it reads only parameters,
+  `$param_given`, `$port_connected`, `$mfactor` and literals. It has the
+  same truth in both evaluations. Any other condition, on a voltage,
+  `$temperature`, `$vt` (whose constants the simulator supplies, so also
+  with a literal argument), `$simparam`, a branch flow or a loop-carried
+  variable, can differ between them.
+- Two conditions are the same when their expressions lower to the same
+  operations on the same values. `!`, `&&`, `||`, `?:`, a comparison with
+  zero and the merge of an `if` are followed, so a condition that implies
+  another in this boolean sense counts, and so does a guard that is
+  constant through a variable (`initialized = 1; ... if (!initialized)`).
+  Every read of one branch flow is the same value, negated when it runs
+  against the branch.
+- A lazily evaluated operand of `?:`, `&&` or `||` is read only under its
+  condition. Where an analog operator makes all operands evaluate, it is
+  read on the enclosing path. A `case` reads its item values in order up to
+  the first match. This applies even when a later value has an analog operator.
+- A truth value (0 or 1) compared with a literal is itself, its negation or
+  a constant, so `case` items 0 and 1 of such a selector are exhaustive.
+  When an integer parameter's range bounds fold to literals, a `case` is
+  exhaustive if its items cover the allowed values after exclusions.
+- Equality and inequality on the same operands are complementary, including
+  when a real operand is NaN.
+- An ordered comparison with a literal implies every weaker bound of the
+  same direction on the same expression: `x > 2` implies `x > 1`.
+- The first `while` test uses the assignments before the loop. Later tests
+  also use assignments from the body. A condition on a loop-carried value
+  can differ between the preceding iteration and the test.
+
+Conditions whose relationship is unknown are treated as independent.
+
+So a read lowers when every path to it has assigned the variable, including
+by matching conditions, by every arm of an `if` chain or by a `case` that
+covers every reachable selector value. It also lowers when the paths that
+miss the assignment are fixed for the instance and never assign, as in
+`if (mode != 0) x = 1.0;` or a `case` on a parameter with no `default`. It
+is refused when the write depends on something that varies, when it follows
+the read in the same evaluation, or when a parameter path reads and then
+writes (`if (p) x = 2.0 * x;`) and the result is then read, which
+accumulates.
+
+A retained value that nothing observes is accepted (#567). A read of a
+`real` variable in an assignment to that variable, reached through `+`,
+`-`, `*`, unary signs and parentheses alone, as in `x = x * k;`, only
+passes the old value on. The new value counts as assigned in this
+evaluation where the old one did, and every later read is checked on that
+basis. So `if (p) x = V(a); if (q) x = x * k; if (p) I(a) <+ x;` lowers:
+with `p` false and `q` true, `x` accumulates, but no contribution, check or
+output reads it. The same module with an unguarded read of `x` is refused,
+at that read. Any other read of the old value is an ordinary one: an
+argument of a call, a condition, a divisor or dividend, the right-hand side
+of another variable's assignment, or an update of an `integer`. These can
+decide something or raise an evaluation error. The crate has no output
+variables, so a variable is observed only where the source reads it. A
+module whose
+conditions grow past the analysis bound of 262144 decision nodes refuses
+the reads it could not decide.
 
 #### Analog functions
 
@@ -1129,7 +1194,7 @@ return value included, and an integer division by a varying divisor.
 
 #### The constructs of BSIM-CMG 107.0.0
 
-**Status, 2026-12-28 (#547, #548).** The input is `cmc_models/bsimcmg107/bsimcmg.va`
+**Status, 2026-12-29 (#547, #548, #562, #567).** The input is `cmc_models/bsimcmg107/bsimcmg.va`
 of `CedarEDA/CMC.jl` at `548cc7aec3fabcc6765b38eaa8ecef1b2630607a`, read
 with stand-ins, not committed, for `disciplines.vams` and `constants.vams`
 (the latter defining `M_PI` and `P_CELSIUS0`), through the `resolve`
@@ -1140,29 +1205,32 @@ cargo run -p capsaicin-verilog-a --example resolve -- \
   -I <dir of the stand-ins> <CMC.jl>/cmc_models/bsimcmg107/bsimcmg.va
 ```
 
-The model does not lower yet. The four `case` statements on `GEOMOD` and
-the four analog functions parse and lower, and the run reports 28
-diagnostics, all `unsupported_operation`, "may read a value retained from a
-previous analog evaluation":
+The run reports no diagnostic: the model lowers (#567). `CDSCDR_i` and
+`VSAT1R_i`, the last two refused before, are assigned under `ASYMMOD != 0`,
+multiplied in place under `CDSCDRN1 != 0` and `VSAT1RN1 != 0`, and read
+otherwise only under `ASYMMOD != 0`. With `ASYMMOD = 0` and a nonzero factor
+parameter the value still accumulates, unobserved ("Retained values").
 
-- `Tcen0`, which one of the `case` statements assigns in all four items and
-  no `default`, with no assignment before it. The equivalent `if` chain with
-  no final `else` is refused too.
-- `LeffCV_acc`, `T3`, `nVtm`, `beta`, `PTWGR_t`, `cdop`, `dvth_all`,
-  `veseff`, `UC_t`, `RSDRR_t`, `RDDRR_t`, `Vdsat`, `VSAT1R_t`, `MEXPR_t`,
-  `sid`, `CDSCDR_i`, `PHIBE_i`, `K1_i`, `K11_i`, `K1SAT_i`, `K1SAT1_i`,
-  `VSAT1R_i`, `PTWGR_i`, `PDIBL1R_i`, `MEXPR_i`, `UC_i` and `UC1_i`.
+Before #562 the run reported 28 variables. They sort as follows:
+
+| Sort | Variables |
+|---|---|
+| every read follows an assignment on each path that reaches it (20) | `LeffCV_acc`, `T3`, `nVtm`, `beta`, `PTWGR_t`, `cdop`, `dvth_all`, `veseff`, `UC_t`, `RSDRR_t`, `RDDRR_t`, `Vdsat`, `VSAT1R_t`, `MEXPR_t`, `sid`, `PTWGR_i`, `PDIBL1R_i`, `MEXPR_i`, `UC_i`, `UC1_i` |
+| a parameter path reads a variable it never assigns, so reads zero (6) | `Tcen0` (`QMTCENCVA_i < 0`), and `PHIBE_i`, `K1_i`, `K11_i`, `K1SAT_i`, `K1SAT1_i` (`BULKMOD = 0`) |
+| retained value that nothing observes (2) | `CDSCDR_i`, `VSAT1R_i` |
 
 The model's three zero potential contributions
 (`bsimcmg_body.include` lines 3914, 3924 and 3932) stand under
 `` `ifdef __NQSMOD1__ ``, `__NQSMOD2__` and `__RGATEMOD__`, which this
 command does not define, so this run says nothing about them.
 
-#### What R3_CMC and MOSVAR are still refused for
+#### R3_CMC and MOSVAR
 
-**Status, 2026-12-28 (#564).** `$simparam` in a parameter default now
-lowers, so `r3_cmc.va` gives two diagnostics, both `implicit_equation` at
-lines 753 and 758, and `mosvar.va` one.
+**Status, 2026-12-29 (#563, #564).** The same front end reads `r3_cmc.va`
+and `mosvar.va` of the same revision, at
+`ihp-sg13g2/libs.tech/verilog-a/r3_cmc/` and `mosvar/`. Neither gives a
+diagnostic, and both emit. [`pdk-models.md`](pdk-models.md) section 6 has
+the commands. The files are not committed, so CI cannot check this.
 
 **Status, 2026-12-28 (#549).** The same front end reads `r3_cmc.va` and
 `mosvar.va` of the same revision, at
@@ -1175,8 +1243,8 @@ out of that issue's scope, was `$simparam` in a parameter default
 (`invalid_declaration`, four in R3_CMC, accepted since #564) and
 contributions that fix a branch potential or the flow read of such a branch
 (`implicit_equation`: two in R3_CMC, one in MOSVAR);
-[`pdk-models.md`](pdk-models.md) section 6 lists what is left now. The files are not committed, so CI cannot check
-this; the commands, from a checkout of that revision, are
+the status above says what is left now. The commands that resolve the two
+files, from a checkout of that revision, are
 
 ```sh
 cargo run -p capsaicin-verilog-a --example resolve -- \
@@ -1229,22 +1297,40 @@ contributions (see the oracle deck below). The result uses the direction
 of the access and excludes parallel branches. Inside the model the read is
 per instance. The circuit-facing contribution applies the multiplier once
 (LRM 6.3.6). A dependency cycle between flow equations, or a flow the
-circuit determines for a probe, a potential source or a port branch,
+circuit determines for a probe or a port branch,
 produces a positioned `implicit_equation` diagnostic. So does a read in or
 through a `while` loop if resolving the read would split the loop's
 computations. A voltage input shared with an independent flow equation
 can be evaluated before the loop, wherever the source first names it.
 `ddx` of an expression that reads a flow is `unsupported_operation`: the
 flow is a probe of its own, which `ddx` holds fixed (LRM 4.5.6), and the
-graph keeps no node for it apart from its branch equation.
+graph keeps no node for it apart from its branch equation. The flow of a
+potential source is the exception to all of this: it is an input of the
+graph, read as it is, and `ddx` with respect to a potential holds it fixed.
 
-**Shorts.** Switching a branch between flow and potential discards the
-previous value (LRM 5.6.1.3). The nodes share a potential when the final
-source is `V(a, b) <+ 0.0`. `Model::collapses` records the final condition
-per branch. The circuit chooses its unknowns before solving, so a
-condition that can change during a simulation produces a positioned
-`implicit_equation` diagnostic. A short to ground or a nonzero potential
-contribution produces the same diagnostic kind.
+**Potential sources.** A contribution to the potential makes the branch a
+potential source (LRM 5.4.2.2). Contributions accumulate, and switching a
+branch between flow and potential discards the previous value (5.6.1.3).
+The flow of such a branch is an unknown of the circuit (`Model::unknowns`,
+read as `Input::Flow`), with one equation: the branch potential less the
+contributed potential, or where the branch ends as a flow source, the
+unknown less the contributed flow. The contributed potential may read any
+potential and any flow, its own branch's included, and may differentiate
+them in time, as `V <+ L * ddt(I)` does. A read of the flow, `I(b)`, is the
+unknown in the direction of the access, so it excludes parallel branches.
+The unknown is the flow of one instance, and the circuit receives it times
+`$mfactor`. Which source type a branch ends as may depend on parameters,
+so that one block holds instances of both, and must not depend on anything
+that can change during a simulation, which is a positioned
+`implicit_equation` diagnostic.
+
+**Shorts.** A potential source whose every contribution is a literal
+`0.0` and whose flow nothing reads is not an unknown: its two nets are one
+node. `Model::collapses` records the final condition per branch, and the
+circuit chooses its unknowns before solving, so a condition that can change
+during a simulation produces the same diagnostic kind, as does such a short
+to ground, since a block has no terminal for the ground.
+
 Two base natures cannot declare one access name, and a net or branch of
 that name hides the access function (3.13.2). A pair
 of nets of incompatible disciplines, a net with no discipline, a parameter as a terminal,
@@ -1603,14 +1689,15 @@ below.
 | `invalid_branch` | a terminal or a branch reference that names no branch; terminals of incompatible disciplines; a net with no discipline; a generic access to an absent aspect; a contribution touching an `input` port | `'x' is not a net or a branch` |
 | `invalid_type` | a string in arithmetic or as the default of a numeric parameter; a bitwise operator over a real; a parameter that is assigned; a wrong number of arguments, or a wrong argument form: a `$strobe`, `$warning`, `$error` or `$fatal` message that does not start with a string literal, a string where `$finish`, `$stop` or `$fatal` take their number, or a name that is not a port in `$port_connected`; a based constant with an unknown digit or an unsupported width or signedness | `the operator '&' needs integer operands (LRM Table 4-2)` |
 | `unsupported_operation` | an analog operator other than `ddt` and `ddx` (`limexp`, `transition`, `idt`); a noise function other than `white_noise` and `flicker_noise` (`noise_table`, `noise_table_log`); a system task other than `$strobe`, `$warning`, `$error`, `$fatal`, `$finish` and `$stop` (`$display`, `$info`); a system function other than `$temperature`, `$vt`, `$mfactor`, `$simparam`, `$param_given` and `$port_connected`; a reduction operator, an arithmetic shift or a case equality in an analog expression; a `time` or `realtime` parameter; `ddt` in a conditional whose condition can change; a `ddx` with respect to a branch flow, or of a real remainder; a net of a discrete discipline | `'limexp' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt`; `ddx with respect to the branch flow I(a, b) is not supported: a flow is not an input of the graph, so there is no derivative with respect to one; differentiate with respect to the potential of a net, as V(a) (LRM 4.5.6)` |
-| `implicit_equation` | a flow read in an expression (`I(a, b)`, `flow(a, b)`) where nothing contributes to the branch anywhere, a probe, or where a contribution fixes its potential; a port probe `I(<p>)` and a port branch's flow; a nonzero contribution to a potential, which would fix a branch voltage; a zero one under a condition that can change during the simulation, or to ground; a circular dependency between branch flow equations or a source type that can switch to or from a short during the simulation | `a flow such as I(a, b) cannot be read in an expression: nothing contributes to the branch anywhere in the module, so it is a probe whose flow the circuit determines, and that needs an implicit equation`; `a contribution to the potential V(p, n) fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'` |
+| `implicit_equation` | a flow read in an expression (`I(a, b)`, `flow(a, b)`) where nothing contributes to the branch anywhere, a probe; a port probe `I(<p>)` and a port branch's flow; a source type that switches between potential and flow, or to or from a short, under a condition that can change during the simulation; a zero potential contribution to ground whose flow nothing reads; a circular dependency between flow source equations | `a flow such as I(a, b) cannot be read in an expression: nothing contributes to the branch anywhere in the module, so it is a probe whose flow the circuit determines, and that needs an implicit equation`; `the branch changes between a potential and a flow source under a condition that can change during the simulation: the switch must be decided when the instance binds` |
 
-The circuit determines a probe's flow (5.4.2.1). The resistor of the LRM,
-`V(path) <+ r * I(path)`, therefore produces two
-diagnostics here, a potential contribution and the read of a potential
-source's flow; the resistor of this repository's fixture,
-`I(res) <+ V(res) / r`, is the form the stage lowers. A run reports the same problem at the same
-place once, keeps the invocation chain for every distinct macro expansion
+The circuit determines a probe's flow (5.4.2.1), and a probe is refused.
+The flow of a potential source is not a probe: the resistor of the LRM,
+`V(path) <+ r * I(path)`, lowers, its flow an unknown of the circuit
+(`Model::unknowns`), and so does the flow source of this repository's
+resistor fixture, `I(res) <+ V(res) / r`, which adds no unknown.
+
+A run reports the same problem at the same place once, keeps the invocation chain for every distinct macro expansion
 at that place and stops at 100 distinct diagnostics.
 
 ### The generated devices
@@ -1699,7 +1786,19 @@ terminal. A terminal reads its net's potential and writes into it the
 current out of the net as [`Model::currents`] gives it, positive into the
 device as `Block` asks. The circuit connects other devices to the ports
 alone and solves for the potential of an internal node as for any node.
-A module with no internal node has ports only. The conductance `dI_i/dV_j` is
+A module with no internal node has ports only.
+
+**Flows.** The last `FLOWS` terminals, which `Block::flows` states, are the
+flows of the potential sources, named `flow(b)` or `flow(a, b)`. The
+circuit connects each to a name of its own, which nothing else touches and
+which is not the ground: its value there is the flow in amperes. The block
+writes the residual of the flow's equation into that row, in volts for a
+potential source, and the charge the equation differentiates. The iteration
+weighs the unknown with `abstol` and the residual with `vntol`, and the
+operating point, the transient analysis and AC stamp the rows as any other.
+The block places no gmin across a potential source.
+
+The conductance `dI_i/dV_j` is
 `Jacobian::conductance[net i][net j]`.
 
 **Shorts.** A branch shorts its two terminals when the final source type
@@ -1995,6 +2094,12 @@ solves it at the default tolerances and again at 1e-12, and compares.
 | `smoke_diode_reverse` | a diode of `is = 1n` through 1 kOhm from −1 V | a behavioural source with the fixture's equation | one, at 300.15 K |
 | `smoke_diode_hot` | a diode through 1 kOhm from 5 V at 77 °C | a behavioural source with the fixture's equation at 350.15 K | one, at 350.15 K |
 | `smoke_selector_case` | four selectors, one per item of the fixture's two `case` statements, three in forward and one in reverse bias, at 27 °C | behavioural sources with the fixture's equations as ternaries | four, at 300.15 K |
+
+The `retention` fixture in `capsaicin-verilog-a-devices/tests/compiled/`
+compares the current and conductance of nine instances from "Retained values",
+an unobserved accumulation included, with `retention.expected` within 1e-12 relative, in both the graph and the
+generated block. `retention.sp` prints them with the commands below and
+`retention` in place of `flow_reads`.
 
 The freshly compiled `flow_reads` fixture in
 `capsaicin-verilog-a-devices/tests/compiled/` compares three output

@@ -1,0 +1,83 @@
+`include "disciplines.va"
+
+// Every read here follows an assignment on each path that reaches it, or
+// stands on a path of the instance that never assigns the variable (LRM
+// 3.2). Each form weighs its current differently from the others.
+module retention(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter integer mode = 0 from [0:5];
+  real seed = 0.25;
+  real matched, flagged, region, covered, picked, late, beta;
+  real exhaustive, complementary, skipped, case_value, loop_value;
+  real scaled;
+  integer on, initialized, iteration;
+
+  analog begin
+    // The read's condition implies the write's.
+    if (V(p, n) > 0.5) matched = V(p, n) * V(p, n);
+    if (V(p, n) > 0.5 && V(p, n) < 2.0) I(p, n) <+ 1m * matched;
+    // A flag that a voltage selects guards both.
+    on = 0;
+    if (V(p, n) > 0.8) begin on = 1; flagged = 3.0 * V(p, n); end
+    if (on) I(p, n) <+ 2m * flagged;
+    // Every arm of a chain assigns.
+    if (V(p, n) > 1.1) region = 3.0 * V(p, n);
+    else if (V(p, n) > 0.6) region = 2.0 * V(p, n);
+    else region = V(p, n);
+    I(p, n) <+ 4m * region;
+    // So does every item of a case with a default.
+    case (mode)
+      0: covered = V(p, n);
+      1, 2: covered = 2.0 * V(p, n);
+      default: covered = 4.0 * V(p, n);
+    endcase
+    I(p, n) <+ 8m * covered;
+    // Modes without an item read the initialiser, else zero.
+    case (mode)
+      1: begin seed = V(p, n); picked = V(p, n); end
+      2: begin seed = 2.0 * V(p, n); picked = 3.0 * V(p, n); end
+    endcase
+    I(p, n) <+ 16m * seed * V(p, n) + 32m * picked;
+    // Written above 1, read off 0: mode 1 reads zero.
+    if (mode > 1) late = V(p, n);
+    if (mode != 0) I(p, n) <+ 64m * (late + V(p, n));
+    // A guard that is constant through a variable.
+    initialized = 1;
+    if (!initialized) beta = V(p, n);
+    else I(p, n) <+ 128m * V(p, n);
+    if (!initialized) I(p, n) <+ beta;
+    // Every legal value of mode has an item.
+    if (V(p, n) > 0.5) begin
+      case (mode)
+        0: exhaustive = V(p, n);
+        1, 2: exhaustive = 2.0 * V(p, n);
+        3, 4, 5: exhaustive = 3.0 * V(p, n);
+      endcase
+    end else exhaustive = 4.0 * V(p, n);
+    I(p, n) <+ 3m * exhaustive;
+    // One of these comparisons is true for every voltage.
+    if (V(p, n) == 1.0) complementary = V(p, n);
+    if (V(p, n) != 1.0) complementary = 2.0 * V(p, n);
+    I(p, n) <+ 5m * complementary;
+    // The second item value contains an analog operator and is skipped.
+    if (V(p, n) > 0.5) skipped = V(p, n);
+    case (0.0)
+      0.0, skipped + ddx(V(p), V(p)): case_value = V(p, n);
+      default: case_value = 2.0 * V(p, n);
+    endcase
+    I(p, n) <+ 7m * case_value;
+    // The first test skips loop_value. A body write reaches the next test.
+    iteration = 0;
+    while (iteration == 0 || loop_value > 0.0) begin
+      loop_value = -1.0 - V(p, n) * V(p, n);
+      iteration = iteration + 1;
+    end
+    I(p, n) <+ 11m * loop_value;
+    // Assigned above mode 0, scaled in place off mode 1 and read above
+    // mode 0: at mode 0 the value accumulates and nothing observes it.
+    if (mode > 0) scaled = V(p, n) * V(p, n);
+    if (mode != 1) scaled = scaled * 3.0;
+    if (mode > 0) I(p, n) <+ 13m * scaled;
+  end
+endmodule
