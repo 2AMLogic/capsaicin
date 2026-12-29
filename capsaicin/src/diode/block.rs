@@ -1,21 +1,28 @@
 //! The diodes of a circuit as one [`Block`].
 
+use crate::newton::limiting::critical_voltage;
 use crate::newton::{Block, Charges, Limiter, Linearized};
 
 use super::model::{DiodeError, Instance, Model};
 use super::scaled::Scaled;
 
-/// The anode, the cathode, and the node between the series resistance and
-/// the junction.
+/// The anode, the cathode, the node between the series resistance and the
+/// junction, and the node between the sidewall resistance and the sidewall
+/// junction.
 const ANODE: usize = 0;
 const CATHODE: usize = 1;
 const INTERNAL: usize = 2;
+const SIDEWALL: usize = 3;
 
 /// Diode instances evaluated together. The block has three terminals: the
 /// anode, the cathode and, after the two ports, the internal node between
 /// the series resistance and the junction. A lane with no series resistance
 /// shorts its internal node to its anode, so lanes with and without it share
 /// a block; [`connections`](Self::connections) names the nodes to connect.
+///
+/// A block in which some lane has a sidewall resistance (`rsw`, with `ns`)
+/// has a fourth terminal, the node between that resistance and the sidewall
+/// junction. Every other lane shorts it to its anode.
 ///
 /// ```
 /// use capsaicin::diode::{DiodeBlock, Environment, Instance, Model};
@@ -41,7 +48,7 @@ const INTERNAL: usize = 2;
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiodeBlock {
     lanes: Lanes,
-    limiters: [Limiter; 1],
+    limiters: Vec<Limiter>,
     has_charge: bool,
 }
 
@@ -51,6 +58,9 @@ struct Lanes {
     scaled: Vec<Scaled>,
     /// The series conductance, zero where the lane is shorted.
     series: Vec<f64>,
+    /// The sidewall's series conductance, zero where the sidewall shares
+    /// the bottom junction.
+    side_series: Vec<f64>,
 }
 
 /// The circuit's temperature and nominal temperature, in degrees Celsius:
@@ -102,7 +112,7 @@ impl DiodeBlock {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let column = |f: fn(&Scaled) -> f64| scaled.iter().map(f).collect();
-        let limiters = [Limiter::Breakdown {
+        let mut limiters = vec![Limiter::Breakdown {
             positive: INTERNAL,
             negative: CATHODE,
             vt: column(|s| s.vt),
@@ -111,6 +121,23 @@ impl DiodeBlock {
             breakdown_vt: column(|s| s.vt_breakdown),
             breakdown_vcrit: column(|s| s.vcrit_breakdown),
         }];
+        if scaled.iter().any(|s| s.rsw > 0.0) {
+            // An infinite critical voltage never limits: a lane without a
+            // sidewall node must not have its anode moved.
+            let vcrit = column(|s| {
+                if s.rsw > 0.0 && s.is_side > 0.0 {
+                    critical_voltage(s.vt_side, s.is_side)
+                } else {
+                    f64::INFINITY
+                }
+            });
+            limiters.push(Limiter::junction(
+                SIDEWALL,
+                CATHODE,
+                column(|s| s.vt_side),
+                vcrit,
+            ));
+        }
         Ok(Self {
             has_charge: scaled.iter().any(Scaled::has_charge),
             limiters,
@@ -119,31 +146,46 @@ impl DiodeBlock {
                     .iter()
                     .map(|s| if s.rs > 0.0 { 1.0 / s.rs } else { 0.0 })
                     .collect(),
+                side_series: scaled
+                    .iter()
+                    .map(|s| if s.rsw > 0.0 { 1.0 / s.rsw } else { 0.0 })
+                    .collect(),
                 scaled,
             },
         })
     }
 
     /// The node names to connect lane `lane` to, between `anode` and
-    /// `cathode`: the third is `internal`, a node nothing else connects to,
-    /// when the lane has series resistance and `anode` otherwise.
+    /// `cathode`, one per terminal of the block. The third is `internal`, a
+    /// node nothing else connects to, when the lane has series resistance
+    /// and `anode` otherwise. A block with a fourth terminal gets
+    /// `<internal>#sidewall` for a lane with sidewall resistance and `anode`
+    /// otherwise.
     ///
     /// # Panics
     ///
     /// When the block has no lane `lane`.
-    pub fn connections<'a>(
+    pub fn connections(
         &self,
         lane: usize,
-        anode: &'a str,
-        cathode: &'a str,
-        internal: &'a str,
-    ) -> [&'a str; 3] {
-        let internal = if self.lanes.series[lane] > 0.0 {
-            internal
+        anode: &str,
+        cathode: &str,
+        internal: &str,
+    ) -> Vec<String> {
+        let mut nodes = vec![anode.to_owned(), cathode.to_owned()];
+        nodes.push(if self.lanes.series[lane] > 0.0 {
+            internal.to_owned()
         } else {
-            anode
-        };
-        [anode, cathode, internal]
+            anode.to_owned()
+        });
+        if self.terminals() > SIDEWALL {
+            nodes.push(if self.lanes.side_series[lane] > 0.0 {
+                format!("{internal}#sidewall")
+            } else {
+                anode.to_owned()
+            });
+        }
+        nodes
     }
 
     /// The number of instances.
@@ -162,7 +204,8 @@ fn branch(out: &mut Linearized, lane: usize, p: usize, n: usize, g: f64) {
 
 impl Block for DiodeBlock {
     fn terminals(&self) -> usize {
-        3
+        // The sidewall's limiter is there with the sidewall's node.
+        2 + self.limiters.len()
     }
 
     fn ports(&self) -> usize {
@@ -170,10 +213,13 @@ impl Block for DiodeBlock {
     }
 
     fn shorts(&self, lane: usize) -> &[(usize, usize)] {
-        if self.lanes.series[lane] > 0.0 {
-            &[]
-        } else {
-            &[(INTERNAL, ANODE)]
+        let series = self.lanes.series[lane] > 0.0;
+        let side = self.terminals() <= SIDEWALL || self.lanes.side_series[lane] > 0.0;
+        match (series, side) {
+            (true, true) => &[],
+            (false, true) => &[(INTERNAL, ANODE)],
+            (true, false) => &[(SIDEWALL, ANODE)],
+            (false, false) => &[(INTERNAL, ANODE), (SIDEWALL, ANODE)],
         }
     }
 
@@ -183,22 +229,43 @@ impl Block for DiodeBlock {
 
     fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {
         let lanes = out.lanes();
+        let four = self.terminals() > SIDEWALL;
         out.clear();
-        for (lane, (scaled, &series)) in
-            self.lanes.scaled.iter().zip(&self.lanes.series).enumerate()
-        {
+        for (lane, scaled) in self.lanes.scaled.iter().enumerate() {
+            let (series, side_series) = (self.lanes.series[lane], self.lanes.side_series[lane]);
             let anode = v[ANODE * lanes + lane];
             let cathode = v[CATHODE * lanes + lane];
             let internal = v[INTERNAL * lanes + lane];
             let junction = internal - cathode;
-            let (current, conductance) = scaled.current(junction);
+            let (mut current, mut conductance) = scaled.bottom_current(junction);
+            // A sidewall with its own resistance is a second junction, with
+            // its own gmin; otherwise it is in parallel with the bottom.
+            let mut side = (0.0, 0.0);
+            if side_series > 0.0 {
+                let voltage = v[SIDEWALL * lanes + lane] - cathode;
+                let (i, g) = scaled.side_current(voltage);
+                side = (i + gmin * voltage, g + gmin);
+            } else {
+                let (i, g) = scaled.side_current(junction);
+                current += i;
+                conductance += g;
+            }
             let current = current + gmin * junction;
             let through = series * (anode - internal);
             out.set_current(ANODE, lane, through);
-            out.set_current(CATHODE, lane, -current);
+            out.set_current(CATHODE, lane, -current - side.0);
             out.set_current(INTERNAL, lane, current - through);
             branch(out, lane, ANODE, INTERNAL, series);
             branch(out, lane, INTERNAL, CATHODE, conductance + gmin);
+            if four && side_series > 0.0 {
+                let through = side_series * (anode - v[SIDEWALL * lanes + lane]);
+                // The anode's current so far is the series resistance's.
+                let sum = out.current(ANODE, lane) + through;
+                out.set_current(ANODE, lane, sum);
+                out.set_current(SIDEWALL, lane, side.0 - through);
+                branch(out, lane, ANODE, SIDEWALL, side_series);
+                branch(out, lane, SIDEWALL, CATHODE, side.1);
+            }
         }
     }
 
@@ -210,14 +277,25 @@ impl Block for DiodeBlock {
         let lanes = out.lanes();
         out.clear();
         for (lane, scaled) in self.lanes.scaled.iter().enumerate() {
-            let junction = v[INTERNAL * lanes + lane] - v[CATHODE * lanes + lane];
-            let (q, c) = scaled.charge(junction);
+            let cathode = v[CATHODE * lanes + lane];
+            let (q, c) = scaled.charge(v[INTERNAL * lanes + lane] - cathode);
+            let (side_q, side_c) = if self.lanes.side_series[lane] > 0.0 {
+                scaled.side.evaluate(v[SIDEWALL * lanes + lane] - cathode)
+            } else {
+                (0.0, 0.0)
+            };
             out.set_charge(INTERNAL, lane, q);
-            out.set_charge(CATHODE, lane, -q);
+            out.set_charge(CATHODE, lane, -q - side_q);
             out.set_capacitance(INTERNAL, INTERNAL, lane, c);
             out.set_capacitance(INTERNAL, CATHODE, lane, -c);
             out.set_capacitance(CATHODE, INTERNAL, lane, -c);
-            out.set_capacitance(CATHODE, CATHODE, lane, c);
+            out.set_capacitance(CATHODE, CATHODE, lane, c + side_c);
+            if self.lanes.side_series[lane] > 0.0 {
+                out.set_charge(SIDEWALL, lane, side_q);
+                out.set_capacitance(SIDEWALL, SIDEWALL, lane, side_c);
+                out.set_capacitance(SIDEWALL, CATHODE, lane, -side_c);
+                out.set_capacitance(CATHODE, SIDEWALL, lane, -side_c);
+            }
         }
     }
 }

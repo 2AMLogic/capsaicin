@@ -34,6 +34,17 @@ pub(super) struct Scaled {
     pub ikp: f64,
     /// Series resistance, zero for none.
     pub rs: f64,
+    /// Bottom recombination current, A, and `nr kT/q`. Its generation factor
+    /// reads the bottom wall's `vj` and `m` at temperature.
+    pub isr: f64,
+    pub vt_recombination: f64,
+    /// Bottom and sidewall tunnelling currents, A, and `ntun kT/q`.
+    pub tunnel_bottom: f64,
+    pub tunnel_side: f64,
+    pub vt_tunnel: f64,
+    /// Sidewall series resistance. Zero for a sidewall that shares the
+    /// bottom's junction voltage; otherwise it is a junction of its own.
+    pub rsw: f64,
     pub bottom: Depletion,
     pub side: Depletion,
     pub tt: f64,
@@ -120,8 +131,8 @@ impl Scaled {
                 value("eg", 1.11)
             }
         };
-        let log_factor =
-            gap(tnom) / thermal(tnom) - gap(t) / thermal(t) + value("xti", 3.0) * (t / tnom).ln();
+        let gap_factor = gap(tnom) / thermal(tnom) - gap(t) / thermal(t);
+        let log_factor = gap_factor + value("xti", 3.0) * (t / tnom).ln();
         let n = value("n", 1.0);
         let separate_side = model.get("ns").is_some();
         // The sidewall's temperature factor reads `ns`, 1 by default, even
@@ -129,6 +140,33 @@ impl Scaled {
         let ns = value("ns", 1.0);
         let is_bottom = value("is", 1e-14) * area * (log_factor / n).exp();
         let is_side = value("jsw", 0.0) * pj * (log_factor / ns).exp();
+
+        // Recombination and tunnelling.
+        let nr = value("nr", 2.0);
+        let isr = value("isr", 0.0) * area * (log_factor / nr).exp();
+        let ntun = value("ntun", 30.0);
+        let tunnel_factor =
+            ((value("keg", 1.0) * gap_factor + value("xtitun", 3.0) * (t / tnom).ln()) / ntun)
+                .exp();
+        let tunnel = |name: &str, scale: f64| {
+            let current = value(name, 0.0) * scale;
+            if current == 0.0 {
+                0.0
+            } else {
+                current * tunnel_factor
+            }
+        };
+        let tunnel_bottom = tunnel("jtun", area);
+        let tunnel_side = tunnel("jtunsw", pj);
+        for (name, x) in [
+            ("isr", isr),
+            ("jtun", tunnel_bottom),
+            ("jtunsw", tunnel_side),
+        ] {
+            if !x.is_finite() {
+                return Err(DiodeError::Invalid { name, value: x });
+            }
+        }
 
         // Breakdown: eqs. 7.2 and algorithm 7.1, solved for the voltage at
         // which the current is `ibv`.
@@ -248,6 +286,35 @@ impl Scaled {
             let etch = value(etch, 0.0);
             (either(length, 0.0) + etch) * (either(width, 0.0) + etch)
         };
+        // The generation factor reads `vj` and `m` even without `cjo`, where
+        // the depletion law does not check them.
+        if isr != 0.0 {
+            for (name, x, valid) in [
+                ("vj", bottom.potential, bottom.potential > 0.0),
+                ("m", bottom.grading, bottom.grading.is_finite()),
+            ] {
+                if !(valid && x.is_finite()) {
+                    return Err(DiodeError::Invalid { name, value: x });
+                }
+            }
+        }
+
+        // The sidewall resistance. As in the oracle it acts only where `ns`
+        // makes the sidewall a diode of its own, and a card that gives it as
+        // zero there has no sidewall at all.
+        let no_sidewall = separate_side && model.get("rsw") == Some(0.0);
+        let rsw = if separate_side && pj > 0.0 {
+            value("rsw", 0.0) * quadratic("trs", "trs2") / pj
+        } else {
+            0.0
+        };
+        if !(rsw.is_finite() && rsw >= 0.0) {
+            return Err(DiodeError::Invalid {
+                name: "rsw",
+                value: rsw,
+            });
+        }
+
         let overlap = if model.level() == 3.0 {
             m * OXIDE
                 * (plate("lm", "wm", "xm") / thickness("xom")
@@ -268,7 +335,13 @@ impl Scaled {
         let vt = n * vt_unit;
         Ok(Self {
             is_bottom,
-            is_side,
+            is_side: if no_sidewall { 0.0 } else { is_side },
+            isr,
+            vt_recombination: nr * vt_unit,
+            tunnel_bottom,
+            tunnel_side: if no_sidewall { 0.0 } else { tunnel_side },
+            vt_tunnel: ntun * vt_unit,
+            rsw,
             vt,
             vt_side: if separate_side { ns } else { n } * vt_unit,
             separate_side,
@@ -279,7 +352,14 @@ impl Scaled {
             ikp: knee("ikp", pj),
             rs,
             bottom,
-            side,
+            side: if no_sidewall {
+                Depletion {
+                    capacitance: 0.0,
+                    ..side
+                }
+            } else {
+                side
+            },
             tt,
             overlap,
             vcrit: critical_voltage(vt, is_bottom + is_side),
@@ -287,59 +367,119 @@ impl Scaled {
         })
     }
 
-    /// The current through the junction at `v` and its slope, without gmin:
-    /// eq. 7.1 for the bottom and the sidewall, each with its knee (eq. 7.3).
-    pub fn current(&self, v: f64) -> (f64, f64) {
-        let region = |saturation: f64, vt: f64| {
-            if v >= -3.0 * vt {
-                let exponent = (v / vt).exp();
-                (saturation * (exponent - 1.0), saturation * exponent / vt)
-            } else if v >= -self.breakdown {
-                let cube = (3.0 * vt / (std::f64::consts::E * v)).powi(3);
-                (-saturation * (1.0 + cube), 3.0 * saturation * cube / v)
-            } else {
-                let exponent = (-(self.breakdown + v) / self.vt_breakdown).exp();
-                (
-                    -saturation * exponent,
-                    saturation * exponent / self.vt_breakdown,
-                )
-            }
-        };
-        let knee = |(i, g): (f64, f64), current: f64| {
-            if current == 0.0 {
-                return (i, g);
-            }
-            let s = (i.abs() / current).sqrt();
-            let divisor = 1.0 + s;
-            (i / divisor, g * (1.0 + 0.5 * s) / (divisor * divisor))
-        };
-
-        let forward = v >= -3.0 * self.vt;
-        let bottom = region(self.is_bottom, self.vt);
-        let (mut i, mut g) = if forward && v > 0.0 {
-            knee(bottom, self.ikf)
-        } else if forward {
-            bottom
+    /// The ideal diode of eq. 7.1 with saturation current `saturation` and
+    /// `n kT/q = vt`: current and slope.
+    fn ideal(&self, v: f64, saturation: f64, vt: f64) -> (f64, f64) {
+        if v >= -3.0 * vt {
+            let exponent = (v / vt).exp();
+            (saturation * (exponent - 1.0), saturation * exponent / vt)
+        } else if v >= -self.breakdown {
+            let cube = (3.0 * vt / (std::f64::consts::E * v)).powi(3);
+            (-saturation * (1.0 + cube), 3.0 * saturation * cube / v)
         } else {
-            knee(bottom, self.ikr)
-        };
-        if self.is_side != 0.0 && (self.separate_side || v >= -self.breakdown) {
-            let side = region(self.is_side, self.vt_side);
-            let side = if v > 0.0 { knee(side, self.ikp) } else { side };
-            i += side.0;
-            g += side.1;
+            let exponent = (-(self.breakdown + v) / self.vt_breakdown).exp();
+            (
+                -saturation * exponent,
+                saturation * exponent / self.vt_breakdown,
+            )
         }
-        (i, g)
     }
 
-    /// The charge across the junction at `v` and the capacitance: depletion,
-    /// transit-time diffusion `tt * I` and overlap.
+    /// The recombination current and slope: `isr (exp(v / nr vt) - 1)` times
+    /// `((1 - v / vj)^2 + 0.005)^(m/2)`, held below `-3 n vt` at its value
+    /// there.
+    fn recombination(&self, v: f64) -> (f64, f64) {
+        if self.isr == 0.0 {
+            return (0.0, 0.0);
+        }
+        let floor = -3.0 * self.vt;
+        let at = v.max(floor);
+        let (potential, grading) = (self.bottom.potential, self.bottom.grading);
+        let u = 1.0 - at / potential;
+        let square = u * u + 0.005;
+        let factor = square.powf(0.5 * grading);
+        let exponent = (at / self.vt_recombination).exp();
+        let current = self.isr * (exponent - 1.0);
+        let slope = if v > floor {
+            let factor_slope = -grading * u / potential * factor / square;
+            self.isr * exponent / self.vt_recombination * factor + current * factor_slope
+        } else {
+            0.0
+        };
+        (current * factor, slope)
+    }
+
+    /// The tunnelling current `-j (exp(-v / ntun vt) - 1)` and its slope.
+    fn tunnelling(&self, v: f64, saturation: f64) -> (f64, f64) {
+        if saturation == 0.0 {
+            return (0.0, 0.0);
+        }
+        let exponent = (-v / self.vt_tunnel).exp();
+        (
+            -saturation * (exponent - 1.0),
+            saturation * exponent / self.vt_tunnel,
+        )
+    }
+
+    /// The bottom junction's current and slope at `v`: ideal, recombination
+    /// and tunnelling, under the forward or reverse knee (eq. 7.3).
+    pub fn bottom_current(&self, v: f64) -> (f64, f64) {
+        let ideal = self.ideal(v, self.is_bottom, self.vt);
+        let recombination = self.recombination(v);
+        let tunnel = self.tunnelling(v, self.tunnel_bottom);
+        let sum = (
+            ideal.0 + recombination.0 + tunnel.0,
+            ideal.1 + recombination.1 + tunnel.1,
+        );
+        if v < -3.0 * self.vt {
+            knee(sum, self.ikr)
+        } else if v > 0.0 {
+            knee(sum, self.ikf)
+        } else {
+            sum
+        }
+    }
+
+    /// The sidewall's current and slope at `v`, the voltage of its junction.
+    /// Beyond breakdown the ideal part is there only on a sidewall with `ns`
+    /// and without series resistance of its own.
+    pub fn side_current(&self, v: f64) -> (f64, f64) {
+        let breaks_down = self.separate_side && self.rsw == 0.0;
+        let ideal = if self.is_side != 0.0 && (breaks_down || v >= -self.breakdown) {
+            self.ideal(v, self.is_side, self.vt_side)
+        } else {
+            (0.0, 0.0)
+        };
+        let tunnel = self.tunnelling(v, self.tunnel_side);
+        let sum = (ideal.0 + tunnel.0, ideal.1 + tunnel.1);
+        if v > 0.0 {
+            knee(sum, self.ikp)
+        } else {
+            sum
+        }
+    }
+
+    /// The charge across the bottom junction at `v` and the capacitance:
+    /// depletion, transit-time diffusion `tt * I` and overlap, and the
+    /// sidewall's where it shares the junction. A sidewall behind its own
+    /// resistance stores no diffusion charge.
     pub fn charge(&self, v: f64) -> (f64, f64) {
-        let (bottom, side) = (self.bottom.evaluate(v), self.side.evaluate(v));
-        let mut q = bottom.0 + side.0 + self.overlap * v;
-        let mut c = bottom.1 + side.1 + self.overlap;
+        let bottom = self.bottom.evaluate(v);
+        let mut q = bottom.0 + self.overlap * v;
+        let mut c = bottom.1 + self.overlap;
+        let shared = self.rsw == 0.0;
+        if shared {
+            let side = self.side.evaluate(v);
+            q += side.0;
+            c += side.1;
+        }
         if self.tt != 0.0 {
-            let (i, g) = self.current(v);
+            let (mut i, mut g) = self.bottom_current(v);
+            if shared {
+                let side = self.side_current(v);
+                i += side.0;
+                g += side.1;
+            }
             q += self.tt * i;
             c += self.tt * g;
         }
@@ -352,4 +492,14 @@ impl Scaled {
             || self.tt != 0.0
             || self.overlap != 0.0
     }
+}
+
+/// High injection above the knee current `knee`, zero for none.
+fn knee((i, g): (f64, f64), knee: f64) -> (f64, f64) {
+    if knee == 0.0 {
+        return (i, g);
+    }
+    let s = (i.abs() / knee).sqrt();
+    let divisor = 1.0 + s;
+    (i / divisor, g * (1.0 + 0.5 * s) / (divisor * divisor))
 }

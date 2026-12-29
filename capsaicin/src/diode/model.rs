@@ -63,6 +63,7 @@ parameters! {
     "cjp" | "cjsw", "fc", "fcs", "m" | "mj", "mjsw", "vj" | "pb", "php" | "vjsw", "tt",
     "eg", "xti", "tnom" | "tref", "trs" | "trs1", "trs2", "tm1", "tm2", "ttt1", "ttt2",
     "tlev", "tlevc", "gap1", "gap2", "cta" | "ctc", "ctp", "tpb", "tphp", "tcv" | "tbv1",
+    "isr", "nr", "jtun", "jtunsw", "ntun", "xtitun", "keg", "rsw", "kf", "af",
     "area", "pj", "w", "l", "lm", "lp", "wm", "wp", "xom", "xoi", "xm", "xp", "xw",
 }
 
@@ -115,6 +116,23 @@ const LEVEL_3: [&str; 11] = [
 
 /// A diode `.model` card: `level` 1 (the default) or 3.
 ///
+/// Every value must be finite. Recombination, tunnelling, sidewall
+/// resistance and noise take:
+///
+/// | Parameter | Default | Accepted |
+/// |---|---|---|
+/// | `isr` | 0 | `>= 0` |
+/// | `nr` | 2 | `> 0` |
+/// | `jtun`, `jtunsw` | 0 | `>= 0` |
+/// | `ntun` | 30 | `> 0` |
+/// | `xtitun` | 3 | any |
+/// | `keg` | 1 | any |
+/// | `rsw` | none | `>= 0` |
+/// | `kf`, `af` | 0, 1 | any; no effect on DC, AC or transient |
+///
+/// `rsw` acts only on a card with `ns`, and given as 0 there it removes the
+/// sidewall, as in the oracle (`docs/diode.md`).
+///
 /// ```
 /// use capsaicin::diode::{DiodeError, Model};
 ///
@@ -122,8 +140,8 @@ const LEVEL_3: [&str; 11] = [
 /// assert_eq!(model.get("cjo"), Some(2e-12));
 /// assert_eq!(model.get("bv"), Some(7.0));
 /// assert_eq!(
-///     Model::new([("jtun", 1e-6)]),
-///     Err(DiodeError::UnsupportedParameter("jtun".into()))
+///     Model::new([("vp", 0.1)]),
+///     Err(DiodeError::UnsupportedParameter("vp".into()))
 /// );
 /// # Ok::<(), DiodeError>(())
 /// ```
@@ -152,11 +170,12 @@ impl Model {
         }
         for &(name, value) in &model.0 .0 {
             let valid = match name {
-                "is" | "n" | "ns" | "nbv" | "bv" | "vj" | "php" | "xom" | "xoi" | "area" => {
-                    value > 0.0
-                }
+                "is" | "n" | "ns" | "nbv" | "bv" | "vj" | "php" | "xom" | "xoi" | "area" | "nr"
+                | "ntun" => value > 0.0,
                 "jsw" | "rs" | "ibv" | "ikf" | "ikr" | "ikp" | "cjo" | "cjp" | "tt" | "pj"
-                | "w" | "l" | "lm" | "lp" | "wm" | "wp" => value >= 0.0,
+                | "w" | "l" | "lm" | "lp" | "wm" | "wp" | "isr" | "jtun" | "jtunsw" | "rsw" => {
+                    value >= 0.0
+                }
                 "fc" | "fcs" => (0.0..=0.95).contains(&value),
                 "m" | "mjsw" => (0.0..1.0).contains(&value),
                 "eg" => value >= 0.1,

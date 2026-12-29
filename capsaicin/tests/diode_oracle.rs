@@ -20,7 +20,13 @@
 //! | `tran_rectifier` voltages, currents | `1e-3` | `5e-4` V, `5e-5` A |
 //! | `tran_ringdown` voltages, currents | `1e-3` | `3e-3` V, `2e-5` A |
 //! | `tran_clamp` voltages, currents | `1e-3` | `1e-4` V, `2e-6` A |
-//! | operating-point and AC current of a lane with `rs` | `1e-6` | round-off of the series resistance, at least `5e-16` A (`series_floor`) |
+//! | `tran_switching` voltages, currents | `1e-3` | `4e-3` V, `1e-5` A |
+//! | `tran_sidewall` voltages, currents | `1e-3` | `2e-3` V, `5e-6` A |
+//! | operating-point and AC current of a lane with `rs` or `rsw` | `1e-6` | round-off of the series resistance, at least `5e-16` A (`series_floor`) |
+//!
+//! The AC current of a lane with recombination is compared after adding the
+//! oracle's excess conductance (`oracle_excess`): its slope is not the
+//! derivative of its own current (`docs/diode.md`).
 //!
 //! Regenerate with `tests/diode_decks/update_expected.sh`; compare with a
 //! live oracle by
@@ -46,18 +52,98 @@ const ATOL: f64 = 1e-18;
 /// The floor of a lane with series resistance, whose current is a difference
 /// of two node voltages over the resistance: round-off of the voltage across
 /// it, in either simulator. It is `5e-16` A, or 16 units in the last place
-/// of the largest voltage, at least 1 V, over the resistance `rs / area`.
+/// of the largest voltage, at least 1 V, over the smaller of the resistances
+/// `rs / area` and `rsw / pj`.
 fn series_floor(deck: &Deck, lane: usize, volts: f64) -> Option<f64> {
     let (model, instance) = &deck.lanes[lane];
-    let rs = model.get("rs").filter(|&rs| rs > 0.0)?;
+    let m = instance.get("m").unwrap_or(1.0);
+    let scale = |name: &str| instance.get(name).or(model.get(name)).map(|x| x * m);
+    let resistance = [
+        ("rs", scale("area").unwrap_or(m)),
+        ("rsw", scale("pj").unwrap_or(0.0)),
+    ]
+    .iter()
+    .filter_map(|&(name, scale)| {
+        let r = model.get(name).filter(|&r| r > 0.0)?;
+        (scale > 0.0).then_some(r / scale)
+    })
+    .reduce(f64::min)?;
+    Some(5e-16_f64.max(16.0 * f64::EPSILON * volts.abs().max(1.0) / resistance))
+}
+
+/// What the oracle's small-signal junction admittance of lane `lane` has over
+/// the derivative, at the junction voltage `v` with the source current
+/// `current`: `(g, c)` in siemens and farads, `None` for none.
+///
+/// The oracle's recombination current is `isr (e - 1) K(v)` with
+/// `K = s^(m/2)`, `s = u^2 + 0.005`, `u = 1 - v / vj`. Its conductance takes
+/// `dK/dv` to be `-m u s^(m-1)`; the derivative is `-(m / vj) u s^(m/2-1)`.
+/// Its diffusion capacitance is `tt` times its conductance.
+///
+/// Written for what the recombination decks use: `tlev` 0 or 1, `tnom` 27 C,
+/// no `tm1`, no drawn geometry, and no sidewall current under a forward knee.
+fn oracle_excess(deck: &Deck, lane: usize, v: f64, current: f64) -> Option<(f64, f64)> {
+    let (model, instance) = &deck.lanes[lane];
+    let isr = model.get("isr").filter(|&isr| isr > 0.0)?;
+    let value = |name: &str, default: f64| model.get(name).unwrap_or(default);
+    assert!(value("tlev", 0.0) < 2.0 && value("tnom", 27.0) == 27.0);
+    assert!(model.get("tm1").is_none() && instance.get("w").is_none());
+    let thermal = |t: f64| 1.38064852e-23 * t / 1.6021766208e-19;
+    let tnom = 300.15;
+    let t = instance.get("temp").unwrap_or(27.0) + 273.15;
+    let vt = thermal(t);
+    if v <= -3.0 * value("n", 1.0) * vt {
+        return None;
+    }
     let area = instance.get("area").or(model.get("area")).unwrap_or(1.0)
         * instance.get("m").unwrap_or(1.0);
-    Some(5e-16_f64.max(16.0 * f64::EPSILON * volts.abs().max(1.0) * area / rs))
+    let nr = value("nr", 2.0);
+    let eg = value("eg", 1.11);
+    let log_factor = eg / thermal(tnom) - eg / vt + value("xti", 3.0) * (t / tnom).ln();
+    let isr = isr * area * (log_factor / nr).exp();
+    let m = value("m", 0.5);
+    let mut vj = value("vj", 1.0);
+    if value("tlevc", 0.0) == 0.0 {
+        // Eq. 7.12 from 300.15 K.
+        let gap = |t: f64| 1.16 - 7.02e-4 * t * t / (t + 1108.0);
+        vj = vj * t / tnom - vt * (3.0 * (t / tnom).ln() + gap(tnom) / thermal(tnom) - gap(t) / vt);
+    }
+    let u = 1.0 - v / vj;
+    let s = u * u + 0.005;
+    let excess = isr * ((v / (nr * vt)).exp() - 1.0);
+    let excess = excess * -m * u * (s.powf(m - 1.0) - s.powf(0.5 * m - 1.0) / vj);
+    let knee = value("ikf", 0.0) * area;
+    let knee = if v > 0.0 && knee > 0.0 {
+        assert!(model.get("jsw").is_none());
+        // The knee reads the current before it: `x = sqrt(I / ik)` from the
+        // source's `ik x^2 / (1 + x)`, which carries gmin on top.
+        let a = (-current - 1e-12 * v).abs() / knee;
+        let x = 0.5 * (a + (a * a + 4.0 * a).sqrt());
+        (1.0 + 0.5 * x) / ((1.0 + x) * (1.0 + x))
+    } else {
+        1.0
+    };
+    Some((excess * knee, excess * knee * value("tt", 0.0)))
+}
+
+/// The source current the oracle reports for one whose current here is
+/// `ours`: the excess junction admittance, behind the series resistance `rs`.
+fn with_excess(ours: (f64, f64), excess: (f64, f64), omega: f64, rs: f64) -> (f64, f64) {
+    // `y / (1 - k y)`, for a complex `y` and a real `k`.
+    let through = |(a, b): (f64, f64), k: f64| {
+        let (c, d) = (1.0 - k * a, -k * b);
+        let norm = c * c + d * d;
+        ((a * c + b * d) / norm, (b * c - a * d) / norm)
+    };
+    let junction = through((-ours.0, -ours.1), rs);
+    let sum = (junction.0 + excess.0, junction.1 + omega * excess.1);
+    let admittance = through(sum, -rs);
+    (-admittance.0, -admittance.1)
 }
 
 /// Each transient deck: its tolerance for voltages and for currents, as
 /// `(atol, rtol)`.
-const TRANSIENT: [(&str, Tolerance, Tolerance); 3] = [
+const TRANSIENT: [(&str, Tolerance, Tolerance); 6] = [
     // Peaks of 4 V and 5 mA. The current error is inside the first step,
     // where the capacitive current starts from zero.
     (
@@ -70,6 +156,27 @@ const TRANSIENT: [(&str, Tolerance, Tolerance); 3] = [
         "tran_ringdown",
         Tolerance::new(3e-3, 1e-3),
         Tolerance::new(2e-5, 1e-3),
+    ),
+    // A -4 V to 3 V edge in 5 ns into recombination and tunnelling. The
+    // error is at the edges and falls with the time step: under 0.6 mV at
+    // `tmax = 2.5 ps` against the deck's 500 ps.
+    (
+        "tran_switching",
+        Tolerance::new(4e-3, 1e-3),
+        Tolerance::new(1e-5, 1e-3),
+    ),
+    // The same edge into a sidewall behind its own resistance: the oracle's
+    // two plain diodes, then the one `rsw` card (`tran_sidewall.rsw`)
+    // against the same reference.
+    (
+        "tran_sidewall",
+        Tolerance::new(2e-3, 1e-3),
+        Tolerance::new(5e-6, 1e-3),
+    ),
+    (
+        "tran_sidewall.rsw",
+        Tolerance::new(2e-3, 1e-3),
+        Tolerance::new(5e-6, 1e-3),
     ),
     // Peaks of 9 V and 3 mA.
     (
@@ -125,7 +232,23 @@ fn compare_static(name: &str, deck: &Deck, expected: &str) -> Vec<String> {
                 .position(|&f| f == frequency)
                 .unwrap();
             let current = ac.signal(&format!("i({source})")).unwrap()[point];
-            (vec![current.re, current.im], values)
+            let lane = deck.sources.iter().position(|s| s == source).unwrap();
+            let junction = &deck.junctions[lane];
+            let v = op.node_voltage(junction).unwrap();
+            let amps = op.branch_current(source).unwrap();
+            let ours = (current.re, current.im);
+            let ours = match oracle_excess(deck, lane, v, amps) {
+                Some(excess) => {
+                    let (model, instance) = &deck.lanes[lane];
+                    let area = instance.get("area").or(model.get("area")).unwrap_or(1.0)
+                        * instance.get("m").unwrap_or(1.0);
+                    let rs = model.get("rs").unwrap_or(0.0) / area;
+                    let omega = std::f64::consts::TAU * frequency;
+                    with_excess(ours, excess, omega, rs)
+                }
+                None => ours,
+            };
+            (vec![ours.0, ours.1], values)
         };
         let lane = deck.sources.iter().position(|s| s == source).unwrap();
         let atol = series_floor(deck, lane, deck.volts[lane]).unwrap_or(ATOL);
@@ -257,8 +380,9 @@ fn transient_decks_match_the_oracle() {
     let print = std::env::var_os("CAPSAICIN_TRAN_PRINT_DEVIATION").is_some();
     let mut failed = Vec::new();
     for (name, voltage, current) in TRANSIENT {
-        let deck = read(&decks_dir().join(format!("{name}.sp"))).unwrap();
-        let path = decks_dir().join(format!("{name}.raw"));
+        let (stem, extension) = name.split_once('.').unwrap_or((name, "sp"));
+        let deck = read(&decks_dir().join(format!("{stem}.{extension}"))).unwrap();
+        let path = decks_dir().join(format!("{stem}.raw"));
         let reference = raw::read_file(&path).unwrap_or_else(|e| {
             panic!(
                 "{name}: cannot read {}: {e}; run tests/diode_decks/update_expected.sh",
@@ -308,11 +432,12 @@ fn transient_decks_match_the_oracle() {
 }
 
 /// The canonical names of every parameter the diode accepts.
-const MODEL_PARAMETERS: [&str; 52] = [
+const MODEL_PARAMETERS: [&str; 62] = [
     "level", "is", "jsw", "n", "ns", "rs", "bv", "ibv", "nbv", "ikf", "ikr", "ikp", "cjo", "cjp",
     "fc", "fcs", "m", "mjsw", "vj", "php", "tt", "eg", "xti", "tnom", "trs", "trs2", "tm1", "tm2",
     "ttt1", "ttt2", "tlev", "tlevc", "gap1", "gap2", "cta", "ctp", "tpb", "tphp", "tcv", "area",
-    "pj", "w", "l", "lm", "lp", "wm", "wp", "xom", "xoi", "xm", "xp", "xw",
+    "pj", "w", "l", "lm", "lp", "wm", "wp", "xom", "xoi", "xm", "xp", "xw", "isr", "nr", "jtun",
+    "jtunsw", "ntun", "xtitun", "keg", "rsw", "kf", "af",
 ];
 const INSTANCE_PARAMETERS: [&str; 11] = [
     "area", "pj", "w", "l", "lm", "lp", "wm", "wp", "m", "temp", "dtemp",

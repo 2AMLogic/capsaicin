@@ -28,6 +28,9 @@ pub struct Deck {
     /// The frequencies of the `* freq:` line.
     pub frequencies: Vec<f64>,
     pub tran: Option<(Tran, Sources)>,
+    /// The anode side of each lane's bottom junction: the internal node of a
+    /// lane with series resistance, the anode otherwise.
+    pub junctions: Vec<String>,
     /// Each lane's card and instance line.
     pub lanes: Vec<(Model, Instance)>,
 }
@@ -288,11 +291,11 @@ pub fn read(path: &Path) -> Result<Deck, String> {
         .collect();
     let block = block(&lanes, environment);
     let internal: Vec<String> = diodes.iter().map(|d| format!("{}#internal", d.0)).collect();
+    let mut junctions = Vec::new();
     for (lane, (name, anode, cathode, _, _)) in diodes.iter().enumerate() {
-        circuit.nonlinear(
-            name,
-            block.connections(lane, anode, cathode, &internal[lane]),
-        );
+        let nodes = block.connections(lane, anode, cathode, &internal[lane]);
+        junctions.push(nodes[2].clone());
+        circuit.nonlinear(name, nodes);
     }
     let assembly = circuit.assemble().unwrap();
     let instances = diodes
@@ -311,6 +314,7 @@ pub fn read(path: &Path) -> Result<Deck, String> {
         volts,
         frequencies,
         tran,
+        junctions,
         lanes,
     })
 }
