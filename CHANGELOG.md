@@ -28,6 +28,10 @@ changed, and why it matters. The format is set out in
   reverse operation down to a drain bias of -10 V, where the drain junction
   conducts behind the wrapper's resistors. The comparison stopped at -0.5 V
   before (#120).
+- Every bin of the seven binned sky130 devices is compared with ngspice at
+  a forward body bias of 0.5 V, with the junction currents and conductances,
+  at five corners and at -40 and 125 °C. The comparison stopped at 0.35 V
+  before (#120).
 - The pinned gf180mcu 5 V and `_dss` FETs are compared with ngspice at a
   forward body bias of 0.5 V, junction currents included, across five
   corners and three temperatures. The comparison stopped at 0.3 V before
