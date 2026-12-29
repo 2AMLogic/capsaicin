@@ -67,11 +67,30 @@ fn execute_freshly_emitted_devices() {
     ] {
         fs::write(fixtures.join(name), contents).unwrap();
     }
+    // A module long enough to be split, whose device type is named `Box` as
+    // the standard library's is.
+    fs::write(
+        fixtures.join("box.va"),
+        format!(
+            "module box(p, n);
+               inout p, n;
+               electrical p, n;
+               analog begin : evaluate
+                 real x;
+                 x = V(p, n);
+                 {}
+                 I(p, n) <+ x + ddt(x);
+               end
+             endmodule\n",
+            "x = x + 1.0;\n".repeat(2048)
+        ),
+    )
+    .unwrap();
     // Both the include path and define are required to read these modules.
     let source = "test's\nmodels.va";
     fs::write(
         project.join(source),
-        "`ifdef TEST_MODELS\n`include \"models.va\"\n`endif\n",
+        "`ifdef TEST_MODELS\n`include \"models.va\"\n`include \"box.va\"\n`endif\n",
     )
     .unwrap();
 
@@ -151,6 +170,7 @@ fn execute_freshly_emitted_devices() {
         ("simparam_required", "simparam_required"),
         ("simparam_named", "simparam_named"),
         ("simparam_edited", "simparam_edited"),
+        ("box", "boxed"),
     ] {
         let mut command = cargo();
         command
@@ -163,6 +183,11 @@ fn execute_freshly_emitted_devices() {
             command.args(["-Ifixtures", "-DTEST_MODELS"]);
         }
         let code = String::from_utf8(run(command.arg(source))).unwrap();
+        if module == "box" {
+            // The allocation test must exercise both sets of part methods.
+            assert!(code.contains("fn evaluate_part1("));
+            assert!(code.contains("fn evaluate_charge_part1("));
+        }
         let invocation = code
             .lines()
             .find(|line| line.starts_with("//! cargo run "))
@@ -188,6 +213,11 @@ capsaicin-verilog-a-devices = {{ path = {:?} }}
     );
     fs::write(project.join("Cargo.toml"), manifest).unwrap();
     fs::copy(root.join("Cargo.lock"), project.join("Cargo.lock")).unwrap();
+    fs::copy(
+        root.join("capsaicin/tests/counting/mod.rs"),
+        src.join("counting.rs"),
+    )
+    .unwrap();
     fs::write(src.join("lib.rs"), include_str!("compiled/checks.rs")).unwrap();
     run(cargo().args(["test", "--offline", "--lib"]));
     fs::remove_dir_all(project).unwrap();

@@ -1170,12 +1170,12 @@ lines 753 and 758, and `mosvar.va` one.
 control tasks and `$port_connected` lower (#549): of the 25 diagnostics
 `r3_cmc.va` gave at `2fc1b5a`, the 19 that were `$warning` (11), `$error`
 (7), `$port_connected` (1) and of the 2 of `mosvar.va` the one that was
-`$finish` are gone, and no diagnostic took their place. What remains is
-out of that issue's scope was `$simparam` in a parameter default
-(`invalid_declaration`, four in R3_CMC) and contributions that fix a branch
-potential or the flow read of such a branch (`implicit_equation`: two in
-R3_CMC, one in MOSVAR); [`pdk-models.md`](pdk-models.md) section 6 lists
-what is left now. The files are not committed, so CI cannot check
+`$finish` are gone, and no diagnostic took their place. What remained,
+out of that issue's scope, was `$simparam` in a parameter default
+(`invalid_declaration`, four in R3_CMC, accepted since #564) and
+contributions that fix a branch potential or the flow read of such a branch
+(`implicit_equation`: two in R3_CMC, one in MOSVAR);
+[`pdk-models.md`](pdk-models.md) section 6 lists what is left now. The files are not committed, so CI cannot check
 this; the commands, from a checkout of that revision, are
 
 ```sh
@@ -2174,8 +2174,8 @@ comparison and removes the crate; CI runs it with `--check`.
 - **It emits with no diagnostic and no refusal.** From the checkout
   `tools/oracle/osdi --source` provides, with `psp103/` and `mosvar/` as
   its include paths and no define but the preprocessor's own, the `emit`
-  example writes about 141,000 lines, 7.4 MB, which `rustfmt` lays out as
-  156,778 lines.
+  example writes about 197,000 lines, 9.6 MB, which `rustfmt` lays out as
+  214,929 lines.
   No construct of the module reaches a refusal of "What is
   refused" above.
 - **The header names where the block comes from.** For a model whose
@@ -2196,18 +2196,21 @@ comparison and removes the crate; CI runs it with `--check`.
   `rustfmt.toml` above the working directory applies. `--check` generates
   a second block from a copy of the source in another directory and fails
   on a difference in the bytes.
-- **What the command sets for itself.** `rustfmt` overflows the default
-  8 MB stack on the file and runs with an unlimited one. rustc does not
-  finish the file with debug information on: with `line-tables-only` it
-  ran a quarter of an hour and died with a segmentation fault, where the
-  dev profile with debug information off compiles the crate in about
-  25 s. So the crate is built that way, unoptimized, and the
+- **What the command sets for itself.** The crate is built on the dev
+  profile with debug information off, the quickest of its builds; the
   environment's `CARGO_PROFILE_DEV_DEBUG` and `CARGO_PROFILE_TEST_DEBUG`,
-  which override the profile of a manifest, are set to `0`. An optimized
-  build does not complete in practice either (#550): with
-  `opt-level = 3` the kernel's OOM killer ended rustc at 57 GB of resident
-  memory after 2 min 23 s, on an `evaluate` of about 100,000 lines. The
-  comparison makes no speed claim.
+  which override the profile of a manifest, are set to `0`. The block also
+  builds optimized and with debug information
+  ([`profile/psp-compile.md`](profile/psp-compile.md)). The comparison makes
+  no speed claim.
+- **Long methods are cut.** `evaluate` and `evaluate_charge` of this module
+  are too long for rustc as one function each, so the emitter writes each as
+  a sequence of `#[inline(never)]` methods that pass values through arrays
+  ([`profile/psp-compile.md`](profile/psp-compile.md)). Each split method
+  reserves its arrays in thread-local storage. Current and charge evaluation
+  can reuse them across lanes and calls without allocating, and threads
+  evaluating the same block have separate arrays. A shorter body, as of the
+  smoke devices, is one method.
 
 The comparison is `tests/psp_block/compare.rs` of
 `capsaicin-verilog-a-devices`, compiled against the crate. It builds
