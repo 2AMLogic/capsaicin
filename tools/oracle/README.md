@@ -332,12 +332,13 @@ command that writes the file again, and carries the notice block each source
 file opens with and the CMC in-code statement of the release notes, which the
 code files do not hold.
 
-The command succeeds from a default shell because it sets what the block
-needs itself: `rustfmt` overflows the default 8 MB stack on the 7 MB file
-and runs with an unlimited one, and rustc does not finish the file with
-debug information on or optimized ([#550](https://github.com/2AMLogic/capsaicin/issues/550)),
-so the crate is built on the dev profile with debug information off,
-unoptimized, whatever the environment's `CARGO_PROFILE_*_DEBUG` says.
+The crate is built on the dev profile with debug information off,
+unoptimized, whatever the environment's `CARGO_PROFILE_*_DEBUG` says: that is
+the quickest of its builds and the comparison needs no other. The block also
+builds optimized and with debug information, because the emitter writes its
+long methods as several
+([`docs/profile/psp-compile.md`](../../docs/profile/psp-compile.md) records
+what each build costs).
 `--check` generates the block a
 second time from a copy of the source in another directory and fails on a
 difference in the bytes, checks the header, and fails on a generated block
@@ -349,9 +350,8 @@ compiled against the crate: the fifteen currents of
 [`expected/psp103.txt`](expected/psp103.txt), and the block held to itself,
 in its charge conservation, its derivatives against finite differences and
 its lanes against single instances. Each check prints the largest difference
-it saw; [`docs/verilog-a.md`](../../docs/verilog-a.md) records one run. No
-optimized build of the block completes in practice, so the comparison makes
-no speed claim.
+it saw; [`docs/verilog-a.md`](../../docs/verilog-a.md) records one run.
+Nothing is timed, so the comparison makes no speed claim.
 
 ## Licence
 

@@ -49,6 +49,10 @@ changed, and why it matters. The format is set out in
 
 ### Fixed
 
+- The block of a large Verilog-A module, such as PSP's, builds with debug
+  information and optimized: the emitter writes a long `evaluate` and
+  `evaluate_charge` as several methods, where rustc overflowed its stack or
+  ran out of memory on one (#550).
 - The licence gate runs on pull requests and on pushes to `main` only, so a
   branch with a pull request no longer runs it twice (#57).
 - The OSDI licence page no longer fails the copyleft-notice scan: it records

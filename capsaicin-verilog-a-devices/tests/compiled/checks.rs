@@ -1,6 +1,9 @@
 //! Compiled with the freshly emitted devices by the integration test.
 pub use capsaicin_verilog_a_devices::support;
 
+#[cfg(test)]
+mod counting;
+
 pub mod angle;
 pub mod binding;
 pub mod bypass;
@@ -33,6 +36,7 @@ pub mod count_check;
 pub mod carried_probe;
 pub mod discarded_sum;
 pub mod body_only;
+pub mod boxed;
 pub mod called;
 pub mod formal_initializer;
 pub mod local_lifetime;
@@ -327,6 +331,34 @@ fn signed_terminal_currents_and_conductances_keep_the_residual() {
         &parameters,
         Constants::LRM,
     );
+}
+
+#[test]
+fn split_current_and_charge_evaluate_without_allocating() {
+    let instance = boxed::BoxInstance::bind(300.0, &[]).unwrap();
+    let block = boxed::Box::from_instances(&[instance]).unwrap();
+    // Each worker shares the block and supplies its own voltage and outputs.
+    std::thread::scope(|scope| {
+        for bias in [-1.0, 1.0] {
+            let block = &block;
+            scope.spawn(move || {
+                let mut out = Linearized::new(2, 1);
+                let mut charges = Charges::new(2, 1);
+                for voltage in [bias, 2.0 * bias] {
+                    let v = [voltage, 0.0];
+                    let (_, current_allocs) =
+                        counting::counted(|| block.evaluate(&v, 0.0, &mut out));
+                    let (_, charge_allocs) =
+                        counting::counted(|| block.evaluate_charge(&v, &mut charges));
+                    assert_eq!((current_allocs, charge_allocs), (0, 0));
+                    assert_eq!(out.current(0, 0), 2048.0 + voltage);
+                    assert_eq!(charges.charge(0, 0), 2048.0 + voltage);
+                    assert_eq!(out.conductance(0, 0, 0), 1.0);
+                    assert_eq!(charges.capacitance(0, 0, 0), 1.0);
+                }
+            });
+        }
+    });
 }
 
 #[test]
