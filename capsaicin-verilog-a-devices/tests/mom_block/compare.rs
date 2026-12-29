@@ -202,15 +202,21 @@ fn repo_file(relative: &str) -> String {
 
 /// The oracle's numbers, by vector and index.
 fn expected(model: &Model) -> HashMap<(String, usize), f64> {
-    repo_file(&format!("tools/oracle/expected/{}.txt", model.name))
-        .lines()
+    parse_expected(&repo_file(&format!(
+        "tools/oracle/expected/{}.txt",
+        model.name
+    )))
+}
+
+/// The numbers of an expected file's text. A nonfinite one is refused.
+fn parse_expected(text: &str) -> HashMap<(String, usize), f64> {
+    text.lines()
         .filter(|line| line.contains('\t'))
         .map(|line| {
             let fields: Vec<&str> = line.split('\t').collect();
-            (
-                (fields[0].to_owned(), fields[1].parse().unwrap()),
-                fields[2].parse().unwrap(),
-            )
+            let number: f64 = fields[2].parse().unwrap();
+            assert!(number.is_finite(), "nonfinite sample: {line}");
+            ((fields[0].to_owned(), fields[1].parse().unwrap()), number)
         })
         .collect()
 }
@@ -219,6 +225,13 @@ fn value(expected: &HashMap<(String, usize), f64>, vector: &str, index: usize) -
     *expected
         .get(&(vector.to_owned(), index))
         .unwrap_or_else(|| panic!("no {vector}[{index}] in the expected file"))
+}
+
+/// The larger of `worst` and `error`. A NaN compares false with everything,
+/// so a nonfinite error is refused rather than dropped from the maximum.
+fn larger(worst: f64, error: f64) -> f64 {
+    assert!(error.is_finite(), "nonfinite error: {error}");
+    worst.max(error)
 }
 
 /// The circuit nodes of one instance's terminals: the ports as given, then a
@@ -315,7 +328,7 @@ fn small_signal(model: &Model, block: &dyn Block) -> (f64, Vec<f64>) {
     for element in &elements {
         let got = op.branch_current(element).unwrap();
         let want = value(&expected, &format!("dc:i({element})"), 0);
-        dc = dc.max((got - want).abs() / (DC_RELTOL * want.abs() + DC_ABSTOL));
+        dc = larger(dc, (got - want).abs() / (DC_RELTOL * want.abs() + DC_ABSTOL));
     }
     let mut analysis = AcAnalysis::around(&op).unwrap();
     let result = analysis.sweep(&FREQUENCIES).unwrap();
@@ -329,7 +342,7 @@ fn small_signal(model: &Model, block: &dyn Block) -> (f64, Vec<f64>) {
                     let im = value(&expected, &format!("ac:i({element}).im"), point);
                     (got.re - re).hypot(got.im - im) / re.hypot(im)
                 })
-                .fold(0.0, f64::max)
+                .fold(0.0, larger)
         })
         .collect();
     (dc, ac)
@@ -409,6 +422,7 @@ fn transient(model: &Model) -> f64 {
                 let along = (time - t0) / (t1 - t0);
                 let got = signal[after - 1] + along * (signal[after] - signal[after - 1]);
                 let share = (got - want).abs() / scale;
+                assert!(share.is_finite(), "nonfinite error in {there} at {time:e} s");
                 if share > worst {
                     worst = share;
                     at = format!("{there} at {time:e} s, peak {scale:e}");
@@ -503,6 +517,18 @@ fn without_its_inductance_cmomi_misses_the_oracle() {
     println!("cap_cmomi without inductance: AC differences by frequency {ac:?}");
     assert!(dc <= 1.0, "the inductance has no part in DC: {dc:e}");
     assert!(ac[FREQUENCIES.len() - 1] > AC_RELTOL, "{ac:?}");
+}
+
+#[test]
+#[should_panic(expected = "nonfinite sample")]
+fn a_nonfinite_oracle_sample_is_refused() {
+    parse_expected("dc:i(vp1)\t0\tNaN");
+}
+
+#[test]
+#[should_panic(expected = "nonfinite error")]
+fn a_nonfinite_error_is_not_dropped_from_the_maximum() {
+    [1.0, f64::NAN].into_iter().fold(0.0, larger);
 }
 
 #[test]

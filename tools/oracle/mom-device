@@ -23,15 +23,15 @@
 # disciplines.vams is the PDK's verbatim copy of the Accellera file
 # (mosvar/discipline.h, docs/sources.md), and constants.vams is this
 # repository's own (include/constants.vams). The generated Rust is derived
-# from the sources and is never committed: each run writes its crate into a
-# new directory of its own under CAPSAICIN_ORACLE_HOME, which must lie outside
-# the repository, and removes that directory and no other, unless --keep is
-# given.
+# from the sources and is never committed: each run writes its crate and its
+# staging files into new directories of its own under CAPSAICIN_ORACLE_HOME,
+# which must lie outside the repository, and removes those directories and no
+# other; --keep leaves the crate.
 #
 # The comparison is tests/mom_block/compare.rs of capsaicin-verilog-a-devices,
 # compiled against the crate. CI runs --check in .github/workflows/oracle.yml.
 #
-#   CAPSAICIN_ORACLE_HOME   where the crate is written (default ~/.cache/capsaicin/oracle)
+#   CAPSAICIN_ORACLE_HOME   where the run writes (default ~/.cache/capsaicin/oracle)
 
 set -euo pipefail
 
@@ -116,7 +116,6 @@ generate() {
 # write_crate: the crate that holds the blocks, without the blocks themselves,
 # in a new directory.
 write_crate() {
-  mkdir -p "$ORACLE_HOME"
   CRATE=$(mktemp -d "$ORACLE_HOME/mom-device.XXXXXX")
   mkdir -p "$CRATE/src" "$CRATE/tests"
   : >"$CRATE/rustfmt.toml"
@@ -211,7 +210,10 @@ export CAPSAICIN_ORACLE_HOME=$ORACLE_HOME
 
 # CRATE is set only once this run has created it.
 CRATE=''
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/mom-device.XXXXXX")
+# The staging directory holds PDK sources and generated Rust, so it goes under
+# the validated home, not TMPDIR, which may lie inside the repository.
+mkdir -p "$ORACLE_HOME"
+WORK=$(mktemp -d "$ORACLE_HOME/mom-device-work.XXXXXX")
 # shellcheck disable=SC2317 # run by the trap
 cleanup() {
   rm -rf "${WORK:?}"

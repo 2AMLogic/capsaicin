@@ -25,6 +25,7 @@
 //! (`CONTRIBUTING.md`, the licence boundary).
 
 pub mod dc;
+mod junction;
 pub mod params;
 mod tangent;
 

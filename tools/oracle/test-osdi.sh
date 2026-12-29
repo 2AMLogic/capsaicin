@@ -225,7 +225,6 @@ holds 'the changed include is the pinned one again' cmp -s "$stale/$include" "$p
 rm "${stale:?}/${include:?}"
 pass 'osdi --source over a missing include exits 0' stale_source
 holds 'the missing include is there again' cmp -s "$stale/$include" "$psp_source/$include"
-: >"${stale:?}/${psp_dir:?}/disciplines.vams"
 for dir_key in CMOMI_DIR CMOMF_DIR; do
   mom_dir=$(sed -n "s/^$dir_key=//p" "$PIN")
   mom=$mom_dir/$(basename "$mom_dir").va
@@ -233,6 +232,7 @@ for dir_key in CMOMI_DIR CMOMF_DIR; do
   pass "osdi --source over a changed $(basename "$mom") exits 0" stale_source
   holds "the changed $(basename "$mom") is the pinned one again" cmp -s "$stale/$mom" "$psp_source/$mom"
 done
+: >"${stale:?}/${psp_dir:?}/disciplines.vams"
 pass 'osdi --source over an added file exits 0' stale_source
 holds 'the added file is gone' test ! -e "$stale/$psp_dir/disciplines.vams"
 
@@ -267,18 +267,25 @@ printed() {
 
 # compare EXPECTED GOT: non-zero when a current differs from the expected
 # file beyond its tolerance, or when the two do not hold the same vectors and
-# points. A current passes when it is within the file's relative tolerance
+# points, or when a number in either file is not finite. A current passes when it is within the file's relative tolerance
 # of the expected one, or when both are below the file's floor. It prints
 # how many currents were checked and how many were below the floor, and
 # names what differs on stderr.
 compare() {
   awk '
+    # finite: whether s is a decimal number that a double holds. A NaN would
+    # pass every tolerance comparison below.
+    function finite(s) {
+      if (s !~ /^[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?$/) return 0
+      return s + 0 <= 1.7976931348623157e308 && s + 0 >= -1.7976931348623157e308
+    }
     FNR == 1 { file++ }
     file == 1 {
       if ($1 == "reltol") { reltol = $2; next }
       if ($1 == "floor") { floor = $2; next }
       if ($0 ~ /^#/ || NF == 0) next
       if (($1 SUBSEP $2) in want) { printf "%s[%s] is expected twice\n", $1, $2 > "/dev/stderr"; status = 1 }
+      if (!finite($3)) { printf "%s[%s]: expected %s is not a finite number\n", $1, $2, $3 > "/dev/stderr"; status = 1 }
       want[$1 SUBSEP $2] = $3
       order[++points] = $1 SUBSEP $2
       next
@@ -288,6 +295,7 @@ compare() {
       key = $1 SUBSEP $2
       if (!(key in want)) { printf "the oracle printed %s[%s], which is not expected\n", $1, $2 > "/dev/stderr"; status = 1; next }
       seen[key]++
+      if (!finite($3)) { printf "%s[%s]: got %s, not a finite number\n", $1, $2, $3 > "/dev/stderr"; status = 1 }
       got[key] = $3
     }
     END {
@@ -321,6 +329,17 @@ meets() {
   local name=$1
   if out=$(compare "$2" "$3" 2>&1); then ok "$name ($out)"; else bad "$name" "$out"; fi
 }
+
+# A nonfinite number on either side is refused.
+printf 'reltol 1e-6\nfloor 1e-16\nx\t0\t1.0\n' >"$WORK/finite.expected"
+printf 'x\t0\t1.0\n' >"$WORK/finite.got"
+pass 'the comparison accepts finite numbers' compare "$WORK/finite.expected" "$WORK/finite.got"
+for bad_number in nan NaN -nan inf -inf 1e999; do
+  printf 'x\t0\t%s\n' "$bad_number" >"$WORK/nonfinite.got"
+  fail "the comparison refuses $bad_number from the oracle" compare "$WORK/finite.expected" "$WORK/nonfinite.got"
+  printf 'reltol 1e-6\nfloor 1e-16\nx\t0\t%s\n' "$bad_number" >"$WORK/nonfinite.expected"
+  fail "the comparison refuses an expected $bad_number" compare "$WORK/nonfinite.expected" "$WORK/finite.got"
+done
 
 mkdir -p "$WORK/run"
 pass 'the PSP deck runs through the oracle' results psp103 PSP103_OSDI "$psp_osdi" "$WORK/run"
@@ -391,11 +410,13 @@ record_mom() {
   } >"$EXPECTED/$1.txt"
 }
 
-for deck in cap_cmomi cap_cmomf; do
+# Each deck with its placeholder, spelled out: macOS's Bash 3.2 has no ${x^^}.
+for pair in cap_cmomi:CAP_CMOMI_OSDI cap_cmomf:CAP_CMOMF_OSDI; do
+  deck=${pair%:*}
   pass "osdi --path $deck exits 0" "$OSDI" --path "$deck"
   mom_osdi=$out
   holds "--path $deck is the file --version named" test "$mom_osdi" = "$(model_path "$deck")"
-  pass "the $deck deck runs through the oracle" results "$deck" "${deck^^}_OSDI" "$mom_osdi" "$WORK/run"
+  pass "the $deck deck runs through the oracle" results "$deck" "${pair#*:}" "$mom_osdi" "$WORK/run"
   printf '%s\n' "$out" | printed_mom >"$WORK/$deck.got"
   holds "the $deck deck printed numbers" test -s "$WORK/$deck.got"
   [ "$RECORD" = 0 ] || record_mom "$deck"
