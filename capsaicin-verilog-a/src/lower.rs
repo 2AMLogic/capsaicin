@@ -3215,8 +3215,18 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         };
     }
 
-    /// Conjoin a test with the enclosing path. The logical operator skips
-    /// the test when the enclosing path is inactive.
+    /// Narrows the path to where `node` is `when`, for an operand evaluated
+    /// only then; returns the path to restore.
+    fn narrow(&mut self, node: Option<NodeId>, when: bool) -> Formula {
+        let enclosing = self.path;
+        let mut formula = self.formula(node);
+        if !when {
+            formula = self.reach.not(formula);
+        }
+        self.path = self.reach.and(enclosing, formula);
+        enclosing
+    }
+
     /// When the condition `node` holds; `None` for one with no graph node.
     fn formula(&mut self, node: Option<NodeId>) -> Formula {
         match node {
@@ -3225,6 +3235,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         }
     }
 
+    /// Conjoin a test with the enclosing path. The logical operator skips
+    /// the test when the enclosing path is inactive.
     fn extend_guard(&mut self, parent: Option<NodeId>, test: NodeId, site: &Site) -> NodeId {
         match parent {
             None => test,
@@ -3408,10 +3420,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         for value in values {
             // What a function called in a later value executes is checked
             // only if no earlier value matched.
+            let path = test
+                .filter(|_| !has_analog_operator(value))
+                .map(|test| self.narrow(test.node, false));
             let number = match test.and_then(|test| test.node) {
                 Some(node) if self.calls_function(value) => self.resolve_when(node, false, value),
                 _ => self.resolve(value, None),
             };
+            self.path = path.unwrap_or(self.path);
             let equal = number
                 .and_then(|number| self.equality(written, selector, value, number, &value.site));
             test = match (test, equal) {
@@ -4083,14 +4099,16 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 let guarded = matches!(op, BinaryOp::LogicalAnd | BinaryOp::LogicalOr)
                     && self.calls_function(right)
                     && !has_analog_operator(expr);
+                let lazy = matches!(op, BinaryOp::LogicalAnd | BinaryOp::LogicalOr)
+                    && !has_analog_operator(expr);
                 let left = self.resolve(left, None);
+                let when = *op == BinaryOp::LogicalAnd;
+                let path = lazy.then(|| self.narrow(left.and_then(|left| left.node), when));
                 let right = match left.and_then(|left| left.node).filter(|_| guarded) {
-                    Some(test) => {
-                        let when = *op == BinaryOp::LogicalAnd;
-                        self.resolve_when(test, when, right)
-                    }
+                    Some(test) => self.resolve_when(test, when, right),
                     None => self.resolve(right, None),
                 };
+                self.path = path.unwrap_or(self.path);
                 let (left, right) = (left?, right?);
                 if mixed && self.refuses_truth_mix(*op, left, right, site) {
                     return None;
@@ -4101,20 +4119,34 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 let condition = self.resolve(condition, None);
                 let nonconstant = condition.is_none_or(|c| !c.constant);
                 self.conditionals += usize::from(nonconstant);
-                let test = condition.and_then(|condition| condition.node).filter(|_| {
-                    (self.calls_function(then_arm) || self.calls_function(otherwise_arm))
-                        && !has_analog_operator(expr)
+                let node = condition.and_then(|condition| condition.node);
+                let lazy = !has_analog_operator(expr);
+                let test = node.filter(|_| {
+                    lazy && (self.calls_function(then_arm) || self.calls_function(otherwise_arm))
                 });
-                let (then, otherwise) = match test {
-                    Some(test) => (
-                        self.resolve_when(test, true, then_arm),
-                        self.resolve_when(test, false, otherwise_arm),
-                    ),
-                    None => (
-                        self.resolve(then_arm, None),
-                        self.resolve(otherwise_arm, None),
-                    ),
+                // One condition for both arms, also when it has no node.
+                let enclosing = self.path;
+                let formula = if lazy {
+                    self.formula(node)
+                } else {
+                    Formula::TRUE
                 };
+                let [then, otherwise] =
+                    [(then_arm, true), (otherwise_arm, false)].map(|(arm, when)| {
+                        if lazy {
+                            let holds = if when {
+                                formula
+                            } else {
+                                self.reach.not(formula)
+                            };
+                            self.path = self.reach.and(enclosing, holds);
+                        }
+                        match test {
+                            Some(test) => self.resolve_when(test, when, arm),
+                            None => self.resolve(arm, None),
+                        }
+                    });
+                self.path = enclosing;
                 self.conditionals -= usize::from(nonconstant);
                 let (condition, then, otherwise) = (condition?, then?, otherwise?);
                 let integers = then.ty == Type::Integer && otherwise.ty == Type::Integer;
@@ -4874,6 +4906,10 @@ impl<'a, 'b> ModelRun<'a, 'b> {
 
     fn defer(&mut self, value: Access, site: &Site) -> Number {
         let node = self.model.graph.unresolved_real(site);
+        let branch = &self.model.branches[value.branch];
+        let reversed = (branch.plus, branch.minus) != (value.plus, value.minus);
+        self.reach
+            .flow_read(&self.model.graph, node, value.branch, reversed);
         self.deferred.push((node, value));
         Number::from_node(&self.model.graph, node)
     }
@@ -5634,10 +5670,10 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             // The first read that one evaluation can reach unassigned while
             // another evaluation of the same instance assigns.
             let elsewhere = variable.assigned_elsewhere;
-            let retained = variable
-                .unassigned_reads
-                .into_iter()
-                .find(|&(_, here)| self.reach.and(here, elsewhere) != Formula::FALSE);
+            let retained = variable.unassigned_reads.into_iter().find(|&(_, here)| {
+                let both = self.reach.and(here, elsewhere);
+                self.reach.satisfiable(both)
+            });
             if let Some((site, _)) = retained {
                 self.report(
                     DiagnosticKind::UnsupportedOperation,

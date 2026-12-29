@@ -1052,16 +1052,25 @@ The lowerer decides this from the conditions of the `if`, `case` and
 - A condition is **fixed for the instance** when it reads only parameters,
   `$param_given`, `$port_connected`, `$mfactor` and literals. It has the
   same truth in both evaluations. Any other condition, on a voltage,
-  `$temperature`, `$vt`, `$simparam`, a branch flow or a loop-carried
+  `$temperature`, `$vt` (whose constants the simulator supplies, so also
+  with a literal argument), `$simparam`, a branch flow or a loop-carried
   variable, can differ between them.
 - Two conditions are the same when their expressions lower to the same
   operations on the same values. `!`, `&&`, `||`, `?:`, a comparison with
   zero and the merge of an `if` are followed, so a condition that implies
   another in this boolean sense counts, and so does a guard that is
   constant through a variable (`initialized = 1; ... if (!initialized)`).
-- Comparisons are not otherwise related: `x > 2` is not known to imply
-  `x > 1`, and parameter ranges are not used. This refuses more than the
-  language requires and never less.
+  Every read of one branch flow is the same value, negated when it runs
+  against the branch.
+- A lazily evaluated operand of `?:`, `&&` or `||` is read only under its
+  condition. Where an analog operator makes all operands evaluate, it is
+  read on the enclosing path.
+- A truth value (0 or 1) compared with a literal is itself, its negation or
+  a constant, so `case` items 0 and 1 of such a selector are exhaustive.
+- An ordered comparison with a literal implies every weaker bound of the
+  same direction on the same expression: `x > 2` implies `x > 1`.
+- Conditions are not otherwise related, and parameter ranges are not used.
+  This refuses more than the language requires and never less.
 
 So a read lowers when every path to it has assigned the variable, including
 by matching conditions, by every arm of an `if` chain or by every item and

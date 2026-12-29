@@ -64,6 +64,19 @@ fn a_read_assigned_on_every_path_that_reaches_it_lowers() {
         "if (V(p,n) < 1.0) ; else y = 3.0; if (!(V(p,n) < 1.0)) I(p,n) <+ y;",
         // A flag that a voltage selects.
         "flag = 0; if (V(p,n) > 1.0) begin flag = 1; y = 3.0; end if (flag) I(p,n) <+ y;",
+        // A lazy operand is read only where its condition holds.
+        "if (V(p,n) > 0.0) y = 3.0; I(p,n) <+ (V(p,n) > 0.0 ? y : 3.0);",
+        "if (V(p,n) > 0.0) y = 3.0; I(p,n) <+ (!(V(p,n) > 0.0) ? 0.0 : y);",
+        "if (V(p,n) > 0.0) y = 3.0; if (V(p,n) > 0.0 && y > 0.0) I(p,n) <+ y;",
+        "if (!(V(p,n) <= 0.0)) y = 3.0; if (V(p,n) <= 0.0 || y > 0.0) ; I(p,n) <+ 3.0;",
+        // A selector over both values of a truth value.
+        "flag = V(p,n) > 0.0; case (flag) 0: y = 4.0; 1: y = 3.0; endcase I(p,n) <+ y;",
+        "flag = 0; if (V(p,n) > 0.0) flag = 1; if (flag == 1) y = 3.0; if (flag != 1) y = 4.0; I(p,n) <+ y;",
+        // A stronger bound implies a weaker one of the same direction.
+        "if (V(p,n) > 1.0) y = 3.0; if (V(p,n) > 1.5) I(p,n) <+ y;",
+        "if (V(p,n) >= 1.0) y = 3.0; if (1.0 < V(p,n)) I(p,n) <+ y;",
+        "flag = V(p,n); if (V(n,p) < -1.0) y = 3.0; if (V(p,n) > 1.5) I(p,n) <+ y;",
+        "if (V(p,n) < 4) y = 3.0; if (V(p,n) <= 3) I(p,n) <+ y;",
         // A varying case covering what the read selects.
         "flag = V(p,n); case (flag) 1, 2: y = 3.0; endcase case (flag) 2: I(p,n) <+ y; endcase",
     ] {
@@ -123,8 +136,18 @@ fn a_read_that_can_see_an_earlier_evaluation_is_refused() {
         ("if ($vt > 0.03) x = 3.0; I(p,n) <+ x;", "x"),
         ("if ($simparam(\"gmin\", 0.0) > 0.0) x = 3.0; I(p,n) <+ x;", "x"),
         ("other = $temperature; case (other) 300: x = 3.0; endcase I(p,n) <+ x;", "x"),
-        // Another condition than the write's: comparisons are not ordered.
-        ("if (V(p,n) > 1.0) y = 3.0; if (V(p,n) > 2.0) I(p,n) <+ y;", "y"),
+        // A weaker bound than the write's, or one of the other direction.
+        ("if (V(p,n) > 1.0) y = 3.0; if (V(p,n) > 0.0) I(p,n) <+ y;", "y"),
+        ("if (V(p,n) > 1.0) y = 3.0; if (V(p,n) >= 1.0) I(p,n) <+ y;", "y"),
+        ("if (V(p,n) > 1.0) y = 3.0; if (V(p,n) < 2.0) I(p,n) <+ y;", "y"),
+        // A lazy operand read where the write's condition can fail.
+        ("if (V(p,n) > 0.0) x = 1.0; I(p,n) <+ (V(p,n) > 0.0 ? 0.0 : x);", "x"),
+        ("if (V(p,n) > 0.0) x = 1.0; if (V(p,n) > 0.0 || x > 0.0) I(p,n) <+ 1.0;", "x"),
+        // A selector that misses a value.
+        ("flag = V(p,n) > 0.0; case (flag) 1: y = 3.0; endcase I(p,n) <+ y;", "y"),
+        ("other = V(p,n); case (other) 0: y = 4.0; 1: y = 3.0; endcase I(p,n) <+ y;", "y"),
+        // `$vt` takes its constants from each evaluation.
+        ("if ($vt(300.0) > 0.025852005) x = 2.0; I(p,n) <+ x;", "x"),
         // The same text, of a variable that changed in between.
         ("y = V(p,n); if (y > 1.0) x = 3.0; y = 2.0 * y; if (y > 1.0) I(p,n) <+ x;", "x"),
         // A parameter decides one test and a voltage the other.
@@ -136,4 +159,38 @@ fn a_read_that_can_see_an_earlier_evaluation_is_refused() {
     ] {
         refused(ITEMS, analog, name);
     }
+}
+
+#[test]
+fn every_read_of_one_branch_flow_is_one_value() {
+    let items = "electrical q; real y;";
+    for analog in [
+        "I(p,n) <+ V(p,n); if (I(p,n) > 0.0) y = 3.0; if (I(p,n) > 0.0) I(q,n) <+ y;",
+        "I(p,n) <+ V(p,n); if (I(p,n) > 0.0) y = 3.0; if (I(n,p) < 0.0) I(q,n) <+ y;",
+        "I(p,n) <+ V(p,n); if (I(p,n) != 0.0) y = 3.0; if (I(n,p) != 0.0) I(q,n) <+ y;",
+    ] {
+        Lowerer::new()
+            .lower(&common::tree(&source(items, analog)))
+            .unwrap_or_else(|diagnostics| panic!("{analog}\n{diagnostics}"));
+    }
+    refused(
+        items,
+        "I(p,n) <+ V(p,n); if (I(p,n) > 0.0) y = 3.0; if (I(n,p) > 0.0) I(q,n) <+ y;",
+        "y",
+    );
+    refused(
+        items,
+        "I(p,n) <+ V(p,n); if (I(p,n) > 0.0) y = 3.0; I(q,n) <+ y;",
+        "y",
+    );
+}
+
+#[test]
+fn a_long_chain_of_conditions_does_not_exhaust_the_stack() {
+    let mut analog = String::from("flag = V(p,n) > 0.0;\n");
+    analog += &"flag = !flag;\n".repeat(50_000);
+    analog += "if (flag) y = 3.0; if (flag) I(p,n) <+ y;";
+    Lowerer::new()
+        .lower(&common::tree(&source(ITEMS, &analog)))
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
 }

@@ -8,6 +8,9 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- Verilog-A variables assigned and read under related conditions now lower.
+  A read is refused only when an evaluation can reach it unassigned while
+  another evaluation of the same instance assigns the variable (#562).
 - Verilog-A user-defined analog functions with `input` arguments, which
   compact models such as BSIM-CMG call throughout (#548).
 - The Verilog-A front end reads and lowers `case` statements, with the
