@@ -1226,11 +1226,67 @@ command does not define, so this run says nothing about them.
 
 #### R3_CMC and MOSVAR
 
-**Status, 2026-12-29 (#563, #564).** The same front end reads `r3_cmc.va`
-and `mosvar.va` of the same revision, at
-`ihp-sg13g2/libs.tech/verilog-a/r3_cmc/` and `mosvar/`. Neither gives a
-diagnostic, and both emit. [`pdk-models.md`](pdk-models.md) section 6 has
-the commands. The files are not committed, so CI cannot check this.
+Run `tools/oracle/sg13-passives` from the repository root. It compiles
+R3_CMC 1.1.2 and MOSVAR 1.3.0 from IHP-Open-PDK
+`e73adb4045731ddec21634146d536380057f6a26` with openvaf-r and with the
+capsaicin emitter. Both Rust blocks stay outside the repository. The
+emitter carries opening line and block comments, including the IHP and
+Si2 notices. The run also attaches the R3_CMC distribution's licence and
+acknowledgment files. R3_CMC is the work of the Silicon Integration
+Initiative's Compact Model Coalition, with modifications by IHP. MOSVAR's
+developers include Arizona State University, Freescale Semiconductor and
+the Silicon Integration Initiative.
+
+The card-expansion deck binds the PDK's three typical resistor wrappers
+and two varactor geometries. Both simulators receive the same expanded
+arguments. All runs use −40, 27 and 125 °C.
+
+- **R3_CMC.** Current at ±0.1 V and its differential conductance, from
+  ngspice's transfer function and capsaicin's AC solve at zero frequency.
+  The 1 × 2 µm `rsil` omits the thermal port with `sw_et=0`. The
+  0.75 × 1.4 µm `rhigh` (`m=3`) and 1.2 × 3 µm `rppd` (`m=2`) use
+  `sw_et=1` and solve the temperature rise at a free `dt` terminal with
+  the PDK thermal conductances. A second run of the same `rhigh` sets
+  `rthresh=1000` Ω to select the voltage-source equation at both ends.
+  The three unmodified cards select the conductance equation.
+- **MOSVAR.** A single device from the `sg13_hv_svaricap` card has
+  `bi=10` mV and a grounded body. The 4 × 0.4 µm device has one copy
+  and the 7 × 0.7 µm device has three. The DC gate and well currents,
+  gate admittance and parallel capacitance (`Im(Y)/(2πf)`) are checked
+  at −2, −0.5, 0, 0.5 and 2 V, once per frequency decade from 1 MHz to
+  10 GHz. The transient integrates the internal nodes and charges with
+  Gear-2 for a +2 to −2 V gate ramp over 200 ns. The two time grids are
+  independently interpolated at 10 ns intervals from 10 through 190 ns.
+- **Batching.** Each mixed lane's currents, charges, conductances and
+  capacitances match the corresponding singleton bit for bit, including
+  the two end-resistance modes and both thermal-port connection settings.
+
+The table gives the largest absolute difference from the live oracle on
+2026-12-29, on an Intel Core Ultra 7 155H, Linux x86-64, one simulation
+thread, pinned ngspice 47 and openvaf-r v24.0.2mob. A value passes when
+its absolute difference is at most `absolute + relative × |reference|`.
+The command rejects a 1% perturbation of the resistor conductance and
+checks the live oracle against the [690 committed references](../tools/oracle/expected/sg13-passives.tsv).
+
+| Observable | Absolute allowance | Relative allowance | Maximum absolute difference |
+|---|---:|---:|---:|
+| Resistor current (A) | 1e-15 | 1e-9 | 4.34e-18 |
+| Resistor conductance (S) | 1e-14 | 1e-9 | 5.56e-17 |
+| Temperature rise (K) | 1e-10 | 1e-9 | 2.23e-16 |
+| Varactor DC gate current (A) | 1e-12 | 1e-9 | 0 |
+| Varactor DC well current (A) | 1e-14 | 1e-9 | 2.78e-17 |
+| Real gate admittance (S) | 2e-12 | 1e-9 | 9.10e-13 |
+| Imaginary gate admittance (S) | 1e-16 | 1e-9 | 7.81e-18 |
+| Parallel capacitance (F) | 1e-28 | 1e-9 | 7.58e-29 |
+| Ramp current (A) | 1e-12 | 5e-4 | 1.64e-10 |
+
+The low-frequency real admittance approaches the roundoff of the gate
+current through the milliohm series resistance. The ramp compares the
+total source current, including the block conductance supplied by
+`TransientAnalysis` (#586). The ascending ramp starting from a −2 V DC
+equilibrium reached the transient iteration limit for the larger device
+at −40 °C. The measured ramp starts at the +2 V equilibrium.
+[Issue #589](https://github.com/2AMLogic/capsaicin/issues/589) gives the ascending-ramp reproducer.
 
 **Status, 2026-12-28 (#549).** The same front end reads `r3_cmc.va` and
 `mosvar.va` of the same revision, at

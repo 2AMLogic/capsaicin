@@ -12,6 +12,9 @@ changed, and why it matters. The format is set out in
   the ngspice oracle, and `tools/oracle/mom-device` generates their Rust blocks
   from the pinned PDK sources and checks them against ngspice in DC, AC and
   transient (#568).
+- `tools/oracle/sg13-passives` checks the generated SG13G2 resistor and
+  MOS varactor blocks against pinned ngspice, including resistor
+  self-heating, varactor admittance and ramp current (#588).
 - `tools/oracle/psp-matrix` records terminal currents, conductances and
   capacitances at 480 PSP operating points. `tools/oracle/psp-device`
   compares the generated block with those measurements (#576).

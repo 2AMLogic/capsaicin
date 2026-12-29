@@ -9,11 +9,13 @@ name: Oracle
 # oracle has no built-in copy of (tools/oracle/osdi): it runs the decks
 # and checks their currents against the committed expected files, on x86-64
 # only, the one Linux architecture the pinned model compiler publishes.
-# Last, tools/oracle/psp-device generates the PSP block from the pinned
+# tools/oracle/psp-device generates the PSP block from the pinned
 # source with capsaicin's own compiler, outside the repository, compiles it
 # and holds it to the expected files (the deck's and the matrix's) and to
 # itself. tools/oracle/psp-matrix first holds the oracle to the matrix's.
 # tools/oracle/mom-device does the same for the SG13G2 MoM capacitors.
+# tools/oracle/sg13-passives also checks the R3_CMC and MOSVAR blocks against
+# live ngspice and recorded values.
 # See tools/oracle/README.md.
 
 on:
@@ -83,7 +85,7 @@ jobs:
           CAPSAICIN_REQUIRE_ORACLE: "1"
 
   models:
-    name: PSP and BSIM-CMG oracle decks (x86-64)
+    name: Compiled-model oracle decks (x86-64)
     # Waits for the oracle job, whose x86-64 leg has saved the oracle's build
     # to the cache this job restores: the models are not worth a second build.
     # x86-64 only: the pinned model compiler publishes no Linux arm64 binary.
@@ -136,3 +138,6 @@ jobs:
         # DC, AC and transient against the decks' expected files, which the
         # deck step above has confirmed.
         run: tools/oracle/mom-device --check
+
+      - name: Compare the generated SG13G2 resistor and varactor blocks with ngspice
+        run: tools/oracle/sg13-passives

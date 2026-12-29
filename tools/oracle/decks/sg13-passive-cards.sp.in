@@ -1,0 +1,19 @@
+SG13G2 typical card expansion for the single-device decks
+.lib "@MODELS@/cornerRES.lib" res_typ
+* Unit MOSVAR process multipliers of the mos_tt section.
+.param sg13g2_hv_svaricap_vfbo=1 sg13g2_hv_svaricap_toxo=1
++ sg13g2_hv_svaricap_dlq=1 sg13g2_hv_svaricap_dwq=1
+.include "@MODELS@/sg13g2_svaricaphv_mod.lib"
+Xrsil a 0 0 rsil w=1u l=2u sw_et=0
+Xrhigh a 0 0 rhigh w=0.75u l=1.4u m=3 sw_et=1
+Xrppd a 0 0 rppd w=1.2u l=3u m=2 sw_et=1
+Xsmall a 0 a 0 sg13_hv_svaricap w=4u l=0.4u
+Xlarge a 0 a 0 sg13_hv_svaricap w=7u l=0.7u Nx=3
+Va a 0 0
+.control
+pre_osdi ../r3_cmc.osdi
+pre_osdi ../mosvar.osdi
+listing expand > cards.txt
+quit
+.endc
+.end
