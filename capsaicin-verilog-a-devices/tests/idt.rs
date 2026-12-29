@@ -20,6 +20,9 @@ use capsaicin_verilog_a_devices::generated::smoke_dual::{SmokeDual, SmokeDualIns
 use capsaicin_verilog_a_devices::generated::smoke_equilibrium::{
     SmokeEquilibrium, SmokeEquilibriumInstance,
 };
+use capsaicin_verilog_a_devices::generated::smoke_follower::{
+    SmokeFollower, SmokeFollowerInstance,
+};
 use capsaicin_verilog_a_devices::generated::smoke_integrator::{
     SmokeIntegrator, SmokeIntegratorInstance,
 };
@@ -676,4 +679,36 @@ fn the_tolerance_on_the_integrand_sets_the_integration_error() {
     eprintln!("loose {loose_error:e} in {loose_steps}, tight {tight_error:e} in {tight_steps}");
     assert!(tight_steps > 3 * loose_steps);
     assert!(tight_error < loose_error / 5.0);
+}
+
+/// An integral that drives a potential: one block with the integral's state
+/// and the flow of the source, `v(out) = y` and `y' = k (in - y)`.
+#[test]
+fn an_integral_drives_a_potential_contribution() {
+    let block = SmokeFollower::from_instances(&[SmokeFollowerInstance::bind(KELVIN, &[]).unwrap()])
+        .unwrap();
+    assert_eq!(block.flows(), 1);
+    let step = Waveform::pwl(vec![(0.0, 1.0)]).unwrap();
+    let sources = [Source {
+        wave: Some(step),
+        ..ac(dc("vin", "in", 1.0))
+    }];
+    let assembly = circuit(&["in", "out", "x", "i"], &sources, &["out"]);
+    let point = solve(&assembly, &block);
+    assert!((point.node_voltage("out").unwrap() - 0.25).abs() < 1e-9);
+    for (&f, ours) in [10.0, 1000.0]
+        .iter()
+        .zip(response(&assembly, &block, &[10.0, 1000.0]))
+    {
+        let expected = Complex::new(1000.0, 0.0) / Complex::new(1000.0, TAU * f);
+        assert!((ours - expected).magnitude() < 1e-9, "{f}: {ours:?}");
+    }
+    let times = [0.0, 1e-3, 3e-3];
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let (samples, ..) = transient(&assembly, &block, &sources, method, &times, &["out"], 1e-6);
+        for (&t, sample) in times.iter().zip(&samples) {
+            let exact = 1.0 - 0.75 * (-1000.0 * t).exp();
+            assert!((sample[0] - exact).abs() < 1e-5, "{t}: {sample:?}");
+        }
+    }
 }

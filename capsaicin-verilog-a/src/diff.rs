@@ -271,6 +271,11 @@ pub(crate) fn slope_node<'a, 's>(
         NodeKind::Input(Input::Voltage(index)) => {
             return Ok(direction.get(*index).copied().unwrap_or(0.0).into());
         }
+        // The flow unknowns follow the voltages in a direction.
+        NodeKind::Input(Input::Flow(index)) => {
+            let at = inputs.voltages.len() + index;
+            return Ok(direction.get(at).copied().unwrap_or(0.0).into());
+        }
         NodeKind::Ddt(_) => return Err(EvalError::Ddt(id)),
         // A loop counts its iterations, and sets the slope of each variable
         // it carries as it runs.
@@ -792,8 +797,9 @@ pub struct FlowJacobian {
     /// current), zero for a purely resistive flow.
     pub charge_value: f64,
     /// `resistive[k]` is the derivative of the resistive part with respect
-    /// to voltage input `k` ([`Model::voltages`](Model::voltages)); all
-    /// zero when the flow has no resistive part.
+    /// to voltage input `k` ([`Model::voltages`](Model::voltages)), then to
+    /// each flow unknown ([`Model::unknowns`](Model::unknowns)); all zero
+    /// when the flow has no resistive part.
     pub resistive: Vec<f64>,
     /// `charge[k]` is the derivative of the charge with respect to voltage
     /// input `k`; all zero when the flow reads no `ddt`.
@@ -816,9 +822,14 @@ pub struct Jacobian {
     /// the derivative of the resistive part and of the charge of the
     /// current out of it; `None` where no flow touches the net.
     pub currents: Vec<Option<FlowJacobian>>,
+    /// For each of [`Model::unknowns`](Model::unknowns), the derivatives of
+    /// the resistive part and of the charge of its equation.
+    pub residuals: Vec<Option<FlowJacobian>>,
     /// `conductance[i][j]` is the derivative of the resistive current out
     /// of net `i` with respect to the potential of net `j`, with the
-    /// potential of ground fixed at zero.
+    /// potential of ground fixed at zero. The rows and columns after the
+    /// nets are those of the flow unknowns: a row is an equation and a
+    /// column a flow.
     pub conductance: Vec<Vec<f64>>,
     /// `capacitance[i][j]` is the derivative of the charge out of net `i`
     /// with respect to the potential of net `j`.
@@ -919,7 +930,7 @@ impl Graph {
 }
 
 impl Model {
-    /// Writes each branch flow and each net current as `resistive + ddt(charge)`
+    /// Writes each branch flow, each net current and each unknown's equation as `resistive + ddt(charge)`
     /// and refreshes [`Model::flow_parts`] and [`Model::current_parts`] from
     /// the current roots. The graph reuses parts it already holds. The split
     /// follows a `ddt` through the operations in this module's documentation.
@@ -928,11 +939,17 @@ impl Model {
     pub fn split_flows(&mut self) -> Result<(), FlowSplitError> {
         self.flow_parts.clear();
         self.current_parts.clear();
-        self.graph
-            .split_roots(self.flows.iter().chain(&self.currents).flatten().copied())?;
+        self.residual_parts.clear();
+        let residuals = self.unknowns.iter().map(|unknown| unknown.residual);
+        self.graph.split_roots(
+            (self.flows.iter().chain(&self.currents).flatten().copied()).chain(residuals),
+        )?;
         let parts = |root: &Option<NodeId>| root.map(|id| self.graph.split_parts[&id]);
         self.flow_parts.extend(self.flows.iter().map(parts));
         self.current_parts.extend(self.currents.iter().map(parts));
+        let residuals = self.unknowns.iter();
+        self.residual_parts
+            .extend(residuals.map(|unknown| parts(&Some(unknown.residual))));
         Ok(())
     }
 
@@ -949,21 +966,24 @@ impl Model {
     pub fn jacobian(&mut self, inputs: &Inputs<'_>) -> Result<Jacobian, JacobianError> {
         self.split_flows()?;
         let point = self.operating_point(inputs)?;
-        let (mut flows, mut currents) = {
+        let (mut flows, mut currents, mut residuals) = {
             let mut evaluation = self.graph.evaluation();
             (
                 self.parts_at(&self.flow_parts, &mut evaluation, inputs)?,
                 self.parts_at(&self.current_parts, &mut evaluation, inputs)?,
+                self.parts_at(&self.residual_parts, &mut evaluation, inputs)?,
             )
         };
         let voltages = self.voltages.len();
-        for k in 0..voltages {
-            let mut direction = vec![0.0; voltages];
+        let variables = voltages + self.unknowns.len();
+        for k in 0..variables {
+            let mut direction = vec![0.0; variables];
             direction[k] = 1.0;
             let mut evaluation = self.graph.differentiation(direction);
             for (parts, jacobians) in [
                 (&self.flow_parts, &mut flows),
                 (&self.current_parts, &mut currents),
+                (&self.residual_parts, &mut residuals),
             ] {
                 for (parts, jacobian) in parts.iter().zip(jacobians.iter_mut()) {
                     let (Some(parts), Some(jacobian)) = (parts, jacobian) else {
@@ -977,18 +997,21 @@ impl Model {
         // Moving one net changes all probes touching it together. Seed
         // those changes at the inputs so they can cancel within a branch.
         let nets = self.nets.len();
-        let mut conductance = vec![vec![0.0; nets]; nets];
-        let mut capacitance = vec![vec![0.0; nets]; nets];
-        for moved in 0..nets {
+        let size = nets + self.unknowns.len();
+        let mut conductance = vec![vec![0.0; size]; size];
+        let mut capacitance = vec![vec![0.0; size]; size];
+        for moved in 0..size {
             let direction = self
                 .voltages
                 .iter()
                 .map(|v| f64::from(v.plus == moved) - f64::from(v.minus == Some(moved)))
+                .chain((nets..size).map(|flow| f64::from(flow == moved)))
                 .collect();
             let mut evaluation = self.graph.differentiation(direction);
-            for (net, parts) in self.current_parts.iter().enumerate() {
+            let rows = self.current_parts.iter().chain(&self.residual_parts);
+            for (row, parts) in rows.enumerate() {
                 if let Some(parts) = parts {
-                    (conductance[net][moved], capacitance[net][moved]) =
+                    (conductance[row][moved], capacitance[row][moved]) =
                         self.part_slopes(*parts, &mut evaluation, inputs)?;
                 }
             }
@@ -997,6 +1020,7 @@ impl Model {
             point,
             flows,
             currents,
+            residuals,
             conductance,
             capacitance,
         })
@@ -1021,8 +1045,8 @@ impl Model {
             }
             Ok(FlowJacobian {
                 charge_value,
-                resistive: vec![0.0; self.voltages.len()],
-                charge: vec![0.0; self.voltages.len()],
+                resistive: vec![0.0; self.voltages.len() + self.unknowns.len()],
+                charge: vec![0.0; self.voltages.len() + self.unknowns.len()],
             })
         };
         parts
@@ -1510,6 +1534,7 @@ mod tests {
             NodeKind::Input(Input::Temperature) => "$temperature".to_string(),
             NodeKind::Input(Input::Mfactor) => "$mfactor".to_string(),
             NodeKind::Input(Input::Dynamic) => "(dynamic)".to_string(),
+            NodeKind::Input(Input::Flow(index)) => format!("I{index}"),
             NodeKind::Input(Input::Given(index)) => {
                 format!("(given {})", model.parameters[*index].name)
             }

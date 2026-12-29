@@ -1,0 +1,12 @@
+// A smoke-test model of idt driving a potential contribution, the form of the
+// integrator of LRM 4.5.4: the block has both an integral's state and the flow
+// of a voltage source. Written for this repository.
+`include "disciplines.va"
+
+module smoke_follower(in, out);
+  inout in, out;
+  electrical in, out;
+  parameter real k = 1000.0 from (0:inf);
+
+  analog V(out) <+ idt(k * (V(in) - V(out)), 0.25);
+endmodule

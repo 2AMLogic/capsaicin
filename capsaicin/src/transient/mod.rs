@@ -652,6 +652,9 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     /// The unknown and tolerance of every time integral of the blocks that
     /// has a tolerance on its integrand.
     integrals: Vec<(usize, f64)>,
+    /// Which unknowns are flows of a block, weighed and predicted as the
+    /// currents of voltage sources are.
+    flows: Vec<bool>,
     /// The right-hand side of the Newton update, `b - J x`.
     newton_rhs: Vec<f64>,
     /// The update of one Newton iteration.
@@ -848,6 +851,10 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 .map_err(setup)?;
             groups.push(Group::new(placed_block, rule));
         }
+        let mut flows = vec![false; assembly.dimension()];
+        for group in &groups {
+            group.placed.mark_flows(&mut flows);
+        }
         if placed.iter().any(Option::is_none) {
             let unplaced = placed
                 .iter()
@@ -914,6 +921,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             half_jump: None,
             groups,
             integrals: Vec::new(),
+            flows,
             newton_rhs: vec![0.0; n],
             update: vec![0.0; n],
             newton_options,
@@ -1405,7 +1413,9 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             if self.solved[..nodes]
                 .iter()
                 .zip(&self.predicted)
-                .all(|(now, before)| (now - before).abs() <= self.tran.vntol)
+                .zip(&self.flows)
+                // A flow is a current, which no jump test reads.
+                .all(|((now, before), &flow)| flow || (now - before).abs() <= self.tran.vntol)
             {
                 self.stage_trial(StepStart::Staged);
                 return self.solve_jump_pass(t, h);
@@ -1625,7 +1635,9 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         // through the value after it. Nothing else reads these currents of
         // an earlier point, and the published point keeps its own.
         if s.depth == 0 {
-            for branch in voltage_source_unknowns(self.assembly) {
+            for branch in
+                voltage_source_unknowns(self.assembly).chain(blocks::flow_unknowns(&self.flows))
+            {
                 s.x_prev[branch] = self.predicted[branch];
             }
         }
@@ -1734,7 +1746,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             let weight =
                 if let Some(&(_, tolerance)) = self.integrals.iter().find(|&&(at, _)| at == i) {
                     self.tran.reltol * self.state.x[i].abs() + h * tolerance
-                } else if i < nodes {
+                } else if i < nodes && !self.flows[i] {
                     self.tran.reltol * self.state.x[i].abs() + self.tran.vntol
                 } else {
                     self.tran.reltol * self.state.x[i].abs() + self.tran.abstol

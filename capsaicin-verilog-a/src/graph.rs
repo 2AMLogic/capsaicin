@@ -318,6 +318,11 @@ pub enum Input {
     /// equation of an [`idt`](crate::lower::Integral) selects on it; no source
     /// construct lowers to it.
     Dynamic,
+    /// The flow of a branch the circuit solves for, a potential source's
+    /// (LRM 5.6.1): an index into
+    /// [`Model::unknowns`](crate::lower::Model::unknowns). It is the flow of
+    /// one instance, before the multiplier, in the direction of the branch.
+    Flow(usize),
 }
 
 /// The mathematical functions the graph evaluates (LRM 4.3, Tables 4-14 and
@@ -651,7 +656,7 @@ impl Graph {
     /// flag follows from its operands.
     pub fn push(&mut self, kind: NodeKind, ty: Type, site: Site) -> NodeId {
         let constant = match &kind {
-            NodeKind::Input(Input::Voltage(_) | Input::Dynamic) => false,
+            NodeKind::Input(Input::Voltage(_) | Input::Flow(_) | Input::Dynamic) => false,
             NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) => true,
             NodeKind::Unary(_, a)
             | NodeKind::ToReal(a)
@@ -776,7 +781,7 @@ impl Graph {
     /// An input of type `ty`.
     pub fn input(&mut self, input: Input, ty: Type, site: Site) -> NodeId {
         let ty = match input {
-            Input::Voltage(_) | Input::Temperature | Input::Mfactor => Type::Real,
+            Input::Voltage(_) | Input::Flow(_) | Input::Temperature | Input::Mfactor => Type::Real,
             Input::Given(_) | Input::Connected(_) | Input::Dynamic => Type::Integer,
             Input::Parameter(_) => ty,
         };
@@ -955,6 +960,13 @@ impl Graph {
             NodeKind::Input(Input::Voltage(index)) => Value::Real(
                 inputs
                     .voltages
+                    .get(*index)
+                    .copied()
+                    .ok_or(EvalError::MissingInput(id))?,
+            ),
+            NodeKind::Input(Input::Flow(index)) => Value::Real(
+                inputs
+                    .flows
                     .get(*index)
                     .copied()
                     .ok_or(EvalError::MissingInput(id))?,
@@ -1479,6 +1491,7 @@ fn write_node(kind: &NodeKind, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         NodeKind::Input(Input::Temperature) => f.write_str("$temperature"),
         NodeKind::Input(Input::Mfactor) => f.write_str("$mfactor"),
         NodeKind::Input(Input::Dynamic) => f.write_str("(dynamic)"),
+        NodeKind::Input(Input::Flow(index)) => write!(f, "I{index}"),
         NodeKind::Input(Input::Given(index)) => write!(f, "($param_given P{index})"),
         NodeKind::Input(Input::Connected(index)) => write!(f, "($port_connected {index})"),
         NodeKind::Simparam { name, fallback } => {
@@ -1546,6 +1559,9 @@ pub(crate) fn finite_flow(value: Value, node: NodeId, span: Span) -> Result<Valu
 pub struct Inputs<'a> {
     /// The potential inputs in the order of [`Model::voltages`](crate::lower::Model::voltages).
     pub voltages: &'a [f64],
+    /// The flow inputs in the order of [`Model::unknowns`](crate::lower::Model::unknowns):
+    /// empty for a model that has none.
+    pub flows: &'a [f64],
     /// The value of each parameter of the model, in the model's order.
     pub parameters: &'a [Value],
     /// `$temperature`, in kelvin.
@@ -1585,6 +1601,7 @@ impl<'a> Inputs<'a> {
     pub fn new(voltages: &'a [f64], parameters: &'a [Value], temperature: f64) -> Self {
         Self {
             voltages,
+            flows: &[],
             parameters,
             temperature,
             constants: Constants::default(),

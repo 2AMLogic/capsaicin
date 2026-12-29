@@ -11,6 +11,8 @@ use capsaicin_verilog_a::{Config, FsProvider, Lowerer, Model, Parser, Preprocess
 use capsaicin_verilog_a_devices::Argument;
 
 /// The resistor fixture, from the repository root.
+#[allow(dead_code)]
+pub const POTENTIAL: &str = "capsaicin-verilog-a/tests/fixtures/smoke/potential.va";
 pub const RESISTOR: &str = "capsaicin-verilog-a/tests/fixtures/smoke/resistor.va";
 /// The diode fixture, from the repository root.
 pub const DIODE: &str = "capsaicin-verilog-a/tests/fixtures/smoke/diode.va";
@@ -21,6 +23,7 @@ pub const CAPACITOR: &str = "capsaicin-verilog-a/tests/fixtures/smoke/capacitor.
 pub const SELECTOR: &str = "capsaicin-verilog-a/tests/fixtures/smoke/selector.va";
 
 /// The fixtures of the time-integral operator.
+pub const FOLLOWER: &str = "capsaicin-verilog-a/tests/fixtures/smoke/follower.va";
 pub const INTEGRATOR: &str = "capsaicin-verilog-a/tests/fixtures/smoke/integrator.va";
 pub const RESET: &str = "capsaicin-verilog-a/tests/fixtures/smoke/reset.va";
 pub const EQUILIBRIUM: &str = "capsaicin-verilog-a/tests/fixtures/smoke/equilibrium.va";
