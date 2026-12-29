@@ -3625,8 +3625,8 @@ counterpart or at biases scaled to the device:
   carries no direct current.
   The nine quantities pass at `1e-3`, within `9.4e-7` on the `tt` deck and
   its four corner copies (`gmbs` of the 1.65 µm by 0.25 µm core at the
-  forward body bias, X5), `3.5e-8` at −40 °C and `1.2e-5` at 125 °C, where
-  the three instances at the forward body bias take 0.35 V (below). Before
+  forward body bias, X5), `3.5e-8` at −40 °C and `6.9e-9` at 125 °C, where all
+  instances now take their full forward body bias (below). Before
   the calls carried the junction geometry the largest error was `6.9e-5`
   (`gmbs` of the first cell's core without squares, X27 and X28) and
   `1.18e-4` in the cold deck.
@@ -3644,8 +3644,8 @@ counterpart or at biases scaled to the device:
   body bias; the substrate current stays below `5e-10 A`. The nine
   quantities pass at `1e-3`: within `9.0e-7` on the `tt` deck and its four
   corner copies (`pinned_sky130_rf_pfet_01v8_<corner>.sp`), `1.5e-7` at
-  −40 °C (`..._tt_cold.sp`) and `1.2e-5` at 125 °C (`..._tt_hot.sp`), where
-  the three instances at the forward body bias take −0.35 V (below). Before
+  −40 °C (`..._tt_cold.sp`) and `3.6e-9` at 125 °C (`..._tt_hot.sp`), which
+  takes the forward body bias of −0.5 V (below). Before
   the calls carried the cells' junction geometry the largest error was
   `1.2e-4`, the `gmbs` of the 1.65 µm by 0.25 µm core at −40 °C, `Vds =
   -0.9 V`, `Vgs = -1.8 V` and `Vbs = -0.5 V` (`vth` `3.8e-5`), and that
@@ -3703,8 +3703,8 @@ counterpart or at biases scaled to the device:
   forward body bias of 0.5 V puts 1.28 µA through the body source of
   `x12` and 0.44 µA through that of `x23`, and the intrinsic body sits
   0.19 mV below the applied bias, which the guard of the body junctions
-  refuses; the cold deck takes 0.35 V, where the two body sources carry
-  4.3 nA and 1.4 nA and the intrinsic body sits 6 µV below it.
+  refused while the core did not model the junctions; the cold deck holds
+  0.5 V since 2026-12-29.
 
 The native and the ESD FETs (ngspice-47, 2026-12-18) are held the same
 way, at the centre of every bin of the card. Each bin of these cards is one
@@ -3749,9 +3749,7 @@ Of the 7,036 observables of these decks above the floors, nine are above
 lowers the intrinsic body: on the ESD 5 V n-channel card at `Vds = 2.25 V`
 and `Vgs = 4.5 V`, `@m[vbs]` is 0.4999922 V at 27 °C, with 0.62 µA in the
 body source, and 0.498823 V at −40 °C, with 94.14 µA. The cold deck of that
-card therefore takes `x7` at 0.35 V, where the body source carries 0.105 µA
-and `@m[vbs]` is 0.3499987 V; the guard admits the other five cold decks at
-0.5 V.
+card holds `x7` at 0.5 V, as the other five cold decks do (2026-12-29).
 
 Two more standard wrappers are held the same way (ngspice-47, 2026-12-18),
 at the centre of every bin, with no engine change. The entry point loads
@@ -3779,8 +3777,7 @@ includes the corner file of the pass gate, which includes its card, and
   oracle carries 31 nA; within `5.7e-6` at `ff` and `sf`, `2.9e-7` at `ss`
   and `fs`, `4.0e-7` at 125 °C and `5.5e-7` at −40 °C. At −40 °C the forward
   body bias of 0.5 V puts 2.29 µA through the body source of the oracle and
-  its `@m[vbs]` is 0.49997 V, so the cold deck takes `x7` at 0.35 V, where
-  the body source carries 7.1 nA.
+  its `@m[vbs]` is 0.49997 V; the cold deck holds `x7` there (2026-12-29).
 
 Of the 1,764 values of these fourteen decks, 1,673 are above the floors.
 Two are above `1e-5`: the `gmbs` of the forward body bias at −40 °C on
@@ -4166,26 +4163,25 @@ cells' junction geometry" below).
 Two adaptations keep the unmodelled body junction from moving the
 intrinsic body by more than the guard's `1e-4 V`:
 
-- At −40 °C the forward body bias of 0.5 V is refused on `nfet_g5v0d10v5`,
-  `nfet_g5v0d16v0` and `esd_nfet_g5v0d10v5`, and the reverse
-  drain bias of 0.5 V on both 16 V devices; those instances take 0.35 V in
-  the cold decks. The measured junction currents are in the
-  substrate-resistance section. `rf_nfet_01v8` was on this list until its
-  decks carried the cells' junction geometry: the omitted areas had
-  selected the fixed zero-area diode, whose 0.315 µA at 0.5 V the guard
-  refused. On
-  `pfet_01v8_hvt` the forward body bias of −0.5 V is held at −40 °C since
-  the guard judges the junction at its node (2026-12-18): its current of
-  4.0 µA moves the oracle's body by about `5e-5 V`, and the deck's largest
-  error is `4.6e-5`, on `gmbs`.
-- On the 16 V n-channel device the instances `x24`, at 15 V, and `x27`,
-  at 16 V, are left out of the `ff` and `sf` decks and of the cold deck
-  (25 instances against 27): there the substrate current lifts the
-  intrinsic body to 1.62 V and
-  1.54 V, and to 0.96 V at −40 °C, and the junction at its node carries
-  3.0 mA, 1.8 mA and 37 µA. `x23` and `x26` at 14 V are held in the three
-  decks since the same change (below), within `2.5e-5`; the decks' largest
-  errors are `2.5e-5` at `ff`, `1.3e-5` at `sf` and `9.0e-6` at −40 °C.
+- **The reduced biases are gone (2026-12-29).** The cold decks took 0.35 V
+  in place of a forward body bias or a reversed drain bias of 0.5 V
+  wherever the junction then conducted, and the hot decks of the 1.8 V RF
+  cards did so on three instances each. All sixteen of those decks now
+  take 0.5 V and hold `ibs`, `ibd`, `gbs` and `gbd` beside the channel
+  quantities.
+- On the 16 V n-channel device the `ff`, `sf` and cold decks hold the
+  instance `x24`, at 15 V, where the substrate current lifts the intrinsic
+  body to 1.62 V, 1.54 V and 0.96 V and the junction at its node carries
+  3.0 mA, 1.8 mA and 37 µA. They run under `.options reltol=1e-8`: at the
+  default tolerance the oracle stops short of the solution of a lifted
+  body. On `ff` it then prints `vth = 0.262283 V` and `gmbs = 1.368e-5 S`
+  where the converged run and the core give `0.261741 V` and `6.93e-6 S`.
+  The instance `x27`, at 16 V, is still left out of the three decks and
+  was not retried.
+- Over the eighteen decks changed here, 33,321 values are above the
+  floors, 9,252 of them junction values: the channel quantities are within
+  `1.6e-6` (the `gmbs` of the pass gate at the forward body bias) and the
+  junction values within `4.5e-9`, at `1e-3`.
 
 All of them need `CAPSAICIN_PDK_SKY130` and are skipped without it. Not
 held: the extracted 20 V cells ("The pinned sky130 20 V devices"); and
@@ -4361,9 +4357,7 @@ n-channel decks are within `2.6e-6` at `fs` (a `gmbs` at the forward body
 bias), `2.0e-6` at `ss`, `1.2e-6` at `tt`, `ff` and `sf`, `3.0e-7` at
 −40 °C and `5.3e-7` at 125 °C; the p-channel decks within `1.4e-6` at
 `sf`, `1.2e-6` at `ss` and at −40 °C, `9.7e-7` at `ff`, `8.9e-7` at `fs`
-and `6.5e-7` at 125 °C. At −40 °C the guard of the body junctions refuses
-the forward body bias of 0.5 V on the n-channel cells, so that cold deck
-takes 0.35 V, and the p-channel cold deck takes the same bias. The
+and `6.5e-7` at 125 °C. Both cold decks take the forward body bias of 0.5 V. The
 reverse instances agree within the same bounds.
 
 Their `_bias` decks, `pinned_sky130_rf_nfet_01v8_lvt_back_to_back_bias.sp`
@@ -4436,8 +4430,7 @@ the floors, none above `7.9e-5` (at −40 °C), `7.1e-5` at `sf`, `6.7e-5` at
 125 °C; the 36 values above `1e-5` of each deck are all a `gds` of the
 off state, between `1e-14 S` and `1e-9 S`. On the `mcM04` decks, 1,920
 observables above the floors, none above `3.4e-7`. At −40 °C the `cM` deck
-takes its forward body bias at 0.35 V, as the back-to-back decks do, and
-the dummy there prints `vth = 0.6021473 V` and `id = 1.95e-9 A`.
+takes its forward body bias at 0.5 V, as the back-to-back decks do.
 `pinned_sky130_rf_nfet_01v8_lvt_cm_bias.sp` and its copies take every
 core at the seven biases and the first in reverse operation (127
 instances, 634 MOSFETs): 31,824 observables above the floors within
@@ -5693,7 +5686,10 @@ junction current is modelled. The estimate takes the bias of the
 junction's node against the intrinsic source and drain, where the oracle
 puts the junction, so the 5 V RF instances at +0.5 V, whose source
 resistance lifts the intrinsic source to 0.22 V, pass it. The synthetic
-`body_resistance` decks keep their forward body bias at 0.35 V.
+`body_resistance` decks keep their forward body bias at 0.35 V. The gap
+and the guard described here closed when the core took the junction
+currents ("The source and drain junction diodes"); the measurements below
+record why the biases had been reduced.
 
 On the 1 µm × 0.5 µm `nfet_g5v0d10v5` at `tt`, with `Vds = Vgs = 0`
 and `Vbs = +0.5 V`, the current magnitude through the external body voltage
@@ -5715,9 +5711,8 @@ p-channel). Column headings give the magnitude of the swept voltage.
 | `pfet_01v8_hvt`, 10 µm × 0.15 µm | 0.021 µA | 0.15 µA | 8.1 µA |
 | `rf_nfet_01v8_bM02`, 1.65 µm × 0.15 µm, `m = 2`, no diffusion squares | 0.028 µA | 0.19 µA | 8.0 µA |
 
-The cold decks reduce the affected forward-body or reversed-drain bias to
-0.35 V in magnitude. Their headers give the body supply currents at the
-deck operating points. For example, X7 of `nfet_g5v0d10v5` has
+Until 2026-12-29 the cold decks reduced the affected forward-body or
+reversed-drain bias to 0.35 V in magnitude. For example, X7 of `nfet_g5v0d10v5` has
 `Vds = 2.25 V` and `Vgs = 4.5 V`. There the current magnitude falls from
 94.14 µA at `Vbs = 0.5 V` to 0.1054 µA at `Vbs = 0.35 V`.
 
@@ -5746,9 +5741,9 @@ difference grows from 0.171 µA at 14 V to 2.97 mA out of 66.365 mA at
 15 V, and at −40 °C 37 µA, at `#sbody` = 0.4767 V. Until 2026-12-18 the
 core's estimate took the lift itself as the junction's forward bias, and
 the guard refused 14 V and 15 V alike at `ff`, at `sf` and at −40 °C. The
-estimate now takes this node (next paragraph): the three decks hold `x23`
-and `x26` at 14 V and leave out `x24` at 15 V. Modelling the junction
-current remains open.
+estimate now takes this node (next paragraph): the three decks then held `x23`
+and `x26` at 14 V and left out `x24` at 15 V, which they hold since
+2026-12-29.
 
 **Where the oracle puts the junctions, and what their current moves
 (ngspice-47, 2026-12-18).** Each junction sits at the node between two
@@ -5883,10 +5878,9 @@ junction geometry the guard accepts every instance of the cold decks, so
 X5 of the cold `rf_nfet_01v8` deck is back at 0.5 V, and the two cold
 decks agree within `3.5e-8` and `1.5e-7` where they were `1.18e-4` and
 `1.2e-4` off. The hot decks of the 1.8 V cards are the other way round:
-there the cell's junction conducts more than the fixed diode, the guard
-refuses the forward body bias of 0.5 V on X5, X12 and X23, and the three
-instances take 0.35 V (−0.35 V on the p-channel card), where the decks
-agree within `1.2e-5`. The hot deck of the 5 V card keeps 0.5 V, which the
+there the cell's junction conducts more than the fixed diode on X5, X12
+and X23, which took 0.35 V while the core did not model it and take 0.5 V
+since 2026-12-29 (−0.5 V on the p-channel card). The hot deck of the 5 V card keeps 0.5 V, which the
 guard accepts, and its largest error is the `5.9e-5` of that junction. No
 cell of `rf_nfet_01v8_lvt` writes a junction area: its fixed-size cells
 call the standard wrapper at their size alone, so that deck is unchanged.
