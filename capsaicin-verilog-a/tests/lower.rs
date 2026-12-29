@@ -138,6 +138,7 @@ fn write_shape(model: &Model, node: NodeId, text: &mut String) {
         NodeKind::Input(Input::Parameter(index)) => text.push_str(&model.parameters[*index].name),
         NodeKind::Input(Input::Temperature) => text.push_str("$temperature"),
         NodeKind::Input(Input::Mfactor) => text.push_str("$mfactor"),
+        NodeKind::Input(Input::Dynamic) => text.push_str("(dynamic)"),
         NodeKind::Input(Input::Flow(index)) => text.push_str(&format!("I{index}")),
         NodeKind::Input(Input::Given(index)) => {
             text.push_str(&format!("(given {})", model.parameters[*index].name))
@@ -262,7 +263,7 @@ fn the_resistor_capacitor_and_diode_lower_with_no_diagnostic() {
                         assert!(*index < model.parameters.len())
                     }
                     Input::Flow(index) => assert!(*index < model.unknowns.len()),
-                    Input::Temperature | Input::Mfactor => {}
+                    Input::Temperature | Input::Mfactor | Input::Dynamic => {}
                     Input::Connected(index) => assert!(*index < model.ports.len()),
                 }
             }

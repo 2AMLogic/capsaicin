@@ -1,0 +1,39 @@
+// A smoke-test model of the initial conditions, guards, tolerances and reset
+// release of idt (LRM 4.5.4, 4.5.14). Written for this repository.
+`include "disciplines.va"
+
+module smoke_guards(ctl, rst, chain, off, tol, rel);
+  inout ctl, rst, chain, off, tol, rel;
+  electrical ctl, rst, chain, off, tol, rel;
+  parameter integer on = 0;
+  parameter real eps = 1.0e-9;
+  parameter real gain = 1.0;
+  parameter real lim = 1.0;
+
+  // Has no value above v = top.
+  analog function real ftol;
+    input v, top;
+    real v, top;
+    ftol = 1.0e-12 * sqrt(top - v);
+  endfunction
+
+  analog begin
+    // An initial condition that reads another integral.
+    V(chain) <+ idt(0.0, gain * idt(0.0, 1.0 / gain));
+    // Errors and tolerances of an untaken arm do not count.
+    I(off) <+ V(off);
+    if (on != 0)
+      I(off) <+ idt(0.0, 1.0, sqrt(V(off) - 1.0), eps);
+    if (0)
+      I(off) <+ idt(0.0, 1.0, 0, sqrt(-1.0));
+    // Tolerances that read a parameter, the temperature and a potential.
+    V(tol) <+ idt(0.0, 1.0, 0, eps) + idt(0.0, 0.0, 0, $temperature * 1.0e-12)
+              + idt(0.0, 0.0, 0, 1.0e-12 * (1.0 + V(ctl) * V(ctl)))
+              // Has no value above V(ctl) = lim, where only its sample counts.
+              + idt(0.0, 0.0, 0, sqrt(lim - V(ctl)) == 0.0 ? 2.0e-12 : 1.0e-12)
+              // The same through an analog function.
+              + idt(0.0, 0.0, 0, ftol(V(ctl), lim));
+    // A released integral keeps the value of the switching time.
+    V(rel) <+ idt(0.0, V(ctl), V(rst) > 0.5);
+  end
+endmodule

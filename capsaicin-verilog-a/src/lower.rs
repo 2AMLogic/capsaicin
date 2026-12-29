@@ -149,6 +149,9 @@ struct NatureInfo {
     /// Units of a base nature (LRM 3.6.1.2).
     units: Option<String>,
     related: Vec<RelatedNature>,
+    /// The `abstol` it declares itself; a derived nature without one has its
+    /// parent's.
+    abstol: Option<f64>,
 }
 
 /// A `ddt_nature` or `idt_nature` declaration. Its target may be declared later.
@@ -164,9 +167,16 @@ struct DisciplineInfo {
     flow: Option<String>,
     discrete: bool,
     related: Vec<(Aspect, RelatedNature)>,
+    /// The `abstol` overrides of its aspects.
+    abstols: Vec<(Aspect, f64)>,
 }
 
 impl DisciplineInfo {
+    fn abstol(&self, aspect: Aspect) -> Option<f64> {
+        let found = self.abstols.iter().find(|(of, _)| *of == aspect);
+        found.map(|&(_, value)| value)
+    }
+
     fn binding(&self, aspect: Aspect) -> Option<&str> {
         match aspect {
             Aspect::Potential => self.potential.as_deref(),
@@ -215,6 +225,7 @@ impl<'a> Run<'a> {
         let mut access = None;
         let mut attributes = HashSet::new();
         let mut units = None;
+        let mut abstol = None;
         let mut related = Vec::new();
         for attribute in &nature.attributes {
             let name = attribute.name.text.as_str();
@@ -231,7 +242,7 @@ impl<'a> Run<'a> {
             }
             let value = attribute.value.as_ref();
             match name {
-                "abstol" => self.tolerance(value, &attribute.site),
+                "abstol" => abstol = self.tolerance(value, &attribute.site),
                 "ddt_nature" | "idt_nature" => {
                     related.extend(self.related_nature(name, value, &attribute.site));
                 }
@@ -266,7 +277,9 @@ impl<'a> Run<'a> {
                 },
                 _ => match value {
                     Some(value) if matches!(ungroup(value).kind, ExprKind::String(_)) => {}
-                    Some(value) => ModelRun::check_constant_attribute(self, value, "a nature attribute", None),
+                    Some(value) => {
+                        ModelRun::check_constant_attribute(self, value, "a nature attribute", None);
+                    }
                     None => self.report(
                         DiagnosticKind::InvalidDeclaration,
                         &attribute.site,
@@ -311,20 +324,47 @@ impl<'a> Run<'a> {
             base: None,
             units,
             related,
+            abstol,
         });
     }
 
     /// An absolute tolerance is a numeric constant (LRM 3.6.1.2, 3.6.2.5).
-    fn tolerance(&mut self, value: Option<&Expr>, site: &Site) {
+    fn tolerance(&mut self, value: Option<&Expr>, site: &Site) -> Option<f64> {
         let Some(value) = value.filter(|value| !is_never_a_number(value)) else {
             self.report(
                 DiagnosticKind::InvalidDeclaration,
                 site,
                 "abstol must be a numeric constant expression (LRM 3.6.1.2)",
             );
-            return;
+            return None;
         };
-        ModelRun::check_constant_attribute(self, value, "abstol", Some(Type::Real));
+        ModelRun::check_constant_attribute(self, value, "abstol", Some(Type::Real))
+    }
+
+    /// The `abstol` of the nature at `index`: its own, or the nearest one
+    /// along its declared parents, where a discipline's override of the
+    /// aspect derived from comes before the nature it binds.
+    fn nature_abstol(&self, index: usize) -> Option<f64> {
+        let mut at = index;
+        // The bound ends a cycle of parents, which is diagnosed elsewhere.
+        for _ in 0..=self.natures.len() {
+            let nature = &self.natures[at];
+            if nature.abstol.is_some() {
+                return nature.abstol;
+            }
+            at = match nature.parent.as_ref()? {
+                Parent::Nature(parent) => self.nature(&parent.text)?,
+                Parent::Discipline { discipline, aspect } => {
+                    let discipline = &self.disciplines[self.discipline(&discipline.text)?];
+                    let overridden = discipline.abstol(*aspect);
+                    if overridden.is_some() {
+                        return overridden;
+                    }
+                    self.nature(discipline.binding(*aspect)?)?
+                }
+            };
+        }
+        None
     }
 
     fn related_nature(
@@ -369,6 +409,7 @@ impl<'a> Run<'a> {
             flow: None,
             discrete: false,
             related: Vec::new(),
+            abstols: Vec::new(),
         };
         let mut domain = None;
         let mut first_binding = None;
@@ -445,7 +486,11 @@ impl<'a> Run<'a> {
                 }
                 let name = attribute.text.as_str();
                 match name {
-                    "abstol" => self.tolerance(Some(value), site),
+                    "abstol" => {
+                        if let Some(value) = self.tolerance(Some(value), site) {
+                            info.abstols.push((*aspect, value));
+                        }
+                    }
                     "ddt_nature" | "idt_nature" => {
                         if let Some(related) = self.related_nature(name, Some(value), site) {
                             info.related.push((*aspect, related));
@@ -850,6 +895,41 @@ pub struct Model {
     /// Stamps discarded by a change to the potential source type.
     /// Their already executed updates are still checked at DC.
     pub(crate) discarded_flows: Vec<NodeId>,
+    /// The `idt` operators (LRM 4.5.4), in the order of their lowering. Each
+    /// has an internal net of its own, whose potential is the integral and
+    /// whose current in [`Model::currents`] is the residual of its equation.
+    pub integrals: Vec<Integral>,
+}
+
+/// One `idt` operator: the nodes of its arguments and the net whose
+/// potential solves it (LRM 4.5.4).
+///
+/// The net's current is `-x` for the integrand `x`, plus `ddt(y)` of the
+/// potential `y`, so that the equation in time is `dy/dt = x`. Where the
+/// value is fixed, at DC with an initial condition and wherever the reset is
+/// nonzero, `-x` gives way to `y - ic`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Integral {
+    /// The internal net, an index into [`Model::nets`].
+    pub net: usize,
+    /// The potential of the net: the value of the operator.
+    pub value: NodeId,
+    /// The integrand.
+    pub integrand: NodeId,
+    /// The initial condition, when one is written.
+    pub initial: Option<NodeId>,
+    /// The `assert` argument, a real, when one is written.
+    pub reset: Option<NodeId>,
+    /// The absolute tolerance on the integrand, a real, from the `abstol` or
+    /// `nature` argument when one is written.
+    pub tolerance: Option<NodeId>,
+    /// The statement checks of the analog functions `tolerance` calls. Their
+    /// errors are the tolerance's: they count where it is sampled.
+    pub(crate) tolerance_checks: Vec<StatementCheck>,
+    /// The condition the statement holding the operator executes under, which
+    /// cannot change during a simulation. Where it is zero the value is zero.
+    pub guard: Option<NodeId>,
+    pub site: Site,
 }
 
 /// A net of the module.
@@ -1563,6 +1643,8 @@ struct ExpressionMark {
     loop_checks: usize,
     discarded_flows: usize,
     deferred: usize,
+    integrals: usize,
+    nets: usize,
     derivatives: Derivatives,
 }
 
@@ -1603,6 +1685,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 current_parts: Vec::new(),
                 statement_checks: Vec::new(),
                 discarded_flows: Vec::new(),
+                integrals: Vec::new(),
             },
             names: Vec::new(),
             marks: Vec::new(),
@@ -1640,15 +1723,13 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         value: &Expr,
         context: &'static str,
         target: Option<Type>,
-    ) {
+    ) -> Option<f64> {
         let mut this = Self::new(run, String::new(), value.site.clone());
-        let Some(node) = this.in_constant(context, |this| this.expression_for(value, target))
-        else {
-            return;
-        };
+        let node = this.in_constant(context, |this| this.expression_for(value, target))?;
         let inputs = Inputs::new(&[], &[], 0.0);
-        let Err(error) = this.model.graph.evaluation().read(node, &inputs) else {
-            return;
+        let error = match this.model.graph.evaluation().read(node, &inputs) {
+            Ok(value) => return Some(value.to_real()),
+            Err(error) => error,
         };
         let (failed, problem) = match error {
             EvalError::DivideByZero(id) => (id, "divides an integer by zero"),
@@ -1671,6 +1752,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             &site,
             format!("{context} cannot be evaluated: this operation {problem}"),
         );
+        None
     }
 
     /// Every attribute value is a constant expression, and the standard
@@ -4846,6 +4928,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 Some(function) => self.math_function(function, &call.arguments, site),
                 None if *word == "ddt" => self.ddt(&call.arguments, site),
                 None if *word == "ddx" => self.ddx(&call.arguments, site),
+                None if *word == "idt" => self.idt(&call.arguments, site),
                 None if matches!(*word, "white_noise" | "flicker_noise") => {
                     self.noise(word, &call.arguments, site)
                 }
@@ -4854,7 +4937,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                         DiagnosticKind::UnsupportedOperation,
                         site,
                         format!(
-                            "'{word}' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt"
+                            "'{word}' is not supported: the lowering reads the mathematical functions of LRM 4.3, ddt, ddx and idt"
                         ),
                     );
                     None
@@ -5015,6 +5098,277 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 .graph
                 .push(NodeKind::Ddt(node), Type::Real, site.clone())
         }))
+    }
+
+    /// `idt(expr [, ic [, assert [, abstol | nature]]])`: the time integral
+    /// of `expr` (LRM 4.5.4). Its value is the potential of a new internal
+    /// net, whose equation [`Self::stamp_integrals`] writes at the end of the
+    /// module.
+    fn idt(&mut self, arguments: &[Expr], site: &Site) -> Option<Number> {
+        if !(1..=4).contains(&arguments.len()) {
+            self.report(
+                DiagnosticKind::InvalidType,
+                site,
+                format!("idt takes 1 to 4 arguments, {} given", arguments.len()),
+            );
+            return None;
+        }
+        if let Some(what) = self.constant {
+            self.report(
+                DiagnosticKind::InvalidDeclaration,
+                site,
+                format!(
+                    "{what} must be a constant expression: idt is an analog operator (LRM 3.4)"
+                ),
+            );
+            return None;
+        }
+        let restriction = if self.in_loop() {
+            Some("idt cannot stand in a 'while' loop (LRM 4.5.15, 5.9)")
+        } else if self.conditionals > 0 {
+            Some("idt cannot stand in a conditional statement whose condition can change during the simulation (LRM 4.5.15, 5.8.1)")
+        } else {
+            None
+        };
+        if let Some(message) = restriction {
+            self.report(DiagnosticKind::UnsupportedOperation, site, message);
+            for argument in arguments.iter().take(3) {
+                self.resolve(argument, None);
+            }
+            return None;
+        }
+        let mut values = [None; 3];
+        let mut failed = false;
+        for (at, argument) in arguments.iter().take(3).enumerate() {
+            match self.resolve(argument, None).and_then(|number| number.node) {
+                Some(node) => values[at] = Some(self.as_real(node, &argument.site)),
+                None => failed = true,
+            }
+        }
+        let mut tolerance_checks = Vec::new();
+        let tolerance = match arguments.get(3) {
+            Some(argument) => {
+                let checks = self.model.statement_checks.len();
+                let node = self.integral_tolerance(argument);
+                tolerance_checks = self.model.statement_checks.split_off(checks);
+                failed |= node.is_none();
+                node
+            }
+            None => None,
+        };
+        self.analog_operators += 1;
+        if failed {
+            return Some(Number::unlowered(Type::Real, false));
+        }
+        let reads = self.model.graph.reads_ddt();
+        if values.iter().flatten().any(|node| reads[node.index()]) {
+            self.report(
+                DiagnosticKind::UnsupportedOperation,
+                site,
+                "an argument of idt that reads ddt is not supported",
+            );
+            return Some(Number::unlowered(Type::Real, false));
+        }
+        let net = self.model.nets.len();
+        self.model.nets.push(Net {
+            // No identifier holds a '#', so this names no declared net.
+            name: format!("idt#{}", self.model.integrals.len()),
+            discipline: None,
+            direction: None,
+            site: site.clone(),
+        });
+        let index = self.model.voltages.len();
+        let value = self
+            .model
+            .graph
+            .input(Input::Voltage(index), Type::Real, site.clone());
+        self.model.voltages.push(Voltage {
+            plus: net,
+            minus: None,
+            node: value,
+            site: site.clone(),
+        });
+        let [integrand, initial, reset] = values;
+        self.model.integrals.push(Integral {
+            net,
+            value,
+            integrand: integrand.expect("an integrand"),
+            initial,
+            reset,
+            tolerance,
+            tolerance_checks,
+            guard: self.guard,
+            site: site.clone(),
+        });
+        Some(Number::from_node(&self.model.graph, value))
+    }
+
+    /// The fourth argument of `idt`: the name of a nature, whose `abstol`
+    /// applies, or a numeric expression (LRM 4.5.4, 4.5.14).
+    fn integral_tolerance(&mut self, argument: &Expr) -> Option<NodeId> {
+        if let ExprKind::Ident(name) = &argument.kind {
+            if self.lookup(&name.text).is_none() {
+                let Some(nature) = self.run.nature(&name.text) else {
+                    self.report(
+                        DiagnosticKind::UnknownSymbol,
+                        &argument.site,
+                        format!(
+                            "'{}' is neither a declared nature nor a declared value: the fourth argument of idt is an abstol or a nature",
+                            name.text
+                        ),
+                    );
+                    return None;
+                };
+                let Some(abstol) = self.run.nature_abstol(nature) else {
+                    self.report(
+                        DiagnosticKind::InvalidDeclaration,
+                        &argument.site,
+                        format!("the nature '{}' has no usable abstol", name.text),
+                    );
+                    return None;
+                };
+                return self
+                    .positive_tolerance(abstol, &argument.site)
+                    .then(|| self.model.graph.real(abstol, argument.site.clone()));
+            }
+        }
+        let number = self.resolve(argument, None)?;
+        Some(self.as_real(number.node?, &argument.site))
+    }
+
+    /// Checks each tolerance that reads no input, once the reads of branch
+    /// flows are resolved. Any other one is sampled and checked at the start
+    /// of each analysis (LRM 4.5.14).
+    fn check_tolerances(&mut self) {
+        for integral in self.model.integrals.clone() {
+            let Some(node) = integral.tolerance else {
+                continue;
+            };
+            let graph = &self.model.graph;
+            let reads_input = |root| {
+                let reached = graph.reachable([root]);
+                graph.nodes().iter().zip(reached).any(|(node, reached)| {
+                    reached && matches!(node.kind, NodeKind::Input(_) | NodeKind::Simparam { .. })
+                })
+            };
+            // A statement that may not run says nothing here: its tolerance
+            // is checked where it is sampled.
+            let runs = integral.guard.is_none_or(|guard| {
+                !reads_input(guard)
+                    && graph
+                        .evaluation()
+                        .read(guard, &Inputs::new(&[], &[], 0.0))
+                        .is_ok_and(|value| !value.is_zero())
+            });
+            if !runs || reads_input(node) {
+                continue;
+            }
+            let value = graph
+                .evaluation()
+                .read(node, &Inputs::new(&[], &[], 0.0))
+                .map(|value| value.to_real());
+            let site = graph.node(node).site.clone();
+            match value {
+                Ok(value) => {
+                    self.positive_tolerance(value, &site);
+                }
+                Err(error) => self.report(
+                    DiagnosticKind::InvalidDeclaration,
+                    &site,
+                    format!("the abstol of idt has no value: {error}"),
+                ),
+            }
+        }
+    }
+
+    fn positive_tolerance(&mut self, value: f64, site: &Site) -> bool {
+        let valid = value > 0.0 && value.is_finite();
+        if !valid {
+            self.report(
+                DiagnosticKind::InvalidDeclaration,
+                site,
+                format!("the abstol of idt must be positive and finite, {value} given"),
+            );
+        }
+        valid
+    }
+
+    /// Writes the equation of every `idt` as the current of its net: see
+    /// [`Integral`].
+    fn stamp_integrals(&mut self) {
+        for integral in self.model.integrals.clone() {
+            let site = &integral.site;
+            let graph = &mut self.model.graph;
+            let y = integral.value;
+            let negated = graph.push(
+                NodeKind::Unary(UnaryOp::Minus, integral.integrand),
+                Type::Real,
+                site.clone(),
+            );
+            let mut residual = negated;
+            if let Some(initial) = integral.initial {
+                let held = graph.push(
+                    NodeKind::Binary(BinaryOp::Subtract, y, initial),
+                    Type::Real,
+                    site.clone(),
+                );
+                let dynamic = graph.input(Input::Dynamic, Type::Integer, site.clone());
+                residual = match integral.reset {
+                    None => graph.push(
+                        NodeKind::Select {
+                            condition: dynamic,
+                            then: negated,
+                            otherwise: held,
+                        },
+                        Type::Real,
+                        site.clone(),
+                    ),
+                    Some(reset) => {
+                        let zero = graph.real(0.0, site.clone());
+                        let asserted = graph.push(
+                            NodeKind::Binary(BinaryOp::NotEqual, reset, zero),
+                            Type::Integer,
+                            site.clone(),
+                        );
+                        let one = graph.integer(1, site.clone());
+                        let fixed = graph.push(
+                            NodeKind::Select {
+                                condition: dynamic,
+                                then: asserted,
+                                otherwise: one,
+                            },
+                            Type::Integer,
+                            site.clone(),
+                        );
+                        graph.push(
+                            NodeKind::Select {
+                                condition: fixed,
+                                then: held,
+                                otherwise: negated,
+                            },
+                            Type::Real,
+                            site.clone(),
+                        )
+                    }
+                };
+            }
+            let derivative = graph.push(NodeKind::Ddt(y), Type::Real, site.clone());
+            let mut current = graph
+                .net_sum(vec![residual, derivative], site)
+                .expect("two terms");
+            if let Some(guard) = integral.guard {
+                current = graph.push(
+                    NodeKind::Select {
+                        condition: guard,
+                        then: current,
+                        otherwise: y,
+                    },
+                    Type::Real,
+                    site.clone(),
+                );
+            }
+            self.model.currents[integral.net] = Some(current);
+        }
     }
 
     /// `ddx(expr, probe)`: the derivative of `expr` with respect to the
@@ -5196,6 +5550,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             loop_checks: self.loop_runs.last().map_or(0, |run| run.checks.len()),
             discarded_flows: self.model.discarded_flows.len(),
             deferred: self.deferred.len(),
+            integrals: self.model.integrals.len(),
+            nets: self.model.nets.len(),
             derivatives: self.derivatives.clone(),
         }
     }
@@ -5209,6 +5565,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         self.temperature = mark.temperature;
         self.mfactor = mark.mfactor;
         self.analog_operators = mark.operators;
+        self.model.integrals.truncate(mark.integrals);
+        self.model.nets.truncate(mark.nets);
         self.model.branches.truncate(mark.branches);
         self.branch_bindings.truncate(mark.branches);
         self.model.voltages.truncate(mark.voltages);
@@ -5870,6 +6228,22 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         for flow in &mut self.model.discarded_flows {
             *flow = mapped(*flow);
         }
+        for integral in &mut self.model.integrals {
+            integral.value = mapped(integral.value);
+            integral.integrand = mapped(integral.integrand);
+            for node in [
+                &mut integral.initial,
+                &mut integral.reset,
+                &mut integral.tolerance,
+                &mut integral.guard,
+            ] {
+                *node = node.map(mapped);
+            }
+            for check in &mut integral.tolerance_checks {
+                check.value = mapped(check.value);
+                check.guard = check.guard.map(mapped);
+            }
+        }
         for source in &mut self.sources {
             if let Some(flow) = &mut source.flow {
                 flow.equation = mapped(flow.equation);
@@ -6080,6 +6454,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             .into_iter()
             .map(|(terms, site)| self.model.graph.net_sum(terms, site))
             .collect();
+        self.check_tolerances();
+        self.stamp_integrals();
     }
 }
 
@@ -6297,7 +6673,7 @@ fn has_analog_operator(expr: &Expr) -> bool {
     expr.walk(&mut |expr| {
         if let ExprKind::Call(call) = &expr.kind {
             match call.callee {
-                Callee::Keyword("ddt" | "ddx") => operators.push(std::ptr::from_ref(expr)),
+                Callee::Keyword("ddt" | "ddx" | "idt") => operators.push(std::ptr::from_ref(expr)),
                 Callee::Keyword("white_noise" | "flicker_noise") => {
                     for argument in &call.arguments {
                         argument.walk(&mut |inner| {

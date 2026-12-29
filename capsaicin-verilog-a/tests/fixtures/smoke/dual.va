@@ -1,0 +1,20 @@
+// A smoke-test model of the time-integral operator idt (LRM 4.5.4). Written
+// for this repository: none of it is copied from a PDK or another simulator.
+`include "disciplines.va"
+
+// Two independent integrals, one with a numeric tolerance and one with the
+// tolerance of a nature.
+module smoke_dual(in, rst, a, b);
+  inout in, rst, a, b;
+  electrical in, rst, a, b;
+  parameter real ka = 1000.0 from (0:inf);
+  parameter real kb = 500.0 from (0:inf);
+  parameter real starta = 0.1;
+  parameter real startb = -0.2;
+  parameter real tol = 1.0n from (0:inf);
+
+  analog begin
+    I(a) <+ V(a) - idt(ka * V(in) * V(in), starta, V(rst) > 0.5, tol);
+    I(b) <+ V(b) - idt(kb * V(in), startb, 0, Charge);
+  end
+endmodule
