@@ -8,6 +8,10 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- `tools/oracle/bsimcmg-device --check` now compares generated BSIM-CMG
+  four-port AC admittances and a switching waveform with ngspice. It also
+  checks all six terminals for charge conservation and correct charge
+  derivatives (#617).
 - `capsaicin::bsim4::Dc::junction_charges` gives the depletion charge and
   capacitance of the BSIM4 source and drain junctions, with the capacitance
   checked against ngspice-47 on self-authored cards and on sky130 and

@@ -5,7 +5,8 @@ mod bsimcmg;
 use bsimcmg::{Bsimcmg, BsimcmgInstance};
 use capsaicin::ac::AcAnalysis;
 use capsaicin::mna::{Ac, Circuit};
-use capsaicin::newton::{OperatingPoint, Options};
+use capsaicin::newton::{Block, Charges, OperatingPoint, Options};
+use capsaicin::transient::{InitialConditions, Method, Sources, Tran, TransientAnalysis, Waveform};
 pub use capsaicin_verilog_a_devices::support;
 use support::{Argument, BindError, Constants};
 
@@ -47,26 +48,82 @@ fn check_selectors(card: &[(&str, Argument)], valid: &BsimcmgInstance) -> Result
     check("SHMOD", |lane| lane.SHMOD = 1)
 }
 
-fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args().skip(1).peekable();
-    let test_selectors = args.next_if(|arg| arg == "--check-selectors").is_some();
-    let vd = args.next().ok_or("missing drain bias")?.parse()?;
-    let vg = args.next().ok_or("missing gate bias")?.parse()?;
-    let parameters = args
-        .map(|pair| {
-            let (name, value) = pair.split_once('=').ok_or("expected NAME=value")?;
-            Ok((name.to_uppercase(), Argument::from(value.parse::<f64>()?)))
-        })
-        .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
-    let overrides: Vec<_> = parameters.iter().map(|(k, v)| (&**k, v.clone())).collect();
-    let instance = BsimcmgInstance::bind(300.15, &overrides)?;
-    if test_selectors {
-        check_selectors(&overrides, &instance)?;
-    }
-    let mut block = Bsimcmg::from_instances(&[instance])?;
-    block.constants = Constants::CODATA_2014;
-    assert_eq!(Bsimcmg::TERMINAL_NAMES, ["d", "g", "s", "e", "di", "si"]);
+const NODES: [&str; 6] = ["d", "g", "s", "b", "di", "si"];
+const FREQUENCIES: [f64; 5] = [0.0, 1e6, 1e7, 1e8, 1e9];
+type Error = Box<dyn std::error::Error>;
 
+// Evaluate each perturbation with the other five voltages clamped, including
+// the access nodes. These are device partials, before any circuit reduction.
+fn report_charges(block: &Bsimcmg, volts: [f64; 6]) {
+    const STEP: f64 = 1e-6;
+    let evaluate = |v: &[f64]| {
+        let mut q = Charges::new(NODES.len(), 1);
+        block.evaluate_charge(v, &mut q);
+        q
+    };
+    let base = evaluate(&volts);
+    for (i, row) in NODES.iter().enumerate() {
+        println!("Q({row}) {:.17e}", base.charge(i, 0));
+    }
+    for (j, col) in NODES.iter().enumerate() {
+        let mut plus = volts;
+        let mut minus = volts;
+        plus[j] += STEP;
+        minus[j] -= STEP;
+        let (high, low) = (evaluate(&plus), evaluate(&minus));
+        for (i, row) in NODES.iter().enumerate() {
+            let fd = (high.charge(i, 0) - low.charge(i, 0)) / (2.0 * STEP);
+            let c = base.capacitance(i, j, 0);
+            println!("dQ({row})/dV({col}) {c:.17e}");
+            println!("FD({row},{col}) {fd:.17e}");
+        }
+    }
+}
+
+fn switching(block: &Bsimcmg) -> Result<(), Error> {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("vdd", "rail", "0", 0.7)
+        .resistor("rload", "rail", "d", 5e3)
+        .voltage_source("vg", "g", "0", 0.0)
+        .nonlinear("dut", ["d", "g", "0", "0", "di", "si"]);
+    let assembly = circuit.assemble()?;
+    let gate = Waveform::pwl(vec![
+        (0.0, 0.0),
+        (20e-12, 0.0),
+        (60e-12, 0.7),
+        (100e-12, 0.7),
+        (140e-12, 0.0),
+        (180e-12, 0.0),
+    ])?;
+    let tran = Tran {
+        method: Method::Gear2,
+        reltol: 1e-5,
+        vntol: 1e-8,
+        abstol: 1e-13,
+        ..Tran::new(0.25e-12, 180e-12)
+    };
+    let result = TransientAnalysis::with_blocks(
+        &assembly,
+        tran,
+        &Sources::new([("vg", gate)]),
+        &InitialConditions::default(),
+        &[(block, &[0])],
+    )?
+    .run()?;
+    let gate = result.signal("v(g)").ok_or("missing v(g)")?;
+    let drain = result.signal("v(d)").ok_or("missing v(d)")?;
+    let source = result.signal("i(vg)").ok_or("missing i(vg)")?;
+    for (i, t) in result.times().iter().enumerate() {
+        println!(
+            "{t:.17e} {:.17e} {:.17e} {:.17e}",
+            gate[i], drain[i], -source[i]
+        );
+    }
+    Ok(())
+}
+
+fn ports(block: &Bsimcmg, vd: f64, vg: f64) -> Result<(), Error> {
     let options = Options {
         gmin: 0.0,
         reltol: 1e-11,
@@ -74,8 +131,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         abstol: 1e-16,
         ..Options::default()
     };
-    // One unit excitation at a time. At 0 Hz the solved branch currents
-    // include the response of di and si to the external terminal voltage.
+    // One unit excitation per column. di and si respond at each frequency.
     for drive in PORTS {
         let mut circuit = Circuit::new();
         for (port, dc) in PORTS.into_iter().zip([vd, vg, 0.0, 0.0]) {
@@ -86,7 +142,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 circuit.voltage_source(source, port, "0", dc);
             }
         }
-        circuit.nonlinear("dut", ["d", "g", "s", "b", "di", "si"]);
+        circuit.nonlinear("dut", NODES);
         let assembly = circuit.assemble()?;
         // Start di and si at their ports' biases. The model's default DITS
         // exponent is zero, for which pow(|Vdi-Vsi|, 0) needs nonzero Vds.
@@ -95,23 +151,62 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             guess[assembly.node_unknown(node).unwrap() as usize] = volts;
         }
         let mut op = OperatingPoint::new(&assembly, &options).with_initial_guess(guess)?;
-        op.block(&block, &[0])?;
+        op.block(block, &[0])?;
         op.solve()?;
-        let ac = AcAnalysis::around(&op)?.sweep(&[0.0])?;
+        if drive == PORTS[0] {
+            report_charges(block, NODES.map(|node| op.node_voltage(node).unwrap()));
+        }
+        let ac = AcAnalysis::around(&op)?.sweep(&FREQUENCIES)?;
         for port in PORTS {
             let source = format!("v{port}");
             if drive == PORTS[0] {
                 let current = -op.branch_current(&source).ok_or("missing DC source")?;
                 println!("I{port} {current:.17e}");
             }
-            let g = -ac
+            let y = ac
                 .signal(&format!("i({source})"))
-                .ok_or("missing AC source")?[0]
-                .re;
-            println!("G{port}{drive} {g:.17e}");
+                .ok_or("missing AC source")?;
+            println!("G{port}{drive} {:.17e}", -y[0].re);
+            for (&f, y) in ac.frequencies().iter().zip(&y).skip(1) {
+                println!("Re(Y{port}{drive})@{f:.0}Hz {:.17e}", -y.re);
+                println!("Im(Y{port}{drive})@{f:.0}Hz {:.17e}", -y.im);
+            }
         }
     }
     Ok(())
+}
+
+fn run() -> Result<(), Error> {
+    let mut args = std::env::args().skip(1).peekable();
+    let test_selectors = args.next_if(|arg| arg == "--check-selectors").is_some();
+    let transient = args.next_if(|arg| arg == "--transient").is_some();
+    let celsius: f64 = args.next().ok_or("missing temperature")?.parse()?;
+    let bias = if transient {
+        None
+    } else {
+        let vd = args.next().ok_or("missing drain bias")?.parse()?;
+        let vg = args.next().ok_or("missing gate bias")?.parse()?;
+        Some((vd, vg))
+    };
+    let parameters = args
+        .map(|pair| {
+            let (name, value) = pair.split_once('=').ok_or("expected NAME=value")?;
+            Ok((name.to_uppercase(), Argument::from(value.parse::<f64>()?)))
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    let overrides: Vec<_> = parameters.iter().map(|(k, v)| (&**k, v.clone())).collect();
+    let instance = BsimcmgInstance::bind(celsius + 273.15, &overrides)?;
+    if test_selectors {
+        check_selectors(&overrides, &instance)?;
+    }
+    let mut block = Bsimcmg::from_instances(&[instance])?;
+    block.constants = Constants::CODATA_2014;
+    assert_eq!(Bsimcmg::TERMINAL_NAMES, ["d", "g", "s", "e", "di", "si"]);
+
+    match bias {
+        Some((vd, vg)) => ports(&block, vd, vg),
+        None => switching(&block),
+    }
 }
 
 fn main() {
