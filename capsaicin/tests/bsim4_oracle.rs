@@ -189,8 +189,8 @@
 //! grid of 40 biases on the default size, at the same corners and
 //! temperatures. In reverse operation the decks stop at a drain bias of
 //! `-0.5 V`: beyond it the drain junction of the core, forward-biased
-//! behind the two resistors, carries a current the comparison's solve of
-//! those resistors does not settle on.
+//! behind the two resistors, carries a current these decks were written
+//! without, and they have not been extended beyond that bias.
 //!
 //! The `pinned_gf180mcu_nfet_05v0` and `pinned_gf180mcu_pfet_05v0` decks
 //! hold the 5 V wrappers of gf180mcu, the 6 V cards behind the library's
@@ -1634,6 +1634,8 @@ fn a_starved_device_converges_behind_its_resistors() {
         } else {
             (point.id, point.id - point.isub)
         };
+        // Each junction current leaves its terminal from the body.
+        let (into_drain, out_of_source) = (into_drain - point.ibd, out_of_source + point.ibs);
         let drop = |voltage: f64, current: f64, ohms: f64| (voltage - current * ohms).abs();
         assert!(
             drop(source, out_of_source, rs) <= 1e-9
@@ -1658,12 +1660,16 @@ fn a_drain_port_at_the_source_potential_is_its_own_solution() {
     for ports in [(0.0, 1.5, 0.0), (0.0, 0.7, -1.8), (0.0, 2.5, 0.0)] {
         for (rd, rs) in [(1e5, 0.0), (0.0, 1e5), (3e3, 1e4)] {
             let (vds, vgs, vbs) = behind(&dc, &inst, 1.0, (rd, rs), ports);
-            let error = (vds - ports.0)
+            // The junction currents still cross the resistors.
+            let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+            let source = rs * (point.id + point.ibs);
+            let drain = -rd * (point.id - point.ibd);
+            let error = (vds - (drain - source))
                 .abs()
-                .max((vgs - ports.1).abs())
-                .max((vbs - ports.2).abs());
+                .max((vgs - (ports.1 - source)).abs())
+                .max((vbs - (ports.2 - source)).abs());
             assert!(
-                error <= 1e-15,
+                error <= 1e-13,
                 "{ports:?} behind {rd:?} and {rs:?}: the biases are {:?}",
                 (vds, vgs, vbs)
             );
@@ -1728,7 +1734,7 @@ fn a_resistor_that_reads_the_drain_settles_at_its_own_current() {
         let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
         // The current through the resistor at the drain it reads leaves
         // that drain.
-        let carried = (point.id + point.isub) * resistance(ports.0, vds);
+        let carried = (point.id + point.isub - point.ibd) * resistance(ports.0, vds);
         assert!(
             (ports.0 - vds - carried).abs() <= 1e-9 * ports.0.abs(),
             "{ports:?}: the drop is not the current through the resistor at the drain it reads"
@@ -1737,7 +1743,7 @@ fn a_resistor_that_reads_the_drain_settles_at_its_own_current() {
         // root and less below it.
         let current = |drain: f64| {
             let at = dc.evaluate(&inst, drain, ports.1, ports.2).unwrap();
-            at.id + at.isub - (ports.0 - drain) / resistance(ports.0, drain)
+            at.id + at.isub - at.ibd - (ports.0 - drain) / resistance(ports.0, drain)
         };
         let (mut low, mut high) = (0.0, ports.0);
         assert!(
@@ -5257,6 +5263,8 @@ fn biases_behind_resistances_carry_the_currents_through_them() {
         } else {
             (point.id, point.id - point.isub)
         };
+        // Each junction current leaves its terminal from the body.
+        let (into_drain, out_of_source) = (into_drain - point.ibd, out_of_source + point.ibs);
         let drop = |voltage: f64, current: f64, ohms: f64| (voltage - current * ohms).abs();
         assert!(
             drop(source, out_of_source, rs) <= 1e-9
