@@ -1286,6 +1286,7 @@ total source current, including the block conductance supplied by
 `TransientAnalysis` (#586). The ascending ramp starting from a −2 V DC
 equilibrium reached the transient iteration limit for the larger device
 at −40 °C. The measured ramp starts at the +2 V equilibrium.
+[Issue #589](https://github.com/2AMLogic/capsaicin/issues/589) gives the ascending-ramp reproducer.
 
 **Status, 2026-12-28 (#549).** The same front end reads `r3_cmc.va` and
 `mosvar.va` of the same revision, at

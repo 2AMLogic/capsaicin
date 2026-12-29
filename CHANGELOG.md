@@ -10,7 +10,7 @@ changed, and why it matters. The format is set out in
 
 - `tools/oracle/sg13-passives` checks the generated SG13G2 resistor and
   MOS varactor blocks against pinned ngspice, including resistor
-  self-heating, varactor admittance and ramp current (#584).
+  self-heating, varactor admittance and ramp current (#588).
 - The BSIM4 DC core reports the source and drain junction currents and
   conductances (`ibs`, `ibd`, `gbs`, `gbd`) for `diomod` 0, 1 and 2,
   including trap-assisted tunnelling, and solves them with the terminal
