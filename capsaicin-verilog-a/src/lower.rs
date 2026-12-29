@@ -5175,7 +5175,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     /// The fourth argument of `idt`: the name of a nature, whose `abstol`
-    /// applies, or a constant numeric expression (LRM 4.5.4).
+    /// applies, or a numeric expression (LRM 4.5.4, 4.5.14).
     fn integral_tolerance(&mut self, argument: &Expr) -> Option<NodeId> {
         if let ExprKind::Ident(name) = &argument.kind {
             if self.lookup(&name.text).is_none() {
@@ -5204,25 +5204,29 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             }
         }
         let number = self.resolve(argument, None)?;
-        if !number.constant {
-            self.report(
-                DiagnosticKind::InvalidDeclaration,
-                &argument.site,
-                "the abstol of idt must be a constant expression (LRM 4.5.4)",
-            );
-            return None;
-        }
         let node = self.as_real(number.node?, &argument.site);
-        // A value with no parameter in it is checked here; one with a
-        // parameter is checked as each instance evaluates.
-        if let Ok(value) = self
+        // A value that reads no input is checked here. Any other one is
+        // sampled and checked at the start of each analysis (LRM 4.5.14).
+        let reached = self.model.graph.reachable([node]);
+        let reads_input = self
             .model
             .graph
-            .evaluation()
-            .read(node, &Inputs::new(&[], &[], 0.0))
-        {
-            if !self.positive_tolerance(value.to_real(), argument) {
-                return None;
+            .nodes()
+            .iter()
+            .zip(reached)
+            .any(|(node, reached)| {
+                reached && matches!(node.kind, NodeKind::Input(_) | NodeKind::Simparam { .. })
+            });
+        if !reads_input {
+            if let Ok(value) = self
+                .model
+                .graph
+                .evaluation()
+                .read(node, &Inputs::new(&[], &[], 0.0))
+            {
+                if !self.positive_tolerance(value.to_real(), argument) {
+                    return None;
+                }
             }
         }
         Some(node)

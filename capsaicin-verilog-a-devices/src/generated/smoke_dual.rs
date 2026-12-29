@@ -681,11 +681,7 @@ impl Block for SmokeDual {
                     tolerance: Some(n30),
                 },
             );
-            if !(n12 > 0.0 && n12.is_finite())
-                || !(n30 > 0.0 && n30.is_finite())
-                || !n22.is_finite()
-                || !n31.is_finite()
-            {
+            if !n22.is_finite() || !n31.is_finite() {
                 support::invalidate_charge(out, lane);
             }
         }

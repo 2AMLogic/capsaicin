@@ -122,6 +122,16 @@ fn a_constant_condition_guards_the_equation() {
     capsaicin_verilog_a::emit(&mut lowered, "m.va").unwrap();
 }
 
+/// LRM 4.5.14: a tolerance that reads an input is sampled by the analysis,
+/// and nothing about its value is decided at compile time.
+#[test]
+fn a_tolerance_that_reads_an_input_lowers_and_emits() {
+    for tolerance in ["$temperature * 1p", "1p * (1 + V(p, n) * V(p, n))"] {
+        let mut lowered = model(&format!("analog I(p, n) <+ idt(1, 0, 0, {tolerance});"));
+        capsaicin_verilog_a::emit(&mut lowered, "m.va").unwrap();
+    }
+}
+
 #[test]
 fn wrong_arguments_and_places_are_diagnosed() {
     let contribution = |call: &str| format!("analog I(p, n) <+ {call};");
@@ -141,10 +151,6 @@ fn wrong_arguments_and_places_are_diagnosed() {
         (
             contribution("idt(1, 0, 0, -1n)"),
             "must be positive and finite",
-        ),
-        (
-            contribution("idt(1, 0, 0, V(p, n))"),
-            "must be a constant expression",
         ),
         (
             contribution("idt(1, 0, 0, Missing)"),

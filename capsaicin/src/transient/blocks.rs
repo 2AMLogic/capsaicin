@@ -70,6 +70,9 @@ pub(super) struct Group<'a> {
     /// The absolute tolerance on every current of the last evaluation:
     /// `[terminal][instance]`.
     absolute: Vec<f64>,
+    /// The tolerance of each time integral on its integrand, as sampled at
+    /// the start of the analysis: `[terminal][instance]`.
+    tolerances: Vec<Option<f64>>,
     pub history: ChargeHistory,
     pub trial: Trial,
     /// The history at a midpoint or during a jump.
@@ -92,6 +95,7 @@ impl<'a> Group<'a> {
             expansion: vec![0.0; points],
             predicted: vec![0.0; points],
             absolute: vec![0.0; points],
+            tolerances: vec![None; points],
             history,
             trial,
             staged_history,
@@ -152,19 +156,16 @@ impl<'a> Group<'a> {
                     old,
                     new,
                     new - (q - q_half),
-                    halves
-                        .integral(row, lane)
-                        .and_then(|state| state.tolerance)
-                        .map_or_else(
-                            || {
-                                if row < first_flow {
-                                    (vntol * capacitance).max(h * abstol)
-                                } else {
-                                    (abstol * capacitance).max(h * vntol)
-                                }
-                            },
-                            |tolerance| h * tolerance,
-                        ),
+                    self.tolerances[row * self.placed.lanes + lane].map_or_else(
+                        || {
+                            if row < first_flow {
+                                (vntol * capacitance).max(h * abstol)
+                            } else {
+                                (abstol * capacitance).max(h * vntol)
+                            }
+                        },
+                        |tolerance| h * tolerance,
+                    ),
                     Some(node as usize),
                 ))
             })
@@ -292,8 +293,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                     group.absolute[at] = match group.trial.charges().integral(row, lane) {
                         // The two terms of an integral's equation cancel at
                         // its solution: weigh the residual by their size.
-                        Some(state) => {
-                            state.tolerance.unwrap_or(self.newton_options.abstol)
+                        Some(_) => {
+                            group.tolerances[at].unwrap_or(self.newton_options.abstol)
                                 + self.newton_options.reltol
                                     * group.trial.derivative(row, lane).abs()
                                 + rounding_floor(
@@ -531,6 +532,65 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         }
     }
 
+    /// Without an operating point, a time integral with an initial
+    /// condition starts there: its equation is `y - y0` at time zero. An
+    /// initial condition may read another integral, of this block or of
+    /// another, so the values are passed on until none of them moves.
+    fn initial_integrals(&mut self) -> Result<(), TranError> {
+        for _ in 0..self.newton_options.max_iterations {
+            let mut moved = false;
+            for group in &mut self.groups {
+                gather(
+                    &self.state.x,
+                    &group.placed.nodes,
+                    group.placed.terminals,
+                    group.placed.lanes,
+                    &mut group.expansion,
+                );
+                group.history.linearize(
+                    group.placed.block,
+                    0.0,
+                    &group.expansion,
+                    self.newton_options.gmin,
+                    &mut group.trial,
+                );
+                for lane in 0..group.placed.lanes {
+                    for terminal in 0..group.placed.terminals {
+                        let initialized = group
+                            .trial
+                            .charges()
+                            .integral(terminal, lane)
+                            .is_some_and(|state| state.initialized);
+                        let node = group.placed.node(lane, terminal);
+                        if !initialized || node == NO_SLOT {
+                            continue;
+                        }
+                        let residual = group.trial.linearized().current(terminal, lane);
+                        // A value that is not finite is reported by the seed.
+                        if !residual.is_finite() {
+                            continue;
+                        }
+                        let old = self.state.x[node as usize];
+                        self.state.x[node as usize] = old - residual;
+                        moved |= !within(
+                            old - residual,
+                            old,
+                            self.newton_options.reltol,
+                            self.newton_options.vntol,
+                        );
+                    }
+                }
+            }
+            if !moved {
+                return Ok(());
+            }
+        }
+        Err(TranError::NonConvergence {
+            time: 0.0,
+            reason: Reason::IterationLimit,
+        })
+    }
+
     /// Seeds the charge history of each block at the initial solution:
     /// the initial point is an operating point, where the derivative of a
     /// charge is zero whatever the charge is.
@@ -539,6 +599,9 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// initialization.
     pub(super) fn seed_blocks(&mut self) -> Result<(), TranError> {
         self.integrals.clear();
+        if self.tran.uic {
+            self.initial_integrals()?;
+        }
         for group in &mut self.groups {
             gather(
                 &self.state.x,
@@ -554,10 +617,11 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 self.newton_options.gmin,
                 &mut group.trial,
             );
-            // Without an operating point, a time integral with an initial
-            // condition starts there: its equation is `y - y0` here.
-            let mut moved = false;
-            for lane in 0..group.placed.lanes {
+            // The tolerance of an integral is sampled here, at the start of
+            // the analysis, and kept (LRM 4.5.14).
+            let lanes = group.placed.lanes;
+            group.tolerances.fill(None);
+            for lane in 0..lanes {
                 for terminal in 0..group.placed.terminals {
                     let Some(state) = group.trial.charges().integral(terminal, lane) else {
                         continue;
@@ -567,30 +631,18 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                         continue;
                     }
                     if let Some(tolerance) = state.tolerance {
+                        if !(tolerance > 0.0 && tolerance.is_finite()) {
+                            return Err(TranError::NonConvergence {
+                                time: 0.0,
+                                reason: Reason::InvalidTolerance {
+                                    instance: group.instance(lane),
+                                },
+                            });
+                        }
+                        group.tolerances[terminal * lanes + lane] = Some(tolerance);
                         self.integrals.push((node as usize, tolerance));
                     }
-                    if self.tran.uic && state.initialized {
-                        self.state.x[node as usize] -=
-                            group.trial.linearized().current(terminal, lane);
-                        moved = true;
-                    }
                 }
-            }
-            if moved {
-                gather(
-                    &self.state.x,
-                    &group.placed.nodes,
-                    group.placed.terminals,
-                    group.placed.lanes,
-                    &mut group.expansion,
-                );
-                group.history.linearize(
-                    group.placed.block,
-                    0.0,
-                    &group.expansion,
-                    self.newton_options.gmin,
-                    &mut group.trial,
-                );
             }
             if let Some(lane) = (0..group.placed.lanes).find(|&k| !group.trial.is_finite(k)) {
                 return Err(TranError::NonConvergence {

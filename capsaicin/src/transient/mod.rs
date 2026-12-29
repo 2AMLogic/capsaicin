@@ -114,8 +114,10 @@ const SHORTEST_RESTART: f64 = 1e-9;
 /// epsilons, within round-off of the time itself.
 const FLOOR: f64 = 10.0 * f64::EPSILON;
 /// The longest step, as a fraction of the ceiling, over which a time
-/// integral's reset may engage or release. A longer step that switches one
-/// is rejected.
+/// integral's reset may engage or release, when `reltol` does not ask for a
+/// shorter one: the value a released integral keeps is the one of the point
+/// before the switch, so the resolution of the switch is its accuracy. A
+/// longer step that switches one is rejected.
 const RESET_STEP: f64 = 1e-3;
 
 /// The time-integration method. Both start at order one, with backward
@@ -1187,8 +1189,14 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         // Close in on it by shorter steps, then take it as a breakpoint: the
         // error estimate measures a jump that does not shrink with the step.
         let switched = self.switches();
-        if switched && h > self.max_step * RESET_STEP && h > FLOOR * t {
-            return self.reject(t, proposal, h, 0.0, Failure::Error(None));
+        let resolution = self.max_step * RESET_STEP.min(self.newton_options.reltol);
+        if switched && h > resolution && h > FLOOR * t {
+            // Locating a switch is not a failure to converge: it does not
+            // count towards the rejection limit, and it ends at the
+            // resolution.
+            self.state.rejected += 1;
+            self.state.step = (h * SMALLEST_CUT).max(FLOOR * t);
+            return Ok(false);
         }
         let (estimate, worst) = if switched {
             (0.0, None)

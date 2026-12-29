@@ -24,6 +24,7 @@ pub const SELECTOR: &str = "capsaicin-verilog-a/tests/fixtures/smoke/selector.va
 
 /// The fixtures of the time-integral operator.
 pub const FOLLOWER: &str = "capsaicin-verilog-a/tests/fixtures/smoke/follower.va";
+pub const GUARDS: &str = "capsaicin-verilog-a/tests/fixtures/smoke/guards.va";
 pub const INTEGRATOR: &str = "capsaicin-verilog-a/tests/fixtures/smoke/integrator.va";
 pub const RESET: &str = "capsaicin-verilog-a/tests/fixtures/smoke/reset.va";
 pub const EQUILIBRIUM: &str = "capsaicin-verilog-a/tests/fixtures/smoke/equilibrium.va";

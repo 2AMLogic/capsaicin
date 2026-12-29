@@ -2237,10 +2237,12 @@ The noise contribution of a circuit is not computed here.
 The five forms of 4.5.4 (Table 4-18) lower: `idt(x)`, `idt(x, ic)`,
 `idt(x, ic, assert)`, `idt(x, ic, assert, abstol)` and
 `idt(x, ic, assert, nature)`. A nature stands for its own `abstol`, or the
-one it inherits. The `abstol` is a constant expression and may read
-parameters; unlike 4.5.14, a varying one is refused rather than held at its
-starting value. One that is not positive is a diagnostic, or an invalid lane
-when a parameter decides it.
+one it inherits. The `abstol` expression is sampled at the start of each
+analysis and that value is kept (4.5.14): the operating point samples it at
+its initial guess, a transient at its initial point. An active one that is
+not positive and finite is a diagnostic when it reads no input, and otherwise
+fails the analysis (`Reason::InvalidTolerance`). In an untaken arm it is
+ignored, as are errors of the reset there.
 
 Each occurrence adds an internal terminal to the block, named `idt#0`,
 `idt#1` and so on, whose potential `y` is the integral. A circuit gives it a
@@ -2262,15 +2264,18 @@ parameters, the integral of an untaken arm is zero.
 
 In a transient:
 
-- A reset that engages or releases in a step longer than a thousandth of the
-  step ceiling rejects the step. The step that switches it is taken without
-  an error estimate and restarts the rule at order one, as a breakpoint
-  does.
+- A reset that engages or releases in a step longer than the step ceiling
+  times the smaller of `reltol` and one thousandth rejects the step. The step
+  that switches it is taken without an error estimate and restarts the rule
+  at order one, as a breakpoint does. A released integral keeps the value of
+  the point before the switch, so `reltol` sets how closely it is captured.
 - The integrand's `abstol`, when given, is the tolerance of the equation's
   residual, and times the step that of `y`. Without one the solver's own
   tolerances apply.
 - Under `uic`, `y` starts at `ic`, evaluated at the `.ic` voltages, and at
-  zero without one. Each run starts its own history.
+  zero without one. An `ic` that reads another integral starts from that
+  one's initial value; initial conditions that do not settle fail the run.
+  Each run starts its own history.
 
 Limits:
 
@@ -2285,6 +2290,8 @@ Limits:
 - The full PSP non-quasi-static module is not yet generated or validated
   (#250).
 
+`guards.va` holds the release of a reset, initial conditions that read
+another integral, untaken arms and tolerances that read inputs.
 `follower.va` drives a potential contribution with an integral and is held
 to its analytic solution. The fixtures `integrator.va`, `reset.va`,
 `equilibrium.va` and `dual.va` under

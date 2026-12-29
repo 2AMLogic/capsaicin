@@ -23,6 +23,7 @@ use capsaicin_verilog_a_devices::generated::smoke_equilibrium::{
 use capsaicin_verilog_a_devices::generated::smoke_follower::{
     SmokeFollower, SmokeFollowerInstance,
 };
+use capsaicin_verilog_a_devices::generated::smoke_guards::{SmokeGuards, SmokeGuardsInstance};
 use capsaicin_verilog_a_devices::generated::smoke_integrator::{
     SmokeIntegrator, SmokeIntegratorInstance,
 };
@@ -710,5 +711,137 @@ fn an_integral_drives_a_potential_contribution() {
             let exact = 1.0 - 0.75 * (-1000.0 * t).exp();
             assert!((sample[0] - exact).abs() < 1e-5, "{t}: {sample:?}");
         }
+    }
+}
+
+fn guards(overrides: &[(&str, f64)]) -> SmokeGuards {
+    let overrides: Vec<_> = overrides
+        .iter()
+        .map(|&(name, value)| (name, Argument::from(value)))
+        .collect();
+    SmokeGuards::from_instances(&[SmokeGuardsInstance::bind(KELVIN, &overrides).unwrap()]).unwrap()
+}
+
+fn guards_circuit(sources: &[Source]) -> Assembly {
+    circuit(
+        // The ports, the seven integrals and the three flows.
+        &[
+            "ctl", "rst", "chain", "off", "tol", "rel", "y0", "y1", "y2", "y3", "y4", "y5", "y6",
+            "i0", "i1", "i2",
+        ],
+        sources,
+        &["chain", "off", "tol", "rel"],
+    )
+}
+
+/// The released value is the initial condition at the release, to `reltol`,
+/// though the release is at no breakpoint.
+#[test]
+fn a_released_integral_keeps_the_value_of_the_release() {
+    let ramp = |from, to| Waveform::pwl(vec![(0.0, from), (1.0, to)]).unwrap();
+    let sources = [
+        Source {
+            wave: Some(ramp(0.0, 1.0)),
+            ..dc("vctl", "ctl", 0.0)
+        },
+        Source {
+            wave: Some(ramp(1.0, 0.0)),
+            ..dc("vrst", "rst", 1.0)
+        },
+    ];
+    let assembly = guards_circuit(&sources);
+    let block = guards(&[]);
+    let waves = Sources::new(
+        sources
+            .iter()
+            .map(|s| (s.name, s.wave.clone().expect("a ramp"))),
+    );
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut tran = Tran::new(0.1, 1.0);
+        tran.method = method;
+        tran.reltol = 1e-8;
+        tran.vntol = 1e-9;
+        tran.tmax = Some(0.1);
+        let instances: &[usize] = &[0];
+        let mut run = TransientAnalysis::with_blocks(
+            &assembly,
+            tran,
+            &waves,
+            &InitialConditions::default(),
+            &[(&block, instances)],
+        )
+        .unwrap();
+        let result = run.run().unwrap();
+        let end = *result.signal("v(rel)").unwrap().last().unwrap();
+        assert!((end - 0.5).abs() < 1e-8, "{method:?}: {end:.12}");
+    }
+}
+
+#[test]
+fn uic_passes_an_initial_condition_on_to_the_integral_that_reads_it() {
+    let sources = [dc("vctl", "ctl", 0.0), dc("vrst", "rst", 0.0)];
+    let assembly = guards_circuit(&sources);
+    let block = guards(&[]);
+    let mut tran = Tran::new(20e-6, 1e-3);
+    tran.uic = true;
+    let instances: &[usize] = &[0];
+    let mut run = TransientAnalysis::with_blocks(
+        &assembly,
+        tran,
+        &Sources::default(),
+        &InitialConditions::default(),
+        &[(&block, instances)],
+    )
+    .unwrap();
+    let result = run.run().unwrap();
+    let out = result.signal("v(chain)").unwrap();
+    assert!((out.last().unwrap() - 1.0).abs() < 1e-9, "{out:?}");
+}
+
+/// The reset of the untaken arm is the square root of a negative number and
+/// its tolerance is zero: neither fails an analysis.
+#[test]
+fn an_untaken_integral_has_no_errors_and_no_tolerance() {
+    let sources = [dc("vctl", "ctl", 0.0), dc("vrst", "rst", 0.0)];
+    let assembly = guards_circuit(&sources);
+    let off = assembly.node_unknown("off").unwrap() as usize;
+    // An active tolerance of zero is the next test's.
+    let block = guards(&[]);
+    let (samples, ..) = transient(
+        &assembly,
+        &block,
+        &sources,
+        Method::Trapezoidal,
+        &[0.0, 1e-4],
+        &["off"],
+        1e-6,
+    );
+    assert!(
+        samples.iter().all(|s| s[0].abs() < 1e-12),
+        "{off} {samples:?}"
+    );
+}
+
+#[test]
+fn an_active_tolerance_that_is_not_positive_fails_the_operating_point_and_uic() {
+    let sources = [dc("vctl", "ctl", 2.0), dc("vrst", "rst", 0.0)];
+    let assembly = guards_circuit(&sources);
+    for bad in [0.0, -1.0] {
+        let block = guards(&[("eps", bad)]);
+        let mut point = OperatingPoint::new(&assembly, &Options::default());
+        point.block(&block, &[0]).unwrap();
+        let error = point.solve().unwrap_err().to_string();
+        assert!(error.contains("idt tolerance"), "{error}");
+        let mut tran = Tran::new(20e-6, 1e-3);
+        tran.uic = true;
+        let instances: &[usize] = &[0];
+        let run = TransientAnalysis::with_blocks(
+            &assembly,
+            tran,
+            &Sources::default(),
+            &InitialConditions::default(),
+            &[(&block, instances)],
+        );
+        assert!(run.is_err(), "{bad}");
     }
 }

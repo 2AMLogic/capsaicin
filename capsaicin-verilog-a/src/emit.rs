@@ -4163,9 +4163,17 @@ impl<'a> Emitter<'a> {
                 Some(reset) => both(Some(nonzero(reset))),
                 None => "false".to_owned(),
             };
-            let tolerance = match integral.tolerance {
-                Some(node) => format!("Some({})", Self::var(node)),
-                None => "None".to_owned(),
+            let tolerance = match (integral.tolerance, &guard) {
+                (Some(node), Some(guard)) => {
+                    // `if` takes the condition without its parentheses.
+                    let condition = &guard[1..guard.len() - 1];
+                    format!(
+                        "if {condition} {{ Some({}) }} else {{ None }}",
+                        Self::var(node)
+                    )
+                }
+                (Some(node), None) => format!("Some({})", Self::var(node)),
+                (None, _) => "None".to_owned(),
             };
             units.push(vec![
                 format!("            out.set_integral({terminal}, lane, capsaicin::newton::IntegralState {{"),
@@ -4174,13 +4182,18 @@ impl<'a> Emitter<'a> {
                 format!("                tolerance: {tolerance},"),
                 "            });".to_owned(),
             ]);
-            if let Some(node) = integral.tolerance {
-                invalid.push(format!("!({0} > 0.0 && {0}.is_finite())", Self::var(node)));
+            // An error of a reset or a tolerance counts only where its
+            // statement runs; the guard's own error counts everywhere. The
+            // solver checks the value of the tolerance when it samples it.
+            if let Some(root) = integral.guard {
+                if flags.fallible[root.index()] {
+                    invalid.push(format!("bad_{root}"));
+                }
             }
-        }
-        for root in self.integral_roots() {
-            if flags.fallible[root.index()] {
-                invalid.push(format!("bad_{root}"));
+            for root in [integral.reset, integral.tolerance].into_iter().flatten() {
+                if flags.fallible[root.index()] {
+                    invalid.push(both(Some(format!("bad_{root}"))));
+                }
             }
         }
         for root in self.charge_roots() {

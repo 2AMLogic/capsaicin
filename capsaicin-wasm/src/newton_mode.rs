@@ -1282,6 +1282,7 @@ fn reason_kind(r: Reason) -> &'static str {
         Reason::IterationLimit => "IterationLimit",
         Reason::Singular { .. } => "Singular",
         Reason::NonFinite { .. } => "NonFinite",
+        Reason::InvalidTolerance { .. } => "InvalidTolerance",
     }
 }
 

@@ -143,6 +143,12 @@ pub enum Reason {
         /// The index of the instance in [`NonlinearInstances`](crate::mna::NonlinearInstances).
         instance: Option<usize>,
     },
+    /// The tolerance on the integrand of an active time integral is not
+    /// positive and finite.
+    InvalidTolerance {
+        /// The index of the instance in [`NonlinearInstances`](crate::mna::NonlinearInstances).
+        instance: usize,
+    },
 }
 
 impl fmt::Display for Reason {
@@ -169,6 +175,10 @@ impl fmt::Display for Reason {
                 ),
                 None => write!(f, "the solution is not finite"),
             },
+            Self::InvalidTolerance { instance } => write!(
+                f,
+                "the idt tolerance of nonlinear instance {instance} is not positive and finite"
+            ),
         }
     }
 }
@@ -639,21 +649,29 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                 group.placed.lanes,
                 &mut group.expansion,
             );
-            // The tolerances of the time integrals are constants of the
-            // instances, which the charge evaluation states.
-            if group.placed.block.has_charge() {
+            // The tolerances of the time integrals are sampled at the start
+            // of the analysis (LRM 4.5.14), which the charge evaluation
+            // states, and kept by the gmin and source steps.
+            if group.integrals.is_empty() && group.placed.block.has_charge() {
                 let (terminals, lanes) = (group.placed.terminals, group.placed.lanes);
                 let mut charges = Charges::new(terminals, lanes);
                 (group.placed.block).evaluate_charge(&group.expansion, &mut charges);
-                group.integrals.clear();
+                let mut integrals = Vec::new();
                 for terminal in 0..terminals {
-                    for lane in 0..lanes {
+                    for (lane, &instance) in group.placed.instances.iter().enumerate() {
                         if let Some(state) = charges.integral(terminal, lane) {
                             let tolerance = state.tolerance.unwrap_or(self.options.abstol);
-                            group.integrals.push((terminal * lanes + lane, tolerance));
+                            // A caller's own `abstol` is not checked here.
+                            if state.tolerance.is_some()
+                                && !(tolerance > 0.0 && tolerance.is_finite())
+                            {
+                                return Err(Reason::InvalidTolerance { instance });
+                            }
+                            integrals.push((terminal * lanes + lane, tolerance));
                         }
                     }
                 }
+                group.integrals = integrals;
             }
         }
         let mut check_currents = false;

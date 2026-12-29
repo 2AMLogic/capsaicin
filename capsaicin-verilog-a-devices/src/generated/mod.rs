@@ -7,6 +7,7 @@ pub mod smoke_diode;
 pub mod smoke_dual;
 pub mod smoke_equilibrium;
 pub mod smoke_follower;
+pub mod smoke_guards;
 pub mod smoke_inductor;
 pub mod smoke_integrator;
 pub mod smoke_reset;
