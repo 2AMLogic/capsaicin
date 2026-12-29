@@ -1,6 +1,6 @@
 [package]
 name = "capsaicin"
-description = "A from-scratch circuit simulator in the SPICE problem class. Early: MNA assembly, a sparse LU solver for real and complex values, AC analysis of linear circuits, and the Newton iteration of the DC operating point, driven by device blocks; no production device model yet."
+description = "A from-scratch circuit simulator in the SPICE problem class. Early: MNA assembly, a sparse LU solver for real and complex values, AC analysis of linear circuits, and the Newton iteration of the DC operating point, driven by device blocks, of which the SPICE junction diode is the first."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -262,6 +262,11 @@ impl Block for SmokeReset {
         true
     }
 
+    /// The oracle adds no gmin to a compiled model's branches.
+    fn gmin_only_while_stepping(&self) -> bool {
+        true
+    }
+
     #[allow(unused_variables)]
     fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {
         let lanes = out.lanes();

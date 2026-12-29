@@ -26,7 +26,7 @@ use crate::newton::{Linearized, Options, Reason};
 use crate::solver::{FactorizeError, SparseLu};
 use std::mem::swap;
 
-use super::charge::{ChargeHistory, Trial};
+use super::charge::{ChargeHistory, Companion, Trial};
 use super::TransientAnalysis;
 use super::{slope_change, voltage_source_unknowns, Coefficients, Rule, StepStart, TranError};
 
@@ -176,6 +176,36 @@ impl<'a> Group<'a> {
         })
     }
 
+    /// Sample each integral's tolerance at the actual initial solution (LRM
+    /// 4.5.14). A zero-bias trial used to find that solution is provisional.
+    fn sample_tolerances(&mut self, integrals: &mut Vec<(usize, f64)>) -> Result<(), TranError> {
+        let lanes = self.placed.lanes;
+        for lane in 0..lanes {
+            for terminal in 0..self.placed.terminals {
+                let Some(state) = self.trial.charges().integral(terminal, lane) else {
+                    continue;
+                };
+                let node = self.placed.node(lane, terminal);
+                if node == NO_SLOT {
+                    continue;
+                }
+                if let Some(tolerance) = state.tolerance {
+                    if !(tolerance > 0.0 && tolerance.is_finite()) {
+                        return Err(TranError::NonConvergence {
+                            time: 0.0,
+                            reason: Reason::InvalidTolerance {
+                                instance: self.instance(lane),
+                            },
+                        });
+                    }
+                    self.tolerances[terminal * lanes + lane] = Some(tolerance);
+                    integrals.push((node as usize, tolerance));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The index, in the assembly, of the instance of `lane`.
     pub(super) fn instance(&self, lane: usize) -> usize {
         self.placed.instances[lane]
@@ -183,6 +213,46 @@ impl<'a> Group<'a> {
 }
 
 impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
+    /// Resolve a singular DC initialization using the dynamic elements.
+    /// A backward Euler companion against the zero-bias state gives the
+    /// floating capacitor nodes their charge balance. Increase the
+    /// companion interval until the result also satisfies the static
+    /// equations, so ordinary RC nodes start at their DC bias. All solves
+    /// see the time-zero sources and leave the accepted history untouched.
+    pub(super) fn start_with_charge(&mut self) -> Result<(), TranError> {
+        self.seed_blocks(StepStart::Startup)?;
+        let dc = Coefficients {
+            a0: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            kappa: 0.0,
+            error_factor: 0.0,
+        };
+        let error = |reason| TranError::NonConvergence { time: 0.0, reason };
+        let mut interval = self.state.step;
+        for _ in 0..self.newton_options.max_iterations {
+            let c = Coefficients::new(self.tran.method, 1, interval, 0.0, 0.0);
+            if let Some(reason) = self.newton(0.0, &c, StepStart::Startup)? {
+                return Err(error(reason));
+            }
+            self.load_newton(0.0, &dc, StepStart::Startup, false)
+                .map_err(error)?;
+            let nodes = self.assembly.node_count();
+            if self.newton_rhs.iter().enumerate().all(|(row, residual)| {
+                let voltage = row >= nodes || self.flows[row];
+                residual.abs() <= self.newton_options.residual_tolerance(voltage)
+            }) {
+                swap(&mut self.state.x, &mut self.solved);
+                return Ok(());
+            }
+            interval *= 10.0;
+            if !interval.is_finite() {
+                break;
+            }
+        }
+        Err(error(Reason::IterationLimit))
+    }
+
     /// Solves the point at `time` by the Newton iteration: the iterate
     /// starts from the guess in `solved`, and the converged point is left
     /// there with each group's trial at it. The linear part of the system
@@ -274,14 +344,17 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
 
             let history = match start {
                 StepStart::Accepted => &group.history,
-                StepStart::Staged => &group.staged_history,
+                StepStart::Startup | StepStart::Staged => &group.staged_history,
             };
             history.linearize_with_companion(
                 group.placed.block,
                 time,
                 &group.expansion,
-                self.newton_options.gmin,
-                Some([c.a0, c.a1, c.a2, c.kappa]),
+                group.placed.solved_gmin(self.newton_options.gmin),
+                match start {
+                    StepStart::Startup => Companion::Startup(c.a0),
+                    _ => Companion::Step([c.a0, c.a1, c.a2, c.kappa]),
+                },
                 &mut group.trial,
             );
             for lane in 0..lanes {
@@ -546,7 +619,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             // Without the dynamics the residual of an integral with an
             // initial condition is `y - ic`, whatever its reset.
             let mut fixed = Linearized::new(terminals, lanes);
-            (group.placed.block).evaluate(&group.expansion, options.gmin, &mut fixed);
+            let gmin = group.placed.solved_gmin(options.gmin);
+            (group.placed.block).evaluate(&group.expansion, gmin, &mut fixed);
             (0..terminals).all(|terminal| {
                 (0..lanes).all(|lane| {
                     let node = group.placed.node(lane, terminal);
@@ -585,7 +659,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// condition starts there: its equation is `y - y0` at time zero. An
     /// initial condition may read another integral, of this block or of
     /// another, so the values are passed on until none of them moves.
-    fn initial_integrals(&mut self) -> Result<(), TranError> {
+    pub(super) fn initial_integrals(&mut self) -> Result<(), TranError> {
         for _ in 0..self.newton_options.max_iterations {
             let mut moved = false;
             for group in &mut self.groups {
@@ -600,7 +674,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                     group.placed.block,
                     0.0,
                     &group.expansion,
-                    self.newton_options.gmin,
+                    group.placed.solved_gmin(self.newton_options.gmin),
                     &mut group.trial,
                 );
                 for lane in 0..group.placed.lanes {
@@ -646,53 +720,30 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     ///
     /// A block whose current or charge is not finite there fails the
     /// initialization.
-    pub(super) fn seed_blocks(&mut self) -> Result<(), TranError> {
-        self.integrals.clear();
-        if self.tran.uic {
-            self.initial_integrals()?;
-        }
+    pub(super) fn seed_blocks(&mut self, start: StepStart) -> Result<(), TranError> {
+        let x = match start {
+            StepStart::Accepted => &self.state.x,
+            StepStart::Startup | StepStart::Staged => &self.staged_x,
+        };
         for group in &mut self.groups {
             gather(
-                &self.state.x,
+                x,
                 &group.placed.nodes,
                 group.placed.terminals,
                 group.placed.lanes,
                 &mut group.expansion,
             );
-            group.history.linearize(
+            let history = match start {
+                StepStart::Accepted => &mut group.history,
+                StepStart::Startup | StepStart::Staged => &mut group.staged_history,
+            };
+            history.linearize(
                 group.placed.block,
                 0.0,
                 &group.expansion,
-                self.newton_options.gmin,
+                group.placed.solved_gmin(self.newton_options.gmin),
                 &mut group.trial,
             );
-            // The tolerance of an integral is sampled here, at the start of
-            // the analysis, and kept (LRM 4.5.14).
-            let lanes = group.placed.lanes;
-            group.tolerances.fill(None);
-            for lane in 0..lanes {
-                for terminal in 0..group.placed.terminals {
-                    let Some(state) = group.trial.charges().integral(terminal, lane) else {
-                        continue;
-                    };
-                    let node = group.placed.node(lane, terminal);
-                    if node == NO_SLOT {
-                        continue;
-                    }
-                    if let Some(tolerance) = state.tolerance {
-                        if !(tolerance > 0.0 && tolerance.is_finite()) {
-                            return Err(TranError::NonConvergence {
-                                time: 0.0,
-                                reason: Reason::InvalidTolerance {
-                                    instance: group.instance(lane),
-                                },
-                            });
-                        }
-                        group.tolerances[terminal * lanes + lane] = Some(tolerance);
-                        self.integrals.push((node as usize, tolerance));
-                    }
-                }
-            }
             if let Some(lane) = (0..group.placed.lanes).find(|&k| !group.trial.is_finite(k)) {
                 return Err(TranError::NonConvergence {
                     time: 0.0,
@@ -701,7 +752,10 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                     },
                 });
             }
-            group.history.accept(&group.trial);
+            history.accept(&group.trial);
+            if matches!(start, StepStart::Accepted) {
+                group.sample_tolerances(&mut self.integrals)?;
+            }
         }
         Ok(())
     }
