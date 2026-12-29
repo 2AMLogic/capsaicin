@@ -430,7 +430,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use capsaicin::bsim4::{
-    Dc, Instance, OperatingPoint, Params, Polarity, TerminalCharges, Unsupported,
+    Dc, Instance, OperatingPoint, Params, Polarity, Release, TerminalCharges, Unsupported,
 };
 use capsaicin_modelcard::{
     BinRule, Instance as Call, Library, LibraryBuilder, ResolvedInstance, SeriesResistance,
@@ -3213,6 +3213,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "threshold_terms.sp",
         "charge_partition.sp",
         "charge_terms.sp",
+        "charge_clc.sp",
         "charge_geometry.sp",
         "charge_p.sp",
         "charge_46.sp",
@@ -5003,6 +5004,8 @@ fn degenerate_cards_the_oracle_aborts_on_are_refused() {
         "pditsl_negative.sp",
         "pclm_zero.sp",
         "pclm_negative.sp",
+        "clc_negative.sp",
+        "clc_scaled.sp",
         "fprout_negative.sp",
         "a2_zero.sp",
         "a2_zero_paramchk_2.sp",
@@ -5739,12 +5742,16 @@ fn spice_numbers_carry_their_scale() {
 fn overlap_fringing_and_junction_capacitances_match_the_oracle_s_ac_response() {
     let directory = decks_dir().join("charge_ac");
     let mut loaded = Libraries::new();
-    for name in [
-        "overlap",
-        "overlap_p",
-        "junction",
-        "pinned_sky130",
-        "pinned_gf180mcu",
+    // Seven biases give 7 × 16 entries per model. Only the synthetic 4.5
+    // models omit two columns at each of the two high drain biases.
+    let full = 7 * 16;
+    let partial = full - 2 * 2 * 4;
+    for (name, expected_count) in [
+        ("overlap", 8 * partial + full),
+        ("overlap_p", 2 * partial),
+        ("junction", partial),
+        ("pinned_sky130", 4 * full),
+        ("pinned_gf180mcu", 4 * full),
     ] {
         let path = directory.join(format!("{name}.sp"));
         let circuit = parse(&path);
@@ -5803,21 +5810,23 @@ fn overlap_fringing_and_junction_capacitances_match_the_oracle_s_ac_response() {
                 total[node][3] -= c;
                 total[3][node] -= c;
             }
-            // In saturation the oracle's body column is not the derivative
-            // of its own charges (`docs/bsim4.md`), and its source column is
-            // formed from it. The pinned wrappers agree there too.
+            // In saturation 4.5 reports a different body derivative, which
+            // also enters its operating-source column (docs/bsim4.md).
+            // All columns agree on 4.6 and at the pinned wrapper biases.
             let type_sign = if *polarity == Polarity::Nmos {
                 1.0
             } else {
                 -1.0
             };
-            let saturated = !name.starts_with("pinned_") && vd.abs() >= 1.0;
+            let skip_body_derivative = found.params.release == Release::Bsim45
+                && !name.starts_with("pinned_")
+                && vd.abs() >= 1.0;
             for (i, row) in total.iter().enumerate() {
                 for (j, got) in row.iter().enumerate() {
                     let (ti, tj) = (b"dgsb"[i] as char, b"dgsb"[j] as char);
                     // Forward the operating source is `s`, in reverse `d`.
                     let operating_source = if type_sign * vd < 0.0 { 'd' } else { 's' };
-                    if saturated && (tj == 'b' || tj == operating_source) {
+                    if skip_body_derivative && (tj == 'b' || tj == operating_source) {
                         continue;
                     }
                     let want = value(device, &format!("c{ti}{tj}"));
@@ -5834,24 +5843,29 @@ fn overlap_fringing_and_junction_capacitances_match_the_oracle_s_ac_response() {
                 }
             }
         }
-        assert!(compared >= 90, "{name}: {compared}");
+        assert_eq!(compared, expected_count, "{name}");
     }
 }
 
-/// Why `overlap_charges` refuses a negative `cgso` or `cgdo` and, at 4.5, a
-/// `ckappa` below its floor: on cards shared by two widths the oracle treats
-/// the two differently, so the capacitance per width differs.
+/// Each pair measures the same gate current at W = L = 1 um. Only the
+/// shared deck adds a second width to each model. A change larger than the
+/// AC tolerance makes a single-instance overlap coefficient ambiguous.
 #[test]
 fn the_oracle_answers_the_refused_overlap_cards_by_deck_order() {
-    let reference = decks_dir().join("charge_ac/shared.expected");
-    let rows = expected(&expected_text(&reference));
-    let value = oracle_values(&rows, "shared");
-    for n in 1..=6 {
-        let narrow = value(&format!("x{n}a"), "cg");
-        let wide = value(&format!("x{n}b"), "cg") / 2.0;
+    let directory = decks_dir().join("charge_ac");
+    let single = expected(&expected_text(&directory.join("single.expected")));
+    let shared_path = directory.join("shared.expected");
+    let text = expected_text(&shared_path);
+    let rtol = tolerance(&shared_path, &text);
+    let shared = expected(&text);
+    let value = oracle_values(&shared, "shared");
+    assert_eq!(single.len(), 10);
+    assert_eq!(single.len(), shared.len());
+    for (device, terminal, alone) in &single {
+        let together = value(device, terminal);
         assert!(
-            (narrow - wide).abs() > 1e-2 * wide.abs(),
-            "{n}: {narrow:e}, {wide:e}"
+            (alone - together).abs() > rtol * together.abs().max(CAPACITANCE_FLOOR),
+            "{device}: alone {alone:e}, shared {together:e}"
         );
     }
 }

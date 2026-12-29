@@ -489,7 +489,8 @@ parameters! {
     /// the reset holds for it where the card is scaled for an instance
     /// (`Params::scaled`).
     pub tempmod: i32 = 0,
-    /// `capmod`: intrinsic capacitance model. The charges hold 2.
+    /// `capmod`: intrinsic capacitance model. Values outside 0 to 2 reset to 2.
+    /// The charge model supports 2.
     pub capmod: i32 = 2,
     /// `xpart`: channel charge partition; below 0.5 the 40/60 drain/source
     /// split, at 0.5 50/50, above it 0/100.
@@ -1330,9 +1331,9 @@ impl Params {
     /// `mobmod` is the model of the card's line (`mobility_model`), with
     /// the defaults of `mobmod = 0` for an omitted `ua`, `uc` and `uc1`
     /// where the check resets it; `tempmod` is the model of the card's line
-    /// (`temperature_model`); `rdsmod` is 0 unless it is 1; and `diomod`
-    /// is 1 outside 0 to 2, `permod` 1 outside 0 and 1 and `rbodymod` 0
-    /// outside 0 to 2 (`set_selector`). A card read through `set` carries
+    /// (`temperature_model`); `rdsmod` is 0 unless it is 1. Outside 0 to 2,
+    /// `capmod` resets to 2, `diomod` to 1 and `rbodymod` to 0. Outside 0
+    /// and 1, `permod` resets to 1 (`set_selector`). A card read through `set` carries
     /// all of this already, except the `mobmod` of 3 and the `tempmod` of 3
     /// it keeps for its line to decide. A selector written to the public
     /// field does not, and the values of the model selected before it stay
@@ -1350,6 +1351,7 @@ impl Params {
         if self.rdsmod != 1 {
             self.rdsmod = 0;
         }
+        self.capmod = Self::reset_selector(self.capmod, 0..=2, 2);
         self.tempmod = self.temperature_model();
         self.diomod = Self::reset_selector(self.diomod, 0..=2, 1);
         self.permod = Self::reset_selector(self.permod, 0..=1, 1);

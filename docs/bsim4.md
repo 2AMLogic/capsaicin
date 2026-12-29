@@ -716,7 +716,10 @@ self-authored cards:
 - The `delta_x` of (7.3.3) is `1e-3 Toxp`, not `1e-3 Toxe`.
 - `Qsub0` is linear, `-Cox (Vgse - VFBeff - Vbseff - Vgsteff)`, where that
   voltage is negative.
-- `Abulk` of the charge model (7.2.10) has no `ags` term.
+- `Abulk` of the charge model (7.2.10) has no `ags` term. A negative
+  geometry-scaled `clc` aborts model setup even with an even `cle` and
+  `paramchk = 0` (`aborted/clc_{negative,scaled}.sp`). Zero and positive
+  scaled values pass (`charge_clc.sp`).
 - `voffcvl` has no effect, and chapter 7 has no such parameter.
 - `ckappas` and `ckappad` are floored at 0.02 V. On the 4.5 line the
   oracle does not apply one floor throughout (below).
@@ -726,17 +729,22 @@ self-authored cards:
   width and area terms. A computed `cgso` or `cgdo` takes the base `cgsl`,
   `cgdl` and `xj`; an omitted `cf` or `ckappad` takes its base value (for
   `ckappad` the base `ckappas`) and then its own geometry terms.
-- A negative `cgbo`, `cf`, `cgsl` or `cgdl` is kept as it is.
-- A negative `cgso` or `cgdo`, written or computed, and on the 4.5 line a
-  `ckappas` or `ckappad` below 0.02 V under a nonzero `cgsl` or `cgdl`,
-  are refused by `overlap_charges`, because the oracle's answer depends on
-  the deck. It uses the value as given for the first size it sets up, and
-  the value its model check leaves for every later size and, for some of
-  these cards, for every later analysis. At W = L = 1 um and
+- A negative `cf`, `cgsl` or `cgdl` is kept as it is.
+- `overlap_charges` refuses a negative `cgso`, `cgdo` or `cgbo`, written
+  or computed. On 4.5 it also refuses `ckappas` or `ckappad` below 0.02 V
+  when the corresponding `cgsl` or `cgdl` is nonzero. The oracle's answer
+  depends on the deck. It uses the given value for the first size it sets
+  up. Every later size takes the checked value, as do later analyses on
+  some cards. At W = L = 1 um and
   `(vds, vgs, vbs) = (0.05, -2, -0.2)` V, `cgso=-5e-10` gives a
   gate-source entry of `+0.391 fF` in a fresh AC run, and `-0.109 fF` when
-  `op` runs first or a second width shares the card. `charge_ac/shared.sp`
-  holds each case on two widths.
+  `op` runs first or a second width shares the card. The paired AC decks
+  `charge_ac/single.sp` and `shared.sp` measure the same 1 um device with
+  and without a 2 um instance on its model. On both release lines, sharing
+  the model changes its gate-body entry from −8.27715 to −8.77715 fF for
+  `cgbo=-5e-10` and from −8.78292 to −9.12823 fF for omitted `cgbo` with
+  `dwc=-2e-8`. Running `op` before `ac` on the single-width deck gives
+  −8.77715 fF for the written coefficient and −8.78292 fF for the omitted one.
 - Where the threshold's temperature shift sits at `tnom` (`tempmod = 2`,
   and 3 on the 4.6 line), `Vfbzb` moves by `-kt1 (T/Tnom - 1)` and takes
   no `kt1l` term.
@@ -770,9 +778,10 @@ The decks:
   difference of the oracle's charges.
 - `charge_ac/` (tolerance `1e-3`, floor `1e-18 F`): the whole matrix with
   overlap, fringing and junction depletion by AC analysis at 1 MHz. On the
-  synthetic cards the body and source columns are left out where `|vds|` is
-  1 V or more. The pinned wrappers (sky130 `nfet_01v8`, `pfet_01v8`,
-  `nfet_g5v0d10v5` and four fingers; gf180mcu 3.3 V and 6 V, both
+  synthetic 4.5 cards the body and operating-source columns are left out
+  where `|vds|` is 1 V or more. The synthetic 4.6 card compares all sixteen
+  entries at every bias. The pinned wrappers (sky130 `nfet_01v8`,
+  `pfet_01v8`, `nfet_g5v0d10v5` and four fingers; gf180mcu 3.3 V and 6 V, both
   polarities; `tt`/`typical` at 27 C) are compared over all sixteen entries
   at `vds = 0` and in the off state. `charge_ac/update_ac.py` writes the
   decks and references.
@@ -795,8 +804,9 @@ Not covered yet, and left to further increments of #121:
 - Wrappers with a terminal resistance, the sky130 RF path among them, and
   the other catalogued devices, corners and temperatures in AC.
 - The whole of each default grid: `pinned_*_charge.sp` samples it.
-- `capmod` other than 2 is refused. `cvchargemod`, which no pinned card
-  writes, is not a parameter here: `Params::set` reports it as unknown.
+- `capmod` 0 and 1 are refused. Values outside 0 to 2 reset to 2 on both
+  release lines, through either `Params::set` or the public field.
+  `Params::set` reports `cvchargemod` as unknown. No pinned card writes it.
 
 ### What the oracle settled for the drain current (ngspice-47, 2026-12-16)
 

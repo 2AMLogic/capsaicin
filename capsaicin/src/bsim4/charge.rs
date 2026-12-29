@@ -20,7 +20,7 @@ type Dual = Tangent<true>;
 /// value, to which its own geometry terms are then added.
 pub(super) fn resolve_overlap_defaults(p: &mut Params) {
     let coxe = p.epsrox * ORACLE_EPS0 / p.toxe();
-    // A negative result is kept, as the oracle keeps it.
+    // Keep the sign so overlap_charges can detect deck-dependent coefficients.
     let computed = |lightly_doped: f64| {
         if p.dlc_given && p.dlc > 0.0 {
             p.dlc * coxe - lightly_doped
@@ -154,12 +154,12 @@ impl Dc {
         }
         let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
         let (length, width) = dc.charge_dimensions(inst)?;
-        // The oracle's model check zeroes a negative `cgso` or `cgdo`, but
+        // The oracle's model check zeroes a negative overlap coefficient, but
         // only for the sizes and analyses it sets up after the check has
         // first run, so one card gives two answers (`docs/bsim4.md`).
-        if p.cgso < 0.0 || p.cgdo < 0.0 {
+        if p.cgso < 0.0 || p.cgdo < 0.0 || p.cgbo < 0.0 {
             return Err(Unsupported(
-                "a negative cgso or cgdo, which the oracle keeps or zeroes by deck",
+                "a negative cgso, cgdo or cgbo, which the oracle keeps or zeroes by deck",
             ));
         }
         // Likewise for the floor of a `ckappa` in use on the 4.5 line.
@@ -506,12 +506,15 @@ mod tests {
             for &(name, value) in card {
                 assert!(p.set(name, value), "{name}");
             }
-            resolve_overlap_defaults(&mut p);
             Dc::new(p, Polarity::Nmos, 27.0).overlap_charges(&inst, 0.05, -2.0, -0.2)
         };
         for card in [
             &[("cgso", -5e-10)][..],
             &[("cgdo", -5e-10)],
+            &[("cgbo", -5e-10)],
+            &[("dwc", -2e-8)],
+            &[("version", 4.6), ("cgbo", -5e-10)],
+            &[("version", 4.6), ("dwc", -2e-8)],
             &[("dlc", 1e-8), ("cgsl", 5e-10)],
             &[("dlc", 1e-8), ("cgdl", 5e-10)],
             &[("cgsl", 1e-9), ("ckappas", 0.001)],
@@ -522,7 +525,8 @@ mod tests {
         for card in [
             &[("ckappas", 0.001)][..],
             &[("version", 4.6), ("cgsl", 1e-9), ("ckappas", 0.001)],
-            &[("cgsl", -5e-10), ("cgbo", -5e-10), ("cf", -5e-10)],
+            &[("cgsl", -5e-10), ("cgdl", -5e-10), ("cf", -5e-10)],
+            &[("dwc", -2e-8), ("cgbo", 0.0)],
         ] {
             assert!(overlap(card).is_ok(), "{card:?}");
         }
@@ -544,17 +548,55 @@ mod tests {
     }
 
     #[test]
-    fn a_capacitance_model_other_than_2_is_refused() {
+    fn terminal_charges_require_nonnegative_scaled_clc() {
+        let mut p = Params::default();
+        for (name, value) in [
+            ("clc", 1e-7),
+            ("lclc", -2e-7),
+            ("cle", 2.0),
+            ("paramchk", 0.0),
+        ] {
+            assert!(p.set(name, value));
+        }
+        let dc = Dc::new(p, Polarity::Nmos, 27.0);
+        let at_length = |l| {
+            let inst = Instance {
+                w: 1e-6,
+                l,
+                ..Instance::default()
+            };
+            dc.terminal_charges(&inst, 0.05, 1.0, -0.2)
+        };
+        // The same card gives negative, zero and positive clc at these lengths.
+        assert!(at_length(1e-6).unwrap_err().0.contains("clc"));
+        at_length(2e-6).unwrap();
+        at_length(4e-6).unwrap();
+    }
+
+    #[test]
+    fn capmod_resets_to_two_through_both_public_entry_points() {
         let inst = Instance {
             w: 1.0e-6,
             l: 1.0e-6,
             ..Instance::default()
         };
-        for (name, value) in [("capmod", 0.0), ("capmod", 1.0)] {
-            let mut p = Params::default();
-            assert!(p.set(name, value));
-            let dc = Dc::new(p, Polarity::Nmos, 27.0);
-            assert!(dc.terminal_charges(&inst, 0.1, 0.5, 0.0).is_err());
+        for version in [4.5, 4.6] {
+            let mut base = Params::default();
+            assert!(base.set("version", version));
+            assert!(base.set("capmod", 1.0));
+            for value in [-1, 0, 1, 2, 3] {
+                let mut card = base.clone();
+                assert!(card.set("capmod", f64::from(value)));
+                let mut field = base.clone();
+                field.capmod = value;
+                let card = Dc::new(card, Polarity::Nmos, 27.0);
+                let field = Dc::new(field, Polarity::Nmos, 27.0);
+                for charges in [Dc::terminal_charges as Model, Dc::overlap_charges] {
+                    let expected = charges(&card, &inst, 0.1, 0.5, 0.0);
+                    assert_eq!(expected.is_ok(), !matches!(value, 0 | 1));
+                    assert_eq!(charges(&field, &inst, 0.1, 0.5, 0.0), expected);
+                }
+            }
         }
     }
 }

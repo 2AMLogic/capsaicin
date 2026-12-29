@@ -536,6 +536,13 @@ impl Dc {
                 "vbm at or above zero on a card that omits k1 and k2",
             ));
         }
+        // The oracle aborts setup on a negative geometry-scaled clc, even
+        // with paramchk=0 or an integer cle (aborted/clc_scaled.sp).
+        if p.clc < 0.0 {
+            return Err(Unsupported(
+                "a negative charge-model length coefficient (clc)",
+            ));
+        }
         if p.dvt1w < 0.0 {
             return Err(Unsupported("a negative dvt1w"));
         }
