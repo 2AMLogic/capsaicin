@@ -302,13 +302,22 @@ operating point ([`newton.md`](newton.md)), as `TranError::OperatingPoint`.
 **Startup.** Without `uic`, the initial point is the nonlinear operating
 point with each source at its waveform value at time zero, or its DC
 value when it has no waveform. The Newton solver uses those values on
-every path, scaling them during source stepping. It runs once with the
-dense `LinearSolver` described in [`newton.md`](newton.md). The charge of every block is
-then seeded at the converged voltages, as an operating point where the
-derivative of a charge is zero whatever the charge is. The block's
-resistive part is evaluated with the circuit's `gmin`, so a block whose
-only conductance is that gmin moves the operating point by it: the
-divider of the clamp deck, 10 kΩ across a block, by 4 nV. With `uic`,
+every path, scaling them during source stepping. It uses the dense
+`LinearSolver` described in [`newton.md`](newton.md).
+
+In a circuit with generated blocks, removing the branch shunts can leave
+the DC Jacobian singular. Transient startup can then solve with backward
+Euler companions referenced to zero bias, which supplies the charge
+balance of a floating capacitor node. It increases the companion interval
+until the voltages and branch currents also satisfy the static equations
+within the analysis tolerances. The fallback uses the time-zero source
+values. Its companions determine the initial state without advancing time.
+The floating capacitive divider in `tests/gmin_oracle.rs` checks startup
+and the ensuing waveform against ngspice.
+
+Each block's charge history starts at the resulting voltages with zero
+charge derivative. Generated block branches carry zero circuit `gmin`
+at the initial point and throughout integration. With `uic`,
 the unknowns are the `.ic` node voltages and the `ic=` inductor currents
 over zero, each block's charge is the charge of those voltages, and the
 first point is solved as a linear `uic` start is. A block whose current or

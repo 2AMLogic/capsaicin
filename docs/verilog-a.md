@@ -2098,9 +2098,10 @@ nothing to its charge. At `gmin = 0` the block is the graph.
 
 A node that only such branches and capacitors reach has no DC path, and the
 operating point reports the singular circuit rather than holding the node
-through `gmin`. `tests/agreement.rs` and `tests/charge.rs` state what
-`evaluate` does, and `tests/gmin_oracle.rs` holds the solved current to the
-oracle's compiled capacitor.
+through `gmin`. [Transient startup](transient.md#circuits-with-device-blocks)
+can use charge balance to initialize such a node. `tests/agreement.rs` and
+`tests/charge.rs` state what `evaluate` does, and `tests/gmin_oracle.rs`
+holds the solved currents and capacitive divider voltages to the oracle.
 
 [`block.rs`]: https://github.com/2AMLogic/capsaicin/blob/main/capsaicin/src/newton/block.rs
 
@@ -2394,9 +2395,9 @@ the block to [the matrix](#the-matrix). `compare.rs` builds
 - the fifteen drain currents of the deck, within the expected file's
   `reltol` 1e-9, a point passing unchecked only when both magnitudes are
   below its floor of 1e-12 A;
-- the same fifteen with the circuit's own gmin placed by the block, within
-  that `reltol` plus an absolute allowance of 1e-11 A, which covers the gmin
-  term below;
+- the same fifteen with the model's `gmin` simulation parameter omitted,
+  within that `reltol` plus an absolute allowance of 1e-11 A, which covers
+  the gmin term below;
 - the currents, and the charges, of every terminal of the device summing
   to zero, within 1e-12 of the sum of their magnitudes;
 - every conductance and every capacitance against a central difference of

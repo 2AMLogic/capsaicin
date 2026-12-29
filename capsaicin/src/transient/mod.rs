@@ -49,8 +49,9 @@
 //! solved by the Newton iteration of [`newton`](crate::newton) over the
 //! linear part and the linearised blocks, a block that carries a charge
 //! through the charge history of [`charge`], and a trial the iteration
-//! cannot solve is cut like one above the tolerance. The initial point is
-//! the nonlinear operating point.
+//! cannot solve is cut like one above the tolerance. Initialization tries
+//! the nonlinear operating point, with a charge-based fallback when
+//! removing generated branch shunts leaves it singular.
 //!
 //! A device block that carries a charge also has a path of its own over a
 //! prescribed voltage waveform, [`charge`]: [`ChargeHistory`] keeps the
@@ -742,8 +743,11 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     ///
     /// Without `uic`, the initial point is the nonlinear operating point
     /// at the sources' time-zero values, found by the Newton iteration of
-    /// [`newton`](crate::newton) with its stepping aids, and the charge
-    /// of each block starts at the charge of that point. `.ic` nodes need
+    /// [`newton`](crate::newton) with its stepping aids. If the DC
+    /// Jacobian is singular in a circuit with generated branch shunts
+    /// disabled, the startup solve uses the circuit's companion models
+    /// to determine the initial voltages. Each block starts at the
+    /// charge of that point. `.ic` nodes need
     /// `uic` here. Each trial time point is then solved by the Newton
     /// iteration: the linear part with its companion models, and every
     /// block at its expansion point, its charge through the companion of
@@ -1041,7 +1045,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             };
         }
         if !self.groups.is_empty() {
-            self.seed_blocks()?;
+            self.seed_blocks(StepStart::Accepted)?;
         }
         Ok(())
     }
@@ -1059,9 +1063,22 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 .block(group.placed.block, &group.placed.instances)
                 .map_err(|error| TranError::OperatingPoint(SolveError::Setup(error)))?;
         }
-        operating_point.solve().map_err(TranError::OperatingPoint)?;
-        self.state.x.copy_from_slice(operating_point.solution());
-        Ok(())
+        match operating_point.solve() {
+            Ok(_) => {
+                self.state.x.copy_from_slice(operating_point.solution());
+                Ok(())
+            }
+            Err(SolveError::NonConvergence(failure))
+                if matches!(failure.attempts[0].reason, Reason::Singular { .. })
+                    && self
+                        .groups
+                        .iter()
+                        .any(|group| group.placed.block.gmin_only_while_stepping()) =>
+            {
+                self.start_with_charge()
+            }
+            Err(error) => Err(TranError::OperatingPoint(error)),
+        }
     }
 
     /// Forces the `.ic` nodes, as if each were held by an equal, very large

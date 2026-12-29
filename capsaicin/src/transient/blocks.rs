@@ -165,6 +165,46 @@ impl<'a> Group<'a> {
 }
 
 impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
+    /// Resolve a singular DC initialization using the dynamic elements.
+    /// A backward Euler companion against the zero-bias state gives the
+    /// floating capacitor nodes their charge balance. Increase the
+    /// companion interval until the result also satisfies the static
+    /// equations, so ordinary RC nodes start at their DC bias. All solves
+    /// see the time-zero sources and leave the accepted history untouched.
+    pub(super) fn start_with_charge(&mut self) -> Result<(), TranError> {
+        self.seed_blocks(StepStart::Staged)?;
+        let dc = Coefficients {
+            a0: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            kappa: 0.0,
+            error_factor: 0.0,
+        };
+        let error = |reason| TranError::NonConvergence { time: 0.0, reason };
+        let mut interval = self.state.step;
+        for _ in 0..self.newton_options.max_iterations {
+            let c = Coefficients::new(self.tran.method, 1, interval, 0.0, 0.0);
+            if let Some(reason) = self.newton(0.0, &c, StepStart::Staged)? {
+                return Err(error(reason));
+            }
+            self.load_newton(0.0, &dc, StepStart::Staged, false)
+                .map_err(error)?;
+            let nodes = self.assembly.node_count();
+            if self.newton_rhs.iter().enumerate().all(|(row, residual)| {
+                let voltage = row >= nodes || self.flows[row];
+                residual.abs() <= self.newton_options.residual_tolerance(voltage)
+            }) {
+                swap(&mut self.state.x, &mut self.solved);
+                return Ok(());
+            }
+            interval *= 10.0;
+            if !interval.is_finite() {
+                break;
+            }
+        }
+        Err(error(Reason::IterationLimit))
+    }
+
     /// Solves the point at `time` by the Newton iteration: the iterate
     /// starts from the guess in `solved`, and the converged point is left
     /// there with each group's trial at it. The linear part of the system
@@ -495,16 +535,24 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     ///
     /// A block whose current or charge is not finite there fails the
     /// initialization.
-    pub(super) fn seed_blocks(&mut self) -> Result<(), TranError> {
+    pub(super) fn seed_blocks(&mut self, start: StepStart) -> Result<(), TranError> {
+        let x = match start {
+            StepStart::Accepted => &self.state.x,
+            StepStart::Staged => &self.staged_x,
+        };
         for group in &mut self.groups {
             gather(
-                &self.state.x,
+                x,
                 &group.placed.nodes,
                 group.placed.terminals,
                 group.placed.lanes,
                 &mut group.expansion,
             );
-            group.history.linearize(
+            let history = match start {
+                StepStart::Accepted => &mut group.history,
+                StepStart::Staged => &mut group.staged_history,
+            };
+            history.linearize(
                 group.placed.block,
                 0.0,
                 &group.expansion,
@@ -521,7 +569,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                     },
                 });
             }
-            group.history.accept(&group.trial);
+            history.accept(&group.trial);
         }
         Ok(())
     }

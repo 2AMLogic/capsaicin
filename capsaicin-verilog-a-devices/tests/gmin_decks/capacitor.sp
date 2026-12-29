@@ -11,3 +11,17 @@ d1 0 q tiny
 .model cap smoke_capacitor c=1p leak=0
 .model tiny d is=1e-30
 * tolerance: abstol=1e-15
+.control
+set numdgt=15
+op
+let record_op_cap_current = abs(i(v1))
+let record_op_diode_current = abs(i(v2))
+print record_op_cap_current record_op_diode_current
+tran 0.1n 5n
+let record_tran_cap_current = vecmax(abs(i(v1)))
+let record_tran_diode_current = vecmax(abs(i(v2)))
+let stop_time = time[length(time)-1]
+print record_tran_cap_current record_tran_diode_current stop_time
+quit
+.endc
+.end

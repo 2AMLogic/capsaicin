@@ -511,7 +511,7 @@ pub trait Block {
     /// in siemens, the device places across its nonlinear branches; it is
     /// the circuit's gmin, raised while gmin stepping runs. A block that
     /// [takes gmin only while stepping](Self::gmin_only_while_stepping) is
-    /// handed zero in place of the circuit's own value.
+    /// handed zero when the requested gmin is at or below the circuit's value.
     ///
     /// The currents are positive into the device and follow
     /// [`mna`](crate::mna)'s convention: the current into terminal `i`
@@ -575,7 +575,7 @@ impl<'a> Placed<'a> {
     /// The gmin to hand the block for a solve at `gmin` of a circuit whose
     /// own gmin is `circuit`; see [`Block::gmin_only_while_stepping`].
     pub fn gmin(&self, gmin: f64, circuit: f64) -> f64 {
-        if gmin == circuit && self.block.gmin_only_while_stepping() {
+        if gmin <= circuit && self.block.gmin_only_while_stepping() {
             0.0
         } else {
             gmin
