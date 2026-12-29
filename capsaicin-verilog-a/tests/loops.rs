@@ -371,12 +371,13 @@ fn a_variable_declared_in_the_body_is_not_carried() {
     );
     let tree = common::tree(&source);
     let diagnostics = Lowerer::new().lower(&tree).unwrap_err().to_string();
-    let (line, column) = common::line_column(&source, "t = t + i", 0);
+    // `t = t + i` only passes the old value on; `last = t` observes it.
+    let (line, column) = common::line_column(&source, "last = t", 0);
     assert_eq!(
         diagnostics,
         format!(
             "<string>:{line}:{}: error[unsupported_operation]: 't' may read a value retained from a previous analog evaluation (LRM 3.2, 5.3.2)",
-            column + 4
+            column + 7
         )
     );
 }

@@ -315,6 +315,8 @@ fn the_flow_of_a_potential_source_differs_between_evaluations() {
     for analog in [
         "if (I(p,n) > 0.0) y = 3.0; V(p,n) <+ y;",
         "if (I(n,p) > 0.0) y = 3.0; V(p,n) <+ y;",
+        // An accumulated value that a potential contribution observes.
+        "y = y + 1.0; V(p,n) <+ y;",
         "flag = I(p,n) > 0.0; if (flag) y = 3.0; V(p,n) <+ y;",
     ] {
         refused(ITEMS, analog, "y");
@@ -326,4 +328,62 @@ fn the_flow_of_a_potential_source_differs_between_evaluations() {
             "V(p,n) <+ 1.0; if (I(p,n) > 0.0) y = 3.0; if (I(p,n) > 0.0) V(p,n) <+ y;",
         )))
         .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+}
+
+/// BSIM-CMG's `CDSCDR_i` and `VSAT1R_i`: assigned under one parameter,
+/// scaled in place under another and read only under the first.
+#[test]
+fn an_accumulated_value_that_nothing_observes_lowers() {
+    let analog = "if (mode != 0) y = V(p,n);
+         if (other != 0) y = (y * 3.0);
+         if (mode != 0) y = y + 1.0;
+         if (mode != 0) I(p,n) <+ y; else I(p,n) <+ 5.0;";
+    let items = "parameter integer mode = 0; parameter integer other = 1; real y;";
+    assert_eq!(current(items, analog, 0), 5.0);
+    assert_eq!(current(items, analog, 1), 7.0);
+    for analog in [
+        // Never read.
+        "y = y + V(p,n); I(p,n) <+ 3.0;",
+        "y = -y * 2.0 - 1.0; I(p,n) <+ 3.0;",
+        // Accumulated on a path that the read never stands on.
+        "if (mode != 0) y = y * 2.0; if (mode == 0) begin y = 3.0; I(p,n) <+ y; end else I(p,n) <+ 3.0;",
+        // Assigned afresh before the read.
+        "y = y + 1.0; y = 3.0; I(p,n) <+ y;",
+        // Accumulated in a loop and never read.
+        "flag = 0; while (flag < 3) begin y = y + 1.0; flag = flag + 1; end I(p,n) <+ 3.0;",
+    ] {
+        assert_eq!(current(ITEMS, analog, 0), 3.0, "{analog}");
+    }
+}
+
+#[test]
+fn an_accumulated_value_that_is_observed_is_refused() {
+    for analog in [
+        // A contribution, directly or through another variable.
+        "if (mode == 0) y = y * 2.0; I(p,n) <+ y;",
+        "y = y + 1.0; x = y; I(p,n) <+ x;",
+        "if (V(p,n) > 0.0) y = V(p,n); y = y * 2.0; I(p,n) <+ y;",
+        // Passed on by a second update, then read.
+        "y = y + 1.0; y = y * 2.0; I(p,n) <+ y;",
+        // A condition.
+        "y = y + 1.0; if (y > 2.0) I(p,n) <+ 1.0;",
+        // An output, and a check.
+        "y = y + 1.0; $strobe(\"%g\", y);",
+        "y = y + 1.0; x = sqrt(y);",
+        // An update that can raise an error or decide something.
+        "y = sqrt(y); I(p,n) <+ 3.0;",
+        "y = 1.0 / y; I(p,n) <+ 3.0;",
+        "y = y > 0.0 ? 1.0 : 2.0; I(p,n) <+ 3.0;",
+        // Accumulated in a loop.
+        "flag = 0; while (flag < 3) begin y = y + 1.0; flag = flag + 1; end I(p,n) <+ y;",
+    ] {
+        refused(ITEMS, analog, "y");
+    }
+    // An integer converted from the retained value can be out of range.
+    refused(
+        ITEMS,
+        "other = other + 1; if (mode != 0) I(p,n) <+ other;",
+        "other",
+    );
+    refused(ITEMS, "other = other * 2.0; I(p,n) <+ 3.0;", "other");
 }

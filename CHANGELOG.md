@@ -12,6 +12,9 @@ changed, and why it matters. The format is set out in
   of the current through such a branch, a short included. The generated
   block states the currents the circuit solves for (`Block::flows`). This is
   what the SG13G2 varactor and resistor models needed (#563).
+- A Verilog-A variable that accumulates from one evaluation to the next,
+  but whose retained value nothing observes, now lowers. BSIM-CMG 107.0.0
+  no longer gives any diagnostic from the front end (#567).
 - Verilog-A variables assigned and read under related conditions now lower.
   This covers cases over a declared integer parameter's range and reads
   guarded by complementary comparisons. Reads that can see a value from
