@@ -118,12 +118,10 @@
 //! cards, held the same way. The native sky130 `nfet_03v3_nvt` and
 //! `nfet_05v0_nvt` and the ESD FETs `esd_nfet_01v8`, `esd_nfet_05v0_nvt`,
 //! `esd_nfet_g5v0d10v5` and `esd_pfet_g5v0d10v5` are held the same way at
-//! the centre of every bin of the card; at −40 °C the ESD 5 V n-channel
-//! device takes its forward body bias at 0.35 V. The standard wrappers
+//! the centre of every bin of the card. The standard wrappers
 //! `pfet_01v8_mvt`, the core of the `rf_pfet_01v8_mvt` cells, and
 //! `special_nfet_pass_lvt` are held the same way, at the centre of every
-//! bin of the card; at −40 °C the pass gate takes its forward body bias at
-//! 0.35 V. Their `_bias` decks repeat a grid of 40 biases on the first bin,
+//! bin of the card. Their `_bias` decks repeat a grid of 40 biases on the first bin,
 //! between the linear and the saturated point, at the same seven corners
 //! and temperatures. The `pinned_sky130_<device>_bins` decks hold one
 //! instance at the centre of every bin of the seven binned standard
@@ -169,11 +167,11 @@
 //! (`clamped_a2_decks_hold_the_bins_the_oracle_solves`).
 //! With `CAPSAICIN_BSIM4_REPORT` set, the core refusals are tallied per
 //! device (`docs/bsim4.md`).
-//! At −40 °C a forward body bias of 0.5 V is refused on the
-//! cards whose body junction then conducts, and those decks take 0.35 V. The 16 V
-//! n-channel deck stops at 14 V at the `ff` and `sf` corners and at −40 °C,
-//! where the corner or the temperature lifts the intrinsic body further,
-//! and takes 16 V elsewhere (`docs/bsim4.md`). The two `*_squares` decks
+//! The cold decks hold their 0.5 V forward body or reversed drain bias, with
+//! the junction currents and conductances beside the channel quantities. The 16
+//! V n-channel decks of the `ff` and `sf` corners and of −40 °C take `x24` at
+//! 15 V, where the lifted body's junction conducts, under `reltol=1e-8`, and
+//! leave out `x27` at 16 V (`docs/bsim4.md`). The two `*_squares` decks
 //! repeat the `nfet_03v3` and `nfet_01v8` instances with diffusion squares
 //! on the wrapper.
 //!
@@ -305,8 +303,7 @@
 //! HSPICE compatibility alone, so their decks carry `* ngbehavior: hsa`:
 //! the comparison reads their library with that rule and
 //! `update_expected.sh` runs the oracle from a `.spiceinit` that selects
-//! it. At −40 °C the cold deck of the `b` cores takes its forward body
-//! bias at 0.35 V.
+//! it.
 //!
 //! The `pinned_sky130_rf_nfet_01v8_lvt_back_to_back` and
 //! `pinned_sky130_rf_pfet_01v8_back_to_back` decks hold the per-cell files
@@ -317,7 +314,7 @@
 //! operation. The reader resolves every MOSFET of a call
 //! (`Library::resolve_each`) with each terminal followed to the port of the
 //! cell, and the comparison evaluates each at the biases of its own ports.
-//! At −40 °C the forward body bias is 0.35 V. The
+//! The
 //! `pinned_sky130_rf_nfet_01v8_lvt_cm` decks hold the `cM` cores of the
 //! n-channel device, its other per-cell files: a `cM02` cell is a pair back
 //! to back beside two dummies with their gate at the substrate port, and a
