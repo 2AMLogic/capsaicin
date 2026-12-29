@@ -312,6 +312,12 @@ pub enum Input {
     /// `$mfactor`, the multiplier of the instance (LRM 9.18): a real that
     /// cannot change during a simulation.
     Mfactor,
+    /// Whether the block is linearized for a time-dependent analysis
+    /// (`Block::evaluate_dynamic` of the engine):
+    /// an integer, 0 at the initial and operating points and 1 elsewhere. The
+    /// equation of an [`idt`](crate::lower::Integral) selects on it; no source
+    /// construct lowers to it.
+    Dynamic,
     /// The flow of a branch the circuit solves for, a potential source's
     /// (LRM 5.6.1): an index into
     /// [`Model::unknowns`](crate::lower::Model::unknowns). It is the flow of
@@ -650,7 +656,7 @@ impl Graph {
     /// flag follows from its operands.
     pub fn push(&mut self, kind: NodeKind, ty: Type, site: Site) -> NodeId {
         let constant = match &kind {
-            NodeKind::Input(Input::Voltage(_) | Input::Flow(_)) => false,
+            NodeKind::Input(Input::Voltage(_) | Input::Flow(_) | Input::Dynamic) => false,
             NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) => true,
             NodeKind::Unary(_, a)
             | NodeKind::ToReal(a)
@@ -776,7 +782,7 @@ impl Graph {
     pub fn input(&mut self, input: Input, ty: Type, site: Site) -> NodeId {
         let ty = match input {
             Input::Voltage(_) | Input::Flow(_) | Input::Temperature | Input::Mfactor => Type::Real,
-            Input::Given(_) | Input::Connected(_) => Type::Integer,
+            Input::Given(_) | Input::Connected(_) | Input::Dynamic => Type::Integer,
             Input::Parameter(_) => ty,
         };
         self.push(NodeKind::Input(input), ty, site)
@@ -972,6 +978,8 @@ impl Graph {
                 .ok_or(EvalError::MissingInput(id))?,
             NodeKind::Input(Input::Temperature) => Value::Real(inputs.temperature),
             NodeKind::Input(Input::Mfactor) => Value::Real(inputs.mfactor),
+            // The interpreter gives the operating point.
+            NodeKind::Input(Input::Dynamic) => Value::Integer(0),
             NodeKind::Input(Input::Given(index)) => Value::Integer(i32::from(
                 inputs.given.get(*index).copied().unwrap_or(false),
             )),
@@ -1482,6 +1490,7 @@ fn write_node(kind: &NodeKind, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         NodeKind::Input(Input::Parameter(index)) => write!(f, "P{index}"),
         NodeKind::Input(Input::Temperature) => f.write_str("$temperature"),
         NodeKind::Input(Input::Mfactor) => f.write_str("$mfactor"),
+        NodeKind::Input(Input::Dynamic) => f.write_str("(dynamic)"),
         NodeKind::Input(Input::Flow(index)) => write!(f, "I{index}"),
         NodeKind::Input(Input::Given(index)) => write!(f, "($param_given P{index})"),
         NodeKind::Input(Input::Connected(index)) => write!(f, "($port_connected {index})"),

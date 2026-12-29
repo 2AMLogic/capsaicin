@@ -45,7 +45,7 @@ use std::fmt;
 
 use crate::mna::{Assembly, Complex, Matrix, GROUND, NO_SLOT};
 
-use super::block::{gather, predict_currents, Block, Charges, Linearized, Placed};
+use super::block::{gather, predict_currents, rounding_floor, Block, Charges, Linearized, Placed};
 use super::schedule::{GminSchedule, SourceSchedule};
 use super::solver::{DenseLu, LinearSolver, Singular};
 use super::tolerance::within;
@@ -143,6 +143,12 @@ pub enum Reason {
         /// The index of the instance in [`NonlinearInstances`](crate::mna::NonlinearInstances).
         instance: Option<usize>,
     },
+    /// The tolerance on the integrand of an active time integral is not
+    /// positive and finite.
+    InvalidTolerance {
+        /// The index of the instance in [`NonlinearInstances`](crate::mna::NonlinearInstances).
+        instance: usize,
+    },
 }
 
 impl fmt::Display for Reason {
@@ -169,6 +175,10 @@ impl fmt::Display for Reason {
                 ),
                 None => write!(f, "the solution is not finite"),
             },
+            Self::InvalidTolerance { instance } => write!(
+                f,
+                "the idt tolerance of nonlinear instance {instance} is not positive and finite"
+            ),
         }
     }
 }
@@ -389,6 +399,14 @@ struct Group<'a> {
     expansion: Vec<f64>,
     /// Currents the last linearisation predicts at the candidate solution.
     predicted: Vec<f64>,
+    /// The absolute tolerance on every current: `[terminal][instance]`.
+    absolute: Vec<f64>,
+    /// The time integrals among those currents, as their index in
+    /// `absolute` and the tolerance on the integrand.
+    integrals: Vec<(usize, f64)>,
+
+    /// The rounding allowance of each predicted current.
+    rounding: Vec<f64>,
     output: Linearized,
 }
 
@@ -555,6 +573,8 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         }
         self.x.copy_from_slice(&guess);
         self.initial = guess;
+        // It starts another analysis, which samples its own tolerances.
+        self.forget_tolerances();
         // The guess replaced the solution, so there is none any more.
         self.converged = false;
         Ok(self)
@@ -590,6 +610,14 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             present: vec![0.0; lanes * block.terminals()],
             expansion: vec![0.0; lanes * block.terminals()],
             predicted: vec![0.0; lanes * block.terminals()],
+            absolute: (0..block.terminals())
+                .flat_map(|row| {
+                    let flow = row >= block.terminals() - block.flows();
+                    std::iter::repeat_n(self.options.residual_tolerance(flow), lanes)
+                })
+                .collect(),
+            integrals: Vec::new(),
+            rounding: vec![0.0; lanes * block.terminals()],
             output: Linearized::new(block.terminals(), lanes),
         });
         Ok(())
@@ -627,6 +655,30 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                 group.placed.lanes,
                 &mut group.expansion,
             );
+            // The tolerances of the time integrals are sampled at the start
+            // of the analysis (LRM 4.5.14), which the charge evaluation
+            // states, and kept by the gmin and source steps.
+            if group.integrals.is_empty() && group.placed.block.has_charge() {
+                let (terminals, lanes) = (group.placed.terminals, group.placed.lanes);
+                let mut charges = Charges::new(terminals, lanes);
+                (group.placed.block).evaluate_charge(&group.expansion, &mut charges);
+                let mut integrals = Vec::new();
+                for terminal in 0..terminals {
+                    for (lane, &instance) in group.placed.instances.iter().enumerate() {
+                        if let Some(state) = charges.integral(terminal, lane) {
+                            let tolerance = state.tolerance.unwrap_or(self.options.abstol);
+                            // A caller's own `abstol` is not checked here.
+                            if state.tolerance.is_some()
+                                && !(tolerance > 0.0 && tolerance.is_finite())
+                            {
+                                return Err(Reason::InvalidTolerance { instance });
+                            }
+                            integrals.push((terminal * lanes + lane, tolerance));
+                        }
+                    }
+                }
+                group.integrals = integrals;
+            }
         }
         let mut check_currents = false;
         for _ in 0..self.options.max_iterations {
@@ -702,8 +754,9 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                     &group.present,
                     &group.expansion,
                     &mut group.predicted,
+                    &mut group.rounding,
                     &self.options,
-                    group.placed.block.flows(),
+                    &group.absolute,
                 );
             }
             // The solution's voltages, limited where a limiter applied, are
@@ -720,6 +773,11 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                 }
             }
 
+            for &(at, tolerance) in &group.integrals {
+                let floor = rounding_floor(&group.output, &group.expansion, at / lanes, at % lanes);
+                group.absolute[at] = tolerance + floor;
+            }
+
             let output = &group.output;
             for lane in 0..lanes {
                 for row in 0..terminals {
@@ -728,8 +786,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                             output.current(row, lane),
                             group.predicted[row * lanes + lane],
                             self.options.reltol,
-                            self.options
-                                .residual_tolerance(row >= group.placed.first_flow()),
+                            group.absolute[row * lanes + lane] + group.rounding[row * lanes + lane],
                         );
                     }
                     let node = group.placed.node(lane, row);
@@ -818,8 +875,8 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
     }
 
     /// The small-signal model of every block at the solution: each is
-    /// evaluated once more at the solution voltages, its resistive part
-    /// with [`Options::gmin`] and its charge, into the conductances and
+    /// evaluated once more at the solution voltages, its time-dependent
+    /// resistive part ([`Block::evaluate_dynamic`]) with [`Options::gmin`] and its charge, into the conductances and
     /// capacitances of its instances. `None` unless the solution
     /// converged.
     pub(crate) fn small_signal(&self) -> Option<SmallSignal> {
@@ -832,7 +889,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             let mut v = vec![0.0; lanes * terminals];
             gather(&self.x, &group.placed.nodes, terminals, lanes, &mut v);
             let mut output = Linearized::new(terminals, lanes);
-            (group.placed.block).evaluate(&v, self.options.gmin, &mut output);
+            (group.placed.block).evaluate_dynamic(&v, self.options.gmin, &mut output);
             let mut charges = Charges::new(terminals, lanes);
             (group.placed.block).evaluate_charge(&v, &mut charges);
             small_signal
@@ -844,14 +901,27 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                         small_signal
                             .conductance
                             .push(output.conductance(row, col, lane));
-                        small_signal
-                            .capacitance
-                            .push(charges.capacitance(row, col, lane));
+                        // A held integral has no time derivative in
+                        // its equation.
+                        let held = charges.integral(row, lane).is_some_and(|s| s.held);
+                        small_signal.capacitance.push(if held {
+                            0.0
+                        } else {
+                            charges.capacitance(row, col, lane)
+                        });
                     }
                 }
             }
         }
         Some(small_signal)
+    }
+
+    /// Drops the sampled tolerances of the time integrals, so the next
+    /// iteration samples them again.
+    fn forget_tolerances(&mut self) {
+        for group in &mut self.groups {
+            group.integrals.clear();
+        }
     }
 
     /// Restores the initial guess.
@@ -983,6 +1053,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         self.check_placed().map_err(SolveError::Setup)?;
         let mut attempts = Vec::new();
         self.reset();
+        self.forget_tolerances();
         match self.iterate(self.options.gmin, 1.0) {
             Ok(iterations) => {
                 return Ok(Converged {

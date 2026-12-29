@@ -206,9 +206,11 @@
 //! (`Walk::through_link`), and the comparison takes the self-reading path
 //! (`behind_a_self_reading_resistor`) since the expression reads the
 //! voltage at the MOSFET's terminal. The body junction's own current
-//! crosses the source block, so the decks keep their forward body bias at
-//! 0.3 V: at 0.5 V and −40 °C it moves `vth` by `1.26e-3`. Each device is
-//! held at the five corners and at −40 °C, 27 °C and 125 °C.
+//! crosses the source block, so these decks keep their forward body bias at
+//! 0.3 V. Each device is held at the five corners and at −40 °C, 27 °C and
+//! 125 °C. The `_forward_body` decks of the six wrappers take 0.5 V, where
+//! the junction current of the core crosses the blocks, and hold `ibs`,
+//! `ibd`, `gbs` and `gbd` too (`behind_conducting_junctions`).
 //!
 //! The `pinned_<pdk>_<device>_grid` decks hold every device of the
 //! `device-oracle` catalogue at its default geometry on the default grid
@@ -1335,6 +1337,16 @@ fn behind(
     if rd == 0.0 && rs == 0.0 {
         return ports;
     }
+    if rs == 0.0 && type_sign * ports.0 < 0.0 {
+        return behind_a_conducting_drain(dc, inst, type_sign, rd, ports);
+    }
+    // A junction that conducts more than its resistor does turns the
+    // iteration at a held junction current below into a divergent one.
+    if let Ok(point) = dc.evaluate(inst, ports.0, ports.1, ports.2) {
+        if point.gbs * rs + point.gbd * rd > 0.5 {
+            return behind_conducting_junctions(dc, inst, type_sign, (rd, rs), ports);
+        }
+    }
     // The gate-induced leakage and the junction currents cross the resistors
     // too. They are small beside what moves them, so solve at fixed values
     // and take them from the result until the drop they make settles.
@@ -1355,6 +1367,167 @@ fn behind(
         leakage = next;
     }
     panic!("the gate-induced leakage behind the resistors of the wrapper did not settle");
+}
+
+/// A drain junction carrying many times the channel current behind a large
+/// resistance, where an iteration at a held junction current diverges: the
+/// solved drain voltage still drops exactly the current into the drain.
+#[test]
+fn a_conducting_drain_junction_balances_behind_a_large_resistance() {
+    let deck = "junction_terminal_resistance.sp";
+    let circuit = parse(&decks_dir().join(deck));
+    let (params, polarity, inst) = single(resolve(&circuit, None, deck, &circuit.devices[0]));
+    let dc = Dc::new(params, polarity, 27.0);
+    let type_sign = match polarity {
+        Polarity::Nmos => 1.0,
+        Polarity::Pmos => -1.0,
+    };
+    let (rd, port) = (1e4, -2.0 * type_sign);
+    // The gate is below the drain port, so the channel is off.
+    let ports = (port, -3.0 * type_sign, 0.0);
+    let (vds, vgs, vbs) = behind(&dc, &inst, type_sign, (rd, 0.0), ports);
+    assert_eq!((vgs, vbs), (ports.1, ports.2));
+    let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+    assert!(point.ibd.abs() * rd > port.abs() / 2.0 && point.gbd * rd > 1.0);
+    let into_drain = point.id + type_sign * (point.igidl - point.ibd);
+    let error = (port - vds) - rd * into_drain;
+    assert!(error.abs() <= 1e-9, "the drop misses by {error:e} V");
+}
+
+/// [`behind`] in reverse operation with a resistor on the drain alone. The
+/// drain junction is then forward biased and can carry many times the
+/// channel current, with a conductance far above that of the resistor, so
+/// an iteration at a held junction current diverges. The drain voltage of
+/// the MOSFET is the unknown instead. The current into the drain (channel,
+/// gate-induced leakage and junction) rises with it, so the drop across the
+/// resistor brackets one root between the port and the source, which is
+/// bisected. The substrate current leaves through the operating drain, the
+/// source here, and crosses no resistor.
+fn behind_a_conducting_drain(
+    dc: &Dc,
+    inst: &Instance,
+    type_sign: f64,
+    rd: f64,
+    (vds, vgs, vbs): (f64, f64, f64),
+) -> (f64, f64, f64) {
+    // The drop the resistor lacks at the drain voltage `u`, signed so that
+    // it is positive at the port and negative at the source.
+    let excess = |u: f64| {
+        let point = dc
+            .evaluate(inst, u, vgs, vbs)
+            .unwrap_or_else(|e| panic!("behind the drain resistor of the wrapper: {e}"));
+        let into_drain = point.id + type_sign * (point.igidl - point.ibd);
+        type_sign * (rd * into_drain - (vds - u))
+    };
+    let (mut port, mut source) = (vds, 0.0);
+    assert!(
+        excess(port) <= 0.0 && excess(source) >= 0.0,
+        "no bracket for the drain behind {rd:e} ohm at vds = {vds}, vgs = {vgs}, vbs = {vbs}"
+    );
+    loop {
+        let mid = 0.5 * (port + source);
+        if mid == port || mid == source {
+            return (mid, vgs, vbs);
+        }
+        if excess(mid) < 0.0 {
+            port = mid;
+        } else {
+            source = mid;
+        }
+    }
+}
+
+/// [`behind`] where a junction conducts more than the resistor in front of
+/// it. The drops across the two resistors are the unknowns, and every
+/// current follows the biases they leave, the junctions' too. Newton's
+/// method from no drop, with differences for the slopes, halving a step
+/// until the residual falls. A forward biased junction carries most with no
+/// drop across its resistor, so the first step lands short of the root on
+/// its exponential and the later ones approach it from that side.
+fn behind_conducting_junctions(
+    dc: &Dc,
+    inst: &Instance,
+    type_sign: f64,
+    (rd, rs): (f64, f64),
+    (vds, vgs, vbs): (f64, f64, f64),
+) -> (f64, f64, f64) {
+    let biases = |d: f64, s: f64| (vds - d - s, vgs - s, vbs - s);
+    // What the drops miss those of the currents at the biases they leave by.
+    let residual = |d: f64, s: f64| -> Result<[f64; 2], Unsupported> {
+        let (a, b, c) = biases(d, s);
+        let point = dc.evaluate(inst, a, b, c)?;
+        let forward = type_sign * a >= 0.0;
+        let substrate = |here: bool| if here { point.isub } else { 0.0 };
+        let into_drain = point.id + type_sign * (substrate(forward) + point.igidl - point.ibd);
+        let out_of_source = point.id - type_sign * (substrate(!forward) + point.igisl - point.ibs);
+        Ok([d - rd * into_drain, s - rs * out_of_source])
+    };
+    let norm = |f: [f64; 2]| f[0].abs().max(f[1].abs());
+    let at = |d: f64, s: f64| {
+        residual(d, s)
+            .unwrap_or_else(|e| panic!("behind the conducting junctions of the wrapper: {e}"))
+    };
+    let tolerance = 1e-11 * vds.abs().max(1e-3);
+    let (mut d, mut s) = (0.0, 0.0);
+    let mut f = at(d, s);
+    for _ in 0..200 {
+        if norm(f) <= tolerance {
+            return biases(d, s);
+        }
+        let h = 1e-7;
+        let (fd, fs) = (at(d + h, s), at(d, s + h));
+        let j = [
+            [(fd[0] - f[0]) / h, (fs[0] - f[0]) / h],
+            [(fd[1] - f[1]) / h, (fs[1] - f[1]) / h],
+        ];
+        let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+        let step = (
+            (j[0][1] * f[1] - j[1][1] * f[0]) / det,
+            (j[1][0] * f[0] - j[0][0] * f[1]) / det,
+        );
+        let mut part = 1.0;
+        (d, s, f) = loop {
+            let (next_d, next_s) = (d + part * step.0, s + part * step.1);
+            match residual(next_d, next_s) {
+                Ok(next) if norm(next) < norm(f) => break (next_d, next_s, next),
+                _ => part *= 0.5,
+            }
+            assert!(
+                part > 1e-9,
+                "no step lowers the residual behind the conducting junctions, at {:e}",
+                norm(f)
+            );
+        };
+    }
+    panic!("the drops behind the conducting junctions did not converge");
+}
+
+/// A body forward of both ports by 0.5 V behind resistances many times the
+/// junctions' own, where the iteration at a held junction current diverges:
+/// the drops returned are those of the currents at the biases they leave.
+#[test]
+fn conducting_junctions_balance_behind_large_resistances() {
+    let deck = "junction_terminal_resistance.sp";
+    let circuit = parse(&decks_dir().join(deck));
+    let (params, polarity, inst) = single(resolve(&circuit, None, deck, &circuit.devices[0]));
+    let dc = Dc::new(params, polarity, inst.temp);
+    let type_sign = 1.0;
+    let (rd, rs) = (2.0e3, 1.0e3);
+    let ports = (0.1, 1.5, 0.8);
+    let open = dc.evaluate(&inst, ports.0, ports.1, ports.2).unwrap();
+    assert!(open.gbs * rs > 1.0, "the source junction is conducting");
+    let (vds, vgs, vbs) = behind(&dc, &inst, type_sign, (rd, rs), ports);
+    let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+    assert!(point.ibs > 0.0 && point.ibs * rs > 1e-3);
+    // The source rises by the drop of the channel and junction currents.
+    let source = ports.1 - vgs;
+    let forward = vds >= 0.0;
+    let isub = |here: bool| if here { point.isub } else { 0.0 };
+    let out = point.id - type_sign * (isub(!forward) + point.igisl - point.ibs);
+    let into = point.id + type_sign * (isub(forward) + point.igidl - point.ibd);
+    assert!((source - rs * out).abs() <= 1e-10);
+    assert!((ports.0 - vds - source - rd * into).abs() <= 1e-10);
+    assert!((ports.2 - vbs - source).abs() <= 1e-15);
 }
 
 /// [`behind`] with the currents that enter the drain and the source and

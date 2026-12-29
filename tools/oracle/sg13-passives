@@ -28,6 +28,8 @@ INPUTS = [VA / m for m in MODULES] + [
 RESISTORS = ("rsil", "rhigh", "rhigh-v", "rppd")
 CASES = (*RESISTORS, "small", "large")
 TEMPS = (-40, 27, 125)
+# The MOSVAR gate voltage at the start and end of each 200 ns ramp.
+RAMPS = {"ramp": (2, -2), "ramp-up": (-2, 2)}
 TEMPLATES = HERE / "decks"
 EXPECTED = HERE / "expected/sg13-passives.tsv"
 COMPARE = ROOT / "capsaicin-verilog-a-devices/tests/sg13_passives/compare.rs"
@@ -286,11 +288,12 @@ def oracle(work, ngspice, case, temp, bias, params):
         yield "G", 0, -slope
         if dt:
             yield "dT", 0, row[2]
-    elif bias == "ramp":
-        deck(run, "mosvar-ramp", args, ngspice)
+    elif bias in RAMPS:
+        start, stop = RAMPS[bias]
+        deck(run, "mosvar-ramp", dict(args, START=start, STOP=stop), ngspice)
         wave = table(run, "ramp.txt", 2)
-        for ns in range(10, 200, 10):
-            yield "Itran", ns, sample(wave, ns * 1e-9)
+        for ns in range(10, 201, 10):
+            yield "Itran", ns, sample(wave, ns / 1e9)
     else:
         deck(run, "mosvar", args, ngspice)
         [[_, ig, ib]] = table(run, "dc.txt", 3)
@@ -363,7 +366,7 @@ def measure(work, args):
     )
     live, blocks = {}, {}
     for case, params in inputs.items():
-        biases = (-0.1, 0.1) if case in RESISTORS else (-2, -0.5, 0, 0.5, 2, "ramp")
+        biases = (-0.1, 0.1) if case in RESISTORS else (-2, -0.5, 0, 0.5, 2, *RAMPS)
         for temp in TEMPS:
             for bias in biases:
                 prefix = (case, str(temp), str(bias))
