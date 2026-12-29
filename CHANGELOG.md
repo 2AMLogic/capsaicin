@@ -8,6 +8,10 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- `tools/oracle/bsimcmg-device --check` compares all four terminal currents
+  and the DC conductance matrix of generated n- and p-channel BSIM-CMG
+  devices with pinned ngspice. The generated constructors reject cards that
+  request a topology the block cannot simulate (#602).
 - The SPICE junction diode, `level = 1` and `level = 3`, as
   `capsaicin::diode`: the first device model that runs as a block in the
   operating point, AC and transient analyses, checked against ngspice. It

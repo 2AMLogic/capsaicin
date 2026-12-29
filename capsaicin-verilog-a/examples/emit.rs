@@ -3,7 +3,7 @@
 //! it, on standard output.
 //!
 //! ```text
-//! cargo run -p capsaicin-verilog-a --example emit -- [-I DIR]... [-D NAME[=VALUE]]... [--module NAME] FILE
+//! cargo run -p capsaicin-verilog-a --example emit -- [-I DIR]... [-D NAME[=VALUE]]... [--require-integer NAME=VALUE]... [--module NAME] FILE
 //! ```
 //!
 //! `FILE` is read through the whole front end: preprocessed, parsed, lowered
@@ -25,7 +25,7 @@
 //! ```text
 //! cargo run -p capsaicin-verilog-a --example emit -- [-I DIR]... [-D NAME[=VALUE]]... \
 //!   --repository OWNER/NAME --revision SHA --command COMMAND [--notice FILE]... \
-//!   [--module NAME] FILE
+//!   [--require-integer NAME=VALUE]... [--module NAME] FILE
 //! ```
 //!
 //! The three options go together. The header then names the repository, the
@@ -38,18 +38,28 @@
 //! example, is carried after those notices with `--notice`, which takes a
 //! file holding the statement and nothing else.
 //!
+//! For a topology selected by preprocessing, `--require-integer NAME=VALUE`
+//! narrows a public integer parameter to one value. Both instance binding
+//! and block construction enforce the restriction alongside the source ranges.
+//!
 //! An error names the module, the construct and where it stands.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use capsaicin_verilog_a::ast::{ParameterKeyword, RangeKeyword};
 use capsaicin_verilog_a::emit::Provenance;
+use capsaicin_verilog_a::lower::{Bound, Interval, RangeBound};
 use capsaicin_verilog_a::source::SourceMap;
-use capsaicin_verilog_a::{Config, Define, FsProvider, Lowerer, Parser, Preprocessor};
+use capsaicin_verilog_a::{
+    Config, Define, FsProvider, Lowerer, Model, Parser, Preprocessor, Range, Type,
+};
 
 fn main() -> ExitCode {
     let mut config = Config::default();
     let mut options = Vec::new();
+    let mut required = BTreeMap::new();
     let mut files: Vec<PathBuf> = Vec::new();
     let mut module: Option<String> = None;
     let mut repository: Option<String> = None;
@@ -57,8 +67,8 @@ fn main() -> ExitCode {
     let mut command: Option<String> = None;
     let mut statements: Vec<PathBuf> = Vec::new();
     let usage = || {
-        eprintln!("usage: emit [-I DIR]... [-D NAME[=VALUE]]... [--module NAME] FILE");
-        eprintln!("       emit [-I DIR]... [-D NAME[=VALUE]]... --repository OWNER/NAME --revision SHA --command COMMAND [--notice FILE]... [--module NAME] FILE");
+        eprintln!("usage: emit [-I DIR]... [-D NAME[=VALUE]]... [--require-integer NAME=VALUE]... [--module NAME] FILE");
+        eprintln!("       emit [-I DIR]... [-D NAME[=VALUE]]... --repository OWNER/NAME --revision SHA --command COMMAND [--notice FILE]... [--require-integer NAME=VALUE]... [--module NAME] FILE");
     };
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
@@ -73,6 +83,23 @@ fn main() -> ExitCode {
         } else if argument.starts_with("-I") || argument.starts_with("-D") {
             configure(&mut config, &argument);
             options.push(argument);
+        } else if argument == "--require-integer" {
+            let Some(assignment) = arguments.next() else {
+                eprintln!("--require-integer needs NAME=VALUE");
+                return ExitCode::from(2);
+            };
+            let Some((name, value)) = assignment
+                .split_once('=')
+                .and_then(|(name, value)| value.parse::<i32>().ok().map(|value| (name, value)))
+            else {
+                eprintln!("expected NAME=INTEGER, got '{assignment}'");
+                return ExitCode::from(2);
+            };
+            if required.insert(name.to_owned(), value).is_some() {
+                eprintln!("duplicate --require-integer for '{name}'");
+                return ExitCode::from(2);
+            }
+            options.extend([argument, assignment]);
         } else if argument == "--module" {
             let Some(value) = arguments.next() else {
                 eprintln!("--module needs a name");
@@ -177,6 +204,12 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     };
+    for (name, value) in required {
+        if let Err(error) = require_integer(model, &name, value) {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    }
     let text = match (repository, revision, command) {
         (Some(repository), Some(revision), Some(command)) => {
             capsaicin_verilog_a::emit::emit_pinned(
@@ -214,6 +247,36 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Exclude the two open intervals either side of the required value. This
+/// intersects the selector with the source ranges (additional `from` ranges
+/// would form a union). All generated constructors use the same range checks.
+fn require_integer(model: &mut Model, name: &str, value: i32) -> Result<(), String> {
+    let index = model
+        .parameter(name)
+        .ok_or_else(|| format!("{}: unknown selector '{name}'", model.name))?;
+    let parameter = &mut model.parameters[index];
+    if parameter.ty != Type::Integer || parameter.keyword != ParameterKeyword::Parameter {
+        return Err(format!(
+            "{}: '{name}' must be an overridable integer parameter",
+            model.name
+        ));
+    }
+    let bound = Bound::Value(model.graph.integer(value, parameter.site.clone()));
+    for (low, high) in [(Bound::NegInf, bound.clone()), (bound, Bound::Inf)] {
+        parameter.ranges.push(Range {
+            keyword: RangeKeyword::Exclude,
+            bound: RangeBound::Interval(Interval {
+                low,
+                high,
+                low_included: false,
+                high_included: false,
+            }),
+            site: parameter.site.clone(),
+        });
+    }
+    Ok(())
 }
 
 fn configure(config: &mut Config, argument: &str) {
@@ -260,6 +323,32 @@ fn notices(sources: &SourceMap) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_required_integer_intersects_the_declared_ranges() {
+        use capsaicin_verilog_a::{MemProvider, Value};
+
+        let source = "module m(); parameter integer mode = 1 from [0:3] exclude 2; endmodule";
+        let stream = Preprocessor::new(Config::default(), Box::new(MemProvider::new()))
+            .preprocess_str("m.va", source)
+            .unwrap();
+        let tree = Parser::default().parse(stream).unwrap();
+        let original = Lowerer::new().lower(&tree).unwrap().remove(0);
+
+        // An allowed value, a declared exclusion, and a value outside `from`.
+        for required in [1, 2, 4] {
+            let mut model = original.clone();
+            require_integer(&mut model, "mode", required).unwrap();
+            for value in -1..=4 {
+                let overrides = [Some(Value::Integer(value))];
+                assert_eq!(
+                    model.parameter_values(300.15, &overrides).is_ok(),
+                    value == required && (0..=3).contains(&value) && value != 2,
+                    "required {required}, card requested {value}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn pinned_header_carries_each_leading_notice_including_block_comments() {

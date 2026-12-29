@@ -176,7 +176,7 @@ pub fn emit(model: &mut Model, source: &str) -> Result<String, EmitError> {
     emit_with_options(model, source, &[])
 }
 
-/// Emit with the preprocessor arguments used to read the source. The generated
+/// Emit with the arguments used to prepare the model. The generated
 /// header records these arguments so the same input can be reproduced.
 pub fn emit_with_options(
     model: &mut Model,
@@ -2240,7 +2240,7 @@ impl<'a> Emitter<'a> {
                     String::new()
                 } else {
                     format!(
-                        " with the preprocessor arguments `{}`",
+                        " with the arguments `{}`",
                         options
                             .iter()
                             .map(|arg| shell_word(arg))

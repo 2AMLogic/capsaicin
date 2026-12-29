@@ -1,0 +1,27 @@
+* Four-terminal BSIM-CMG DC probe at one bias. Currents entering the device
+* are minus the source branch currents. di and si are free to settle.
+vd d 0 @VD@
+vg g 0 @VG@
+vs s 0 0
+vb b 0 0
+Ndevice d g s b dut l=20e-9 nfin=1 nrs=1 nrd=1 asej=1e-15 adej=1e-15
+.model dut bsimcmg devtype=@DEVTYPE@ geomod=1 bulkmod=1 igcmod=1 igbmod=1 gidlmod=1 iimod=0 rdsmod=0 rgatemod=0 rgeomod=0 shmod=0 nqsmod=0 coremod=0 cgeomod=0 capmod=0 nseg=5 rshs=50 rshd=50
+.temp 27
+.options reltol=1e-11 abstol=1e-16 vntol=1e-12
+.control
+pre_osdi ../source/bsimcmg.osdi
+set numdgt=17
+set wr_singlescale
+op
+foreach row d g s b
+  wrdata i_{$row}.txt i(v$row)
+end
+foreach row d g s b
+  foreach col d g s b
+    tf i(v$row) v$col
+    wrdata g_{$row}_{$col}.txt transfer_function
+  end
+end
+quit
+.endc
+.end

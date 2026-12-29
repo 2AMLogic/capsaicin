@@ -3,12 +3,18 @@
 # capacitors, compiled to OSDI for the
 # pinned ngspice (tools/oracle/ngspice), which loads them through pre_osdi.
 #
-# usage: tools/oracle/osdi [--version | --path MODEL | --source | --compiler | --help]
+# usage: tools/oracle/osdi [--version | --path MODEL | --prepare-bsimcmg DIR [--with-osdi] | --source | --compiler | --help]
 #
 #   --version       install the compiler and the models if needed, then print
 #                   the compiler, the pins, the model versions and the paths
 #   --path MODEL    print the path of the verified OSDI file of MODEL:
 #                   psp103, bsimcmg, cap_cmomi or cap_cmomf
+#   --prepare-bsimcmg DIR [--with-osdi]
+#                   create a new directory with the verified BSIM-CMG inputs
+#                   in src/ and their OSDI-ready copies in prepared/. Print
+#                   the revision-qualified source URL used by both compilers.
+#                   With --with-osdi, also copy the verified bsimcmg.osdi
+#                   into DIR while holding the install lock.
 #   --compiler      print the pinned compiler path, installing it if needed
 #   --source        fetch the PDK's Verilog-A sources at their pin if the checkout is not
 #                   there or differs from the pinned tree, and print the root
@@ -188,22 +194,26 @@ installed() {
   [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$(stamp_content)" ] && [ -s "$DIGESTS" ]
 }
 
-# digests_hold: every model file is the one this script built, by the
-# digests written after the build.
-digests_hold() {
-  local sum f
-  while read -r sum f; do
-    [ -n "$f" ] && [ -f "$MODELS_DIR/$f" ] && [ "$(sha256 "$MODELS_DIR/$f")" = "$sum" ] || return 1
-  done <"$DIGESTS"
+# The complete digest manifest, in installation order. Derive it from the
+# expected models so a missing entry cannot skip verification of a file.
+model_digests() {
+  local f sum
+  for f in psp103.osdi bsimcmg.osdi cap_cmomi.osdi cap_cmomf.osdi; do
+    [ -f "$MODELS_DIR/$f" ] || return 1
+    sum=$(sha256 "$MODELS_DIR/$f") || return 1
+    printf '%s  %s\n' "$sum" "$f"
+  done
 }
 
 # verified: installed from the pinned inputs, and the models are the files
 # that were built. Returns 1 when there is no install, so it is built; fails
 # when the install is current but a model file was changed after the build.
 verified() {
+  local actual
   installed || return 1
-  digests_hold \
-    || die "a model in $MODELS_DIR is not the file this script built; remove the directory to rebuild it"
+  if ! actual=$(model_digests) || [ "$actual" != "$(cat "$DIGESTS")" ]; then
+    die "a model in $MODELS_DIR is not the file this script built; remove the directory to rebuild it"
+  fi
 }
 
 # --- the build -------------------------------------------------------------------
@@ -344,15 +354,16 @@ fetch_psp() {
 # digest the pdks commit records; then the copy the pdks commit prepares for
 # the compiler.
 fetch_bsimcmg() {
-  local src=$MODELS_DIR/src sum f
+  local dest=$1 src=$1/src cached sum f
   mkdir -p "$src"
   while read -r sum f; do
+    cached=$MODELS_DIR/src/$f
+    if [ "$src/$f" != "$cached" ] && [ -f "$cached" ]; then cp "$cached" "$src/$f"; fi
     fetch_file "$BSIMCMG_URL_BASE/$f" "$sum" "$src/$f"
   done <"$SUMS_FILE"
   grep -q -- "BSIM-CMG $BSIMCMG_VERSION " "$src/bsimcmg.va" \
     || die "bsimcmg.va from $BSIMCMG_URL_BASE does not say BSIM-CMG $BSIMCMG_VERSION"
-  rm -rf "$MODELS_DIR/prepared"
-  sh "$PREPARE_FILE" "$src" "$MODELS_DIR/prepared" \
+  sh "$PREPARE_FILE" "$src" "$dest/prepared" \
     || die "$(basename "$PREPARE_PATH") of the pdks commit failed on the BSIM-CMG source"
 }
 
@@ -370,18 +381,27 @@ build() {
   # refused before the compiler is downloaded.
   # A checkout that holds is left in place: another run may be reading it.
   ensure_source
-  fetch_bsimcmg
+  fetch_bsimcmg "$MODELS_DIR"
   install_compiler
   # The flag the PDK's own compile script passes.
   compile "$PSP_SRC/$PSP_DIR/psp103.va" "$PSP_OSDI" -D__NGSPICE__
   compile "$MODELS_DIR/prepared/bsimcmg.va" "$BSIMCMG_OSDI"
   compile "$PSP_SRC/$CMOMI_DIR/cap_cmomi.va" "$CMOMI_OSDI" -D__NGSPICE__
   compile "$PSP_SRC/$CMOMF_DIR/cap_cmomf.va" "$CMOMF_OSDI" -D__NGSPICE__
-  (cd "$MODELS_DIR" && for f in psp103.osdi bsimcmg.osdi cap_cmomi.osdi cap_cmomf.osdi; do
-    printf '%s  %s\n' "$(sha256 "$f")" "$f"
-  done) >"$DIGESTS"
+  model_digests >"$DIGESTS"
   stamp_content >"$STAMP"
   verified || die "the models were not installed"
+}
+
+# Called with the install lock held, even on a cache hit. A concurrent
+# recipe can replace the shared installation once this private copy exists.
+prepare_bsimcmg() {
+  local dest=$1
+  if [ "${2:-}" = --with-osdi ]; then
+    build >&2
+    cp "$BSIMCMG_OSDI" "$dest/bsimcmg.osdi"
+  fi
+  fetch_bsimcmg "$dest"
 }
 
 # --- main ------------------------------------------------------------------------
@@ -401,6 +421,17 @@ case ${1:-} in
 esac
 
 resolve_pin
+
+if [ "${1:-}" = --prepare-bsimcmg ]; then
+  case "$#:${3:-}" in
+    2:|3:--with-osdi) ;;
+    *) die "usage: --prepare-bsimcmg DIR [--with-osdi]" ;;
+  esac
+  mkdir -- "$2" || die "$2 must be a new directory"
+  with_lock prepare_bsimcmg "$2" "${3:-}"
+  printf '%s\n' "$BSIMCMG_URL_BASE"
+  exit 0
+fi
 
 if [ "${1:-}" = --compiler ]; then
   with_lock install_compiler

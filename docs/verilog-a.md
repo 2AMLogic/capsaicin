@@ -2635,6 +2635,81 @@ all zero.
 - **SG13G2 library cards**, their subcircuit geometry and circuit-level use:
   #250.
 
+#### The BSIM-CMG DC block
+
+`tools/oracle/bsimcmg-device --check` compares a generated block with live
+ngspice 47 and openvaf-r v24.0.2mob. Both compilers read `prepared/bsimcmg.va`
+from the University of California, Berkeley BSIM-CMG 107.0.0 model, distributed
+in `CedarEDA/CMC.jl` at `548cc7aec3fabcc6765b38eaa8ecef1b2630607a`.
+The common preparation verifies the twelve input digests and runs
+`ngspice/bsimcmg107/prepare.sh` from `2AMLogic/pdks` at
+`b48ea905a4907fc66611b4d087aa85b7dd883ae0`. It tags the instance parameters
+and spells the inclusive lower bound of `EOTACC` as `1e-10`. The Rust header
+records both revisions, the generating command and the source notices.
+For each run the OSDI helper verifies the installed model and copies it into
+the run directory under the install lock. All twelve decks load that copy,
+including when another worktree rebuilds the cache.
+OpenVAF supplies its standard includes. For Rust the repository supplies its
+smoke fixture's electrical discipline and the two constants the model uses
+(`M_PI` and `P_CELSIUS0 = 273.15`).
+
+**Cards and bias grid.** Both polarities use one compiled topology with
+the four ports drain, gate, source and bulk (`e` in the model), and internal
+nodes `di` and `si`. The entry point defines `__RDSMOD__`. The preprocessor
+omits the gate-resistance, non-quasi-static and thermal nodes, so both
+cards require **RGATEMOD = NQSMOD = SHMOD = 0**. The emission command fixes
+these selectors with `--require-integer`. The generated instance binder and
+block constructors check the restrictions along with the model's parameter
+ranges. For each polarity the run tries 1 on each selector twice, first in a
+card passed to `BsimcmgInstance::bind`, then in a previously bound instance
+passed as the second lane of `Bsimcmg::from_instances`. The other settings
+are ordinary model parameters.
+[Oracle deck](../tools/oracle/decks/bsimcmg-device.sp.in)
+
+| Setting | n-channel | p-channel |
+|---|---|---|
+| DEVTYPE | 1 | 0 |
+| Gate biases (V) | 0, 0.35, 0.7 | 0, −0.35, −0.7 |
+| Drain biases (V) | 0.05, 0.7 | −0.05, −0.7 |
+
+Run the Cartesian product for each card, with source and bulk at 0 V
+and temperature 27 °C. Both devices have one fin, one finger, length
+20 nm, source and drain junction areas of 1e-15 m², and one square of
+50 Ω sheet resistance at each end. The cards enable GEOMOD, BULKMOD,
+IGCMOD, IGBMOD and GIDLMOD at 1. They set IIMOD, RDSMOD, RGEOMOD, COREMOD,
+CGEOMOD and CAPMOD to 0, and NSEG to 5. All other parameters take the
+model defaults. Newton starts the internal nodes at the corresponding port
+biases. This gives the model's default DITS power expression a nonzero
+drain-source voltage on its first evaluation.
+
+**Observables.** Each terminal has its own grounded voltage source. Current
+into the device is the negative of its source branch current. For every
+ordered pair of ports, ngspice `tf i(vrow) vcol` gives the small-signal DC
+slope with the other three source voltages fixed. The Rust runner solves the
+operating point, then excites each source by one volt at zero frequency and
+reads all four branch currents. Both solves include the 50 Ω access resistances
+and let `di` and `si` respond. Thus the 192 derivatives measure external
+terminal response. The 48 DC currents use the same sign.
+[Rust comparison driver](../capsaicin-verilog-a-devices/tests/bsimcmg_block/compare.rs)
+
+Each of the 240 values must be present, finite and satisfy
+`|Rust − ngspice| ≤ absolute + 1e-7 × |ngspice|`. For drain and source rows
+the absolute allowance is 1e-17 A (current) or 1e-17 S (slope), accounting
+for roundoff across the access resistances. For gate and bulk rows it is
+1e-24 A or 1e-24 S. The largest absolute differences on the run below were
+2.45e-18 A and 3.47e-18 S.
+
+**Build cost.** On 2026-12-29, the command above built the fresh external
+crate and comparison executable in **10.95 s**, with **742.2 MiB** peak RSS.
+The host ran Ubuntu 24.04.5 x86-64 on an AMD Ryzen AI Max+ 395 (16 cores,
+32 hardware threads, 124 GiB RAM). The compiler and Cargo were both 1.101.0
+(LLVM 23.1.8). The build used one Cargo job, one codegen unit,
+`opt-level=0`, `debug=0` and incremental compilation off. The measurement
+covers the crate and its Rust dependencies from a clean target directory,
+from the Cargo launch to its exit. Peak RSS is the largest process reported
+by `wait4` for that build. Source preparation, emission and the single-threaded
+DC comparisons run outside the timed interval.
+
 #### The MoM capacitor blocks
 
 **Status, 2026-12-29 (#568).** `cap_cmomi` and `cap_cmomf` of the pinned
