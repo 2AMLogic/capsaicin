@@ -101,6 +101,13 @@ limiting. Limiting a junction above a critical voltage is SPICE's (Nagel,
 SPICE2, UCB/ERL M520, 1975). The forms below are derived here; both are
 in `capsaicin::newton::limiting`.
 
+### A junction that breaks down
+
+`Limiter::Breakdown` is the junction limiter below in forward bias. Within
+ten breakdown thermal voltages of `-BV` and beyond it, it applies the same
+limit to the reversed voltage `-(v + BV)`, measured from the breakdown
+voltage ([`diode.md`](diode.md)).
+
 ### A junction
 
 A junction of thermal voltage `v_t` and saturation current `I_s` has the

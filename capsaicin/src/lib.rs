@@ -14,13 +14,16 @@
 //! device limiting, gmin stepping and source stepping ([`newton`],
 //! `docs/newton.md`); and the BSIM4 DC core, whose threshold, drain
 //! current and conductances are held to the oracle ([`bsim4`],
-//! `docs/bsim4.md`). No device model implements a block yet.
+//! `docs/bsim4.md`). The SPICE junction diode, `level = 1` and `level = 3`, is
+//! the first device model that implements a block ([`diode`],
+//! `docs/diode.md`).
 //! It also holds the counter-based Monte Carlo sampling specified in
 //! `docs/monte-carlo.md` ([`monte_carlo`]). See
 //! <https://github.com/2AMLogic/capsaicin> for the plan and status.
 
 pub mod ac;
 pub mod bsim4;
+pub mod diode;
 pub mod mna;
 pub mod monte_carlo;
 pub mod newton;

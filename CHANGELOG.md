@@ -8,6 +8,11 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- The SPICE junction diode, `level = 1` and `level = 3`, as
+  `capsaicin::diode`: the first device model that runs as a block in the
+  operating point, AC and transient analyses, checked against ngspice. It
+  comes with `Limiter::Breakdown`, which limits a junction into reverse
+  breakdown ([`docs/diode.md`](docs/diode.md), #585).
 - The Verilog-A time integral `idt`, in all its forms: an initial condition,
   a reset, and an absolute tolerance or a nature. Generated blocks solve it at
   the operating point, linearize it for AC and integrate it in a transient.
