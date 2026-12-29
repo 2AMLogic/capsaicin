@@ -230,11 +230,11 @@ struct TerminalNodes {
 /// n-channel device referred to its physical source, and those across its
 /// two junction diodes.
 #[derive(Clone, Copy)]
-struct Intrinsic {
+pub(super) struct Intrinsic {
     vds: f64,
     vgs: f64,
     vbs: f64,
-    junctions: [f64; 2],
+    pub(super) junctions: [f64; 2],
 }
 
 /// The geometry the stress effect of one instance depends on, shared by
@@ -877,7 +877,7 @@ impl Dc {
         Ok(dc)
     }
 
-    fn for_current(&self, inst: &Instance) -> Result<Dc, Unsupported> {
+    pub(super) fn for_current(&self, inst: &Instance) -> Result<Dc, Unsupported> {
         let mut dc = self.for_instance(inst)?;
         // The oracle may skip the model or check another geometry of it.
         // Only setup can establish whether the scaled prwg was clamped.
@@ -1519,7 +1519,7 @@ impl Dc {
     /// oracle reports; with the substrate-resistance network, the body bias
     /// at the intrinsic body node. The card is already scaled to the
     /// instance and prepared for current if either network needs a solve.
-    fn intrinsic_biases(
+    pub(super) fn intrinsic_biases(
         &self,
         inst: &Instance,
         vds: f64,

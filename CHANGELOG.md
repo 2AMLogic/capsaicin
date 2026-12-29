@@ -8,6 +8,10 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- `capsaicin::bsim4::Dc::junction_charges` gives the depletion charge and
+  capacitance of the BSIM4 source and drain junctions, with the capacitance
+  checked against ngspice-47 on self-authored cards and on sky130 and
+  gf180mcu cards. Gate and channel charges are not modelled yet (#121).
 - The BSIM4 DC core's drain current and conductances are compared with
   ngspice-47 on the sky130 and gf180mcu model cards across bias, geometry,
   bin, corner and temperature. `docs/bsim4.md` records the reproducing

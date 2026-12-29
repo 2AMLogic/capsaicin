@@ -5,6 +5,11 @@
 //! perimeter of chapter 11. Where the manual leaves a choice open, what
 //! ngspice-47 does is measured and recorded in `docs/bsim4.md`, "The source
 //! and drain junction diodes".
+//!
+//! Their depletion charge and capacitance are chapter 10.2, with the
+//! temperature laws of 12.6, on the same area and perimeter; the clamps the
+//! manual does not give are recorded in `docs/bsim4.md`, "The source and
+//! drain junction capacitances".
 
 use super::dc::{silicon_bandgap, Dc, Unsupported, KELVIN, THERMAL_VOLTAGE_PER_KELVIN};
 use super::params::{given, Instance, Release};
@@ -180,6 +185,64 @@ impl Diode {
     }
 }
 
+/// The largest grading coefficient the oracle keeps.
+const GRADING_LIMIT: f64 = 0.99;
+/// The smallest built-in potential a card can write, in volts.
+const CARD_POTENTIAL_FLOOR: f64 = 0.1;
+/// The smallest built-in potential temperature can leave, in volts.
+const POTENTIAL_FLOOR: f64 = 0.01;
+
+/// The depletion charge and capacitance of one junction.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct JunctionCharge {
+    /// The charge on the body side of the junction, in coulombs, zero at
+    /// zero bias and positive in forward bias on either polarity.
+    pub charge: f64,
+    /// Its derivative in the junction voltage, in farads: the oracle's
+    /// `capbs` or `capbd`.
+    pub capacitance: f64,
+}
+
+/// One component of a junction capacitance at one temperature: the zero-bias
+/// capacitance of the whole area or length, the grading coefficient and the
+/// built-in potential.
+#[derive(Clone, Copy, Debug)]
+struct Depletion {
+    zero_bias: f64,
+    grading: f64,
+    potential: f64,
+}
+
+impl Depletion {
+    /// (10.2.2) and (10.2.3) and the integral of each, at the voltage `v`,
+    /// forward positive. In reverse bias a component without a positive
+    /// zero-bias capacitance contributes nothing; from zero bias forward it
+    /// is summed as it stands, negative ones too, as the oracle does.
+    fn at(&self, v: f64) -> JunctionCharge {
+        let Self {
+            zero_bias,
+            grading,
+            potential,
+        } = *self;
+        if v < 0.0 && zero_bias <= 0.0 {
+            JunctionCharge::default()
+        } else if v < 0.0 {
+            let log = (-v / potential).ln_1p();
+            let rest = 1.0 - grading;
+            JunctionCharge {
+                charge: -zero_bias * potential / rest * (rest * log).exp_m1(),
+                capacitance: zero_bias * (-grading * log).exp(),
+            }
+        } else {
+            let slope = grading / potential;
+            JunctionCharge {
+                charge: zero_bias * v * (1.0 + 0.5 * slope * v),
+                capacitance: zero_bias * (1.0 + slope * v),
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Side {
     Source,
@@ -243,6 +306,88 @@ impl Dc {
             None => derived.map(|(_, perimeter)| perimeter),
         };
         (area, isolation)
+    }
+
+    /// The depletion charge and capacitance of the source and the drain
+    /// junction of one device, in that order, at the terminal biases
+    /// [`Dc::evaluate`] takes, multiplied by `m`. Each junction is at the
+    /// voltage the resistances and the substrate network leave it.
+    ///
+    /// Refuses, beside what `evaluate` refuses, an area or perimeter that
+    /// only an underived layout decides where a capacitance uses it, and
+    /// non-finite capacitance parameters.
+    pub fn junction_charges(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        vbs: f64,
+    ) -> Result<[JunctionCharge; 2], Unsupported> {
+        let dc = self.for_current(inst)?;
+        let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
+        let charge = |side, v: f64| {
+            let parts = dc.depletions(inst, side)?;
+            let mut total = JunctionCharge::default();
+            for part in parts {
+                let one = part.at(v);
+                total.charge += inst.m * one.charge;
+                total.capacitance += inst.m * one.capacitance;
+            }
+            Ok::<_, Unsupported>(total)
+        };
+        Ok([
+            charge(Side::Source, at.junctions[0])?,
+            charge(Side::Drain, at.junctions[1])?,
+        ])
+    }
+
+    /// The bottom, isolation-sidewall and gate-edge capacitances of one
+    /// junction at the operating temperature.
+    fn depletions(&self, inst: &Instance, side: Side) -> Result<[Depletion; 3], Unsupported> {
+        let p = &self.params;
+        let (_, _, weffcj) = self.dimensions(inst)?;
+        let (area, perimeter) = self.junction_geometry(inst, side, weffcj);
+        let sizes = [area, perimeter, Some(weffcj * inst.nf.max(1.0))];
+        let delta = self.temp_k - (p.tnom + KELVIN);
+        let temperature = [[p.tcj, p.tpb], [p.tcjsw, p.tpbsw], [p.tcjswg, p.tpbswg]];
+        let written = p.junction_capacitances(side == Side::Drain);
+        let mut parts = [Depletion {
+            zero_bias: 0.0,
+            grading: 0.0,
+            potential: 1.0,
+        }; 3];
+        for (i, part) in parts.iter_mut().enumerate() {
+            let [capacitance, grading, potential] = written[i];
+            let [tc, tp] = temperature[i];
+            // The temperature factor is floored, not the product: a negative
+            // card value stays negative.
+            let density = capacitance * (1.0 + tc * delta).max(0.0);
+            let grading = grading.min(GRADING_LIMIT);
+            let potential = (potential.max(CARD_POTENTIAL_FLOOR) - tp * delta).max(POTENTIAL_FLOOR);
+            if !(density.is_finite() && grading.is_finite() && potential.is_finite()) {
+                return Err(Unsupported("a non-finite junction capacitance parameter"));
+            }
+            if density == 0.0 {
+                continue;
+            }
+            let Some(size) = sizes[i] else {
+                return Err(Unsupported(
+                    "a junction area or perimeter that only the layout of this geomod or finger count decides",
+                ));
+            };
+            let zero_bias = density * size;
+            // The 4.6 path drops a negative isolation sidewall at every
+            // bias.
+            if i == 1 && p.release == Release::Bsim46 && zero_bias < 0.0 {
+                continue;
+            }
+            *part = Depletion {
+                zero_bias,
+                grading,
+                potential,
+            };
+        }
+        Ok(parts)
     }
 
     /// The source and drain junction diodes of one device, in that order.
@@ -489,5 +634,45 @@ mod tests {
             assert!((below - above).abs() <= 1.0e-9 * above.abs());
             assert!((above.abs() - 0.1).abs() <= 1.0e-6, "{above}");
         }
+    }
+
+    #[test]
+    fn the_junction_capacitance_is_the_derivative_of_the_charge() {
+        for grading in [-0.5, 0.0, 0.33, 0.99] {
+            let part = Depletion {
+                zero_bias: 2.0e-15,
+                grading,
+                potential: 0.8,
+            };
+            assert_eq!(part.at(0.0).charge, 0.0);
+            assert_eq!(part.at(0.0).capacitance, part.zero_bias);
+            for v in [-20.0, -1.0, -1.0e-3, 0.0, 1.0e-3, 0.4, 2.0] {
+                let h = 1.0e-6;
+                let slope = (part.at(v + h).charge - part.at(v - h).charge) / (2.0 * h);
+                let got = part.at(v).capacitance;
+                assert!(
+                    (got - slope).abs() <= 1.0e-6 * got.abs(),
+                    "mj {grading} at {v} V: {got} against {slope}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_underived_area_is_refused_only_where_a_capacitance_uses_it() {
+        let mut p = Params::with_polarity(Polarity::Nmos);
+        assert!(p.set("toxe", 4.0e-9));
+        p.geomod = 1;
+        p.dmcg = 1.0e-7;
+        let inst = Instance {
+            w: 1.0e-5,
+            l: 1.0e-6,
+            ..Instance::default()
+        };
+        let dc = Dc::new(p.clone(), Polarity::Nmos, 27.0);
+        assert!(dc.depletions(&inst, Side::Source).is_err());
+        (p.cjs, p.cjsws) = (0.0, 0.0);
+        let dc = Dc::new(p, Polarity::Nmos, 27.0);
+        assert!(dc.depletions(&inst, Side::Source).is_ok());
     }
 }

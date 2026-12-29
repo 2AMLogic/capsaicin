@@ -362,7 +362,9 @@ What the comparison does not cover:
   rows of the table and in "The source and drain junction diodes", and a
   body-dependent external contact at a body lifted more than a volt forward
   of the source ("The substrate-resistance network").
-- Charge and capacitance (#121).
+- Gate and channel charges and capacitances, overlap and fringing included
+  (#121). The source and drain junction capacitances are compared ("The
+  source and drain junction capacitances").
 
 The first increment of phase 2 (#120) is `capsaicin::bsim4`
 (`capsaicin/src/bsim4/`), written from the BSIM4.5.0 manual. It records
@@ -612,6 +614,63 @@ What is still refused:
 Records further down this page that say a junction current is not modelled,
 or that a guard refuses a forward body bias, describe the core before this
 change. Their decks keep the biases they were written at.
+
+### The source and drain junction capacitances (ngspice-47, 2026-12-29)
+
+`Dc::junction_charges` gives the depletion charge and capacitance of each
+junction (10.2, with the temperature laws of 12.6) at the voltage the
+resistances and the substrate network leave it, multiplied by `m`. The
+capacitance is the oracle's `@m[capbs]` and `@m[capbd]`. The oracle prints no
+junction charge, so the charge is held to the capacitance instead: it is
+zero at zero bias and its derivative is the capacitance.
+
+What the manual leaves open or prints differently, as measured on
+self-authored cards:
+
+- A drain parameter the card omits takes the source's of the same component.
+  An omitted `cjswgs`, `mjswgs` or `pbswgs` takes `cjsws`, `mjsws` or
+  `pbsws`, and the drain's gate edge takes the source's gate edge, not the
+  drain's isolation sidewall.
+- Forward of zero bias every component is linear, the gate edge too, where
+  (10.2.7) repeats the power law of (10.2.6).
+- `tcj`, `tcjsw` and `tcjswg` each multiply their component by
+  `1 + tc (T - Tnom)`, where (12.6.2) and (12.6.8) add the sidewall term.
+  The factor is floored at zero.
+- A grading coefficient above 0.99 is 0.99.
+- A built-in potential written below 0.1 V is 0.1 V, before the temperature
+  law; the law's result is floored at 0.01 V.
+- In reverse bias a component without a positive zero-bias capacitance
+  contributes nothing. At zero bias and forward the components are summed as
+  they stand, so a negative card value, or the negative sidewall that
+  `permod = 1` leaves when the written perimeter is shorter than the gate
+  edge, lowers the total there. The 4.6 path drops a negative isolation
+  sidewall at every bias; it keeps a negative bottom or gate edge.
+
+The last rule makes the capacitance jump at zero bias. A sky130 wrapper call
+that writes no `pd` or `ps` has such a negative sidewall: `nfet_01v8` at
+`w = 1, l = 0.15` prints `2.015e-16 F` from zero bias forward and
+`2.382e-16 F` in reverse. At a nominal zero bias the oracle's junction voltage
+is what round-off leaves of its solve (`-1.6e-41 V` on that card with every
+source at 0 V), and its sign picks the side. This code takes the forward side
+at exactly 0 V. The pinned decks hold each side 1 mV from the jump.
+
+The decks, each observable within `1.6e-8` of the oracle:
+
+- `junction_capacitance*.sp` (tolerance `2e-4`): both polarities on both
+  release lines at 27, 125 and -40 C, each component alone and together, the
+  omissions, clamps and temperature coefficients, `permod` and the layout
+  distances. The `_geometry` decks add derived, written, zero and short
+  geometry, fingers and `m`; the `_resistances` decks `rsh` and both
+  substrate networks.
+- `pinned_*_capacitance*.sp` (tolerance `1e-3`): the sky130 `nfet_01v8`,
+  `pfet_01v8`, `nfet_g5v0d10v5` and `pfet_g5v0d16v0` and the gf180mcu 3.3 V,
+  6 V, native and 10 V asymmetric devices, at the five corners and at -40,
+  27 and 125 C (the native device's corner copies are those of its grid
+  libraries), with three geometries and four biases each. The other pinned
+  devices have no capacitance deck.
+
+Refused: an area or perimeter that only an underived layout decides, where a
+capacitance uses it, and a non-finite capacitance parameter.
 
 ### What the oracle settled for the drain current (ngspice-47, 2026-12-16)
 
