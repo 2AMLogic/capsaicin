@@ -165,6 +165,10 @@
 //! 21 conditions, and the `pinned_sky130_pfet_01v8_hvt_bins_fingers_a2`
 //! decks hold the 13 operating points the oracle solves there
 //! (`clamped_a2_decks_hold_the_bins_the_oracle_solves`).
+//! The `junction_capacitance*` and `pinned_*_capacitance*` decks hold the
+//! source and drain junction capacitances (`capbs`, `capbd`; 10.2 and 12.6)
+//! on both release lines and polarities, over bias, geometry, temperature
+//! and, on the pinned cards, corner.
 //! With `CAPSAICIN_BSIM4_REPORT` set, the core refusals are tallied per
 //! device (`docs/bsim4.md`).
 //! The cold decks hold their 0.5 V forward body or reversed drain bias, with
@@ -3159,6 +3163,13 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "threshold_potentials.sp",
         "threshold_temperature.sp",
         "threshold_terms.sp",
+        "junction_capacitance.sp",
+        "junction_capacitance_temperature.sp",
+        "junction_capacitance_cold.sp",
+        "junction_capacitance_p.sp",
+        "junction_capacitance_46.sp",
+        "junction_capacitance_geometry.sp",
+        "junction_capacitance_resistances.sp",
         "body_limit_vbm.sp",
         "body_limit_vbm_temperature.sp",
         "body_limit_vbm_cold.sp",
@@ -3484,6 +3495,9 @@ fn a_call_names_its_nodes_up_to_its_model_and_its_parameters_last() {
 /// (`docs/bsim4.md`, the source and drain junction diodes).
 const JUNCTION_CURRENT_FLOOR: f64 = 1e-13;
 const JUNCTION_CONDUCTANCE_FLOOR: f64 = 1e-13;
+/// The floor of the junction capacitance: a thousandth of an attofarad, far
+/// below the gate-edge capacitance of the narrowest device held.
+const JUNCTION_CAPACITANCE_FLOOR: f64 = 1e-21;
 
 #[test]
 fn operating_point_parameters_match_the_oracle() {
@@ -3768,6 +3782,13 @@ fn compare_deck(deck: &Path, circuit: &Deck, library: Option<&Library>) {
                 "ibd" => (point.ibd, JUNCTION_CURRENT_FLOOR),
                 "gbs" => (point.gbs, JUNCTION_CONDUCTANCE_FLOOR),
                 "gbd" => (point.gbd, JUNCTION_CONDUCTANCE_FLOOR),
+                "capbs" | "capbd" => {
+                    let junctions = dc
+                        .junction_charges(inst, vds, vgs, vbs)
+                        .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"));
+                    let side = usize::from(parameter == "capbd");
+                    (junctions[side].capacitance, JUNCTION_CAPACITANCE_FLOOR)
+                }
                 "igidl" => (point.igidl, 1e-12),
                 "igisl" => (point.igisl, 1e-12),
                 "gm" => (gm, 1e-14),

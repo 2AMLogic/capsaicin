@@ -16,7 +16,9 @@
 //! decks do not yet reach return [`Unsupported`]. For each card in
 //! `bsim4_decks/aborted/`, both current entry points name the parameter
 //! that prevents evaluation.
-//! Charge and capacitance follow under #121.
+//! The depletion charge and capacitance of the source and drain junctions
+//! (10.2, 12.6) are [`Dc::junction_charges`]. The gate and channel charges
+//! and capacitances of chapter 7 follow under #121.
 //!
 //! The reference is the BSIM4.5.0 manual (BSIM Group, UC Berkeley, 2005,
 //! `docs/sources.md`, row "BSIM4.5.0 manual"). The Berkeley reference code
@@ -29,4 +31,5 @@ pub mod params;
 mod tangent;
 
 pub use dc::{Dc, OperatingPoint, Unsupported};
+pub use junction::JunctionCharge;
 pub use params::{Instance, Params, Polarity, Release};

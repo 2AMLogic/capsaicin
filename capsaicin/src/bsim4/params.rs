@@ -17,7 +17,7 @@
 //! gets that model's defaults for `uc` and `uc1`; one that selects
 //! `mobmod = 2` gets that model's default for `ua`.
 //!
-//! Parameters of the capacitance, gate-tunnelling, non-quasi-static, noise
+//! Parameters of the gate and intrinsic capacitances, gate-tunnelling, non-quasi-static, noise
 //! and well-proximity models are not here: no card of either PDK reaches
 //! them from the DC core.
 
@@ -1074,7 +1074,42 @@ parameters! {
     /// oracle scales `voff` by `1 + tvoff (T - Tnom)` using temperatures in kelvin.
     pub tvoff: f64 = 0.0,
     /// `kt1`... above. `tnom` above.
-    /// `tcj`, `tcjsw`, `tcjswg`: junction capacitance temperature coefficients; recorded.
+    // Junction capacitance (Chapter 10.2). The oracle's clamps of `mj*` and
+    // `pb*` are applied where they are used.
+    /// `cjs`: source bottom junction capacitance at zero bias, in F/m².
+    pub cjs: f64 = 5.0e-4,
+    /// `mjs`: its grading coefficient.
+    pub mjs: f64 = 0.5,
+    /// `pbs`: its built-in potential, in volts.
+    pub pbs: f64 = 1.0,
+    /// `cjsws`, `mjsws`, `pbsws`: the same of the isolation-edge sidewall,
+    /// the capacitance in F/m.
+    pub cjsws: f64 = 5.0e-10,
+    pub mjsws: f64 = 0.33,
+    pub pbsws: f64 = 1.0,
+    /// `cjswgs`, `mjswgs`, `pbswgs`: the same of the gate-edge sidewall.
+    /// Negative infinity inherits the isolation-edge value of the source.
+    pub cjswgs: f64 = f64::NEG_INFINITY,
+    pub mjswgs: f64 = f64::NEG_INFINITY,
+    pub pbswgs: f64 = f64::NEG_INFINITY,
+    /// The drain junction. Negative infinity inherits the source's value of
+    /// the same component.
+    pub cjd: f64 = f64::NEG_INFINITY,
+    pub mjd: f64 = f64::NEG_INFINITY,
+    pub pbd: f64 = f64::NEG_INFINITY,
+    pub cjswd: f64 = f64::NEG_INFINITY,
+    pub mjswd: f64 = f64::NEG_INFINITY,
+    pub pbswd: f64 = f64::NEG_INFINITY,
+    pub cjswgd: f64 = f64::NEG_INFINITY,
+    pub mjswgd: f64 = f64::NEG_INFINITY,
+    pub pbswgd: f64 = f64::NEG_INFINITY,
+    /// `tpb`, `tpbsw`, `tpbswg`: temperature coefficients of the built-in
+    /// potentials, in V/K (12.6).
+    pub tpb: f64 = 0.0,
+    pub tpbsw: f64 = 0.0,
+    pub tpbswg: f64 = 0.0,
+    /// `tcj`, `tcjsw`, `tcjswg`: junction capacitance temperature coefficients,
+    /// in 1/K (12.6).
     pub tcj: f64 = 0.0,
     pub tcjsw: f64 = 0.0,
     pub tcjswg: f64 = 0.0,
@@ -1324,6 +1359,33 @@ impl Params {
             given(self.jswd).unwrap_or(self.jsws),
             given(self.jswgd).unwrap_or(self.jswgs),
         ]
+    }
+
+    /// Zero-bias capacitance, grading coefficient and built-in potential of
+    /// the bottom, isolation-sidewall and gate-edge components of the source
+    /// junction, or of the drain's, with the omitted values resolved.
+    pub fn junction_capacitances(&self, drain: bool) -> [[f64; 3]; 3] {
+        let gate = |value: f64, sidewall: f64| given(value).unwrap_or(sidewall);
+        let source = [
+            [self.cjs, self.mjs, self.pbs],
+            [self.cjsws, self.mjsws, self.pbsws],
+            [
+                gate(self.cjswgs, self.cjsws),
+                gate(self.mjswgs, self.mjsws),
+                gate(self.pbswgs, self.pbsws),
+            ],
+        ];
+        if !drain {
+            return source;
+        }
+        let written = [
+            [self.cjd, self.mjd, self.pbd],
+            [self.cjswd, self.mjswd, self.pbswd],
+            [self.cjswgd, self.mjswgd, self.pbswgd],
+        ];
+        std::array::from_fn(|i| {
+            std::array::from_fn(|j| given(written[i][j]).unwrap_or(source[i][j]))
+        })
     }
 
     /// The temperature exponent of the drain junction saturation current.
