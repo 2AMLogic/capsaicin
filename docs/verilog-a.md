@@ -1329,10 +1329,12 @@ VBIC 1.3 at `ihp-sg13g2/libs.tech/verilog-a/vbic_1p3/` of IHP-Open-PDK
 `e73adb4045731ddec21634146d536380057f6a26`, and writes its four-terminal
 block, `vbic13_4t`. The source includes `disciplines.vams`, which is not
 beside it: a copy of `mosvar/discipline.h` under that name, in `<include>`,
-stands in. The command, from a checkout of that revision:
+stands in. The command, from a checkout of that revision, with
+`<capsaicin>` the root of this workspace:
 
 ```sh
-cargo run -p capsaicin-verilog-a --example emit -- \
+cargo run --manifest-path <capsaicin>/Cargo.toml \
+  -p capsaicin-verilog-a --example emit -- \
   -D__OPENVAF__ -D__VAMS_COMPACT_MODELING__ \
   --initial-simparam scale=1 --initial-simparam shrink=0 \
   --initial-simparam gmin=1e-12 --initial-simparam pnjmaxi=1 \

@@ -2988,6 +2988,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 Type::Real
             }
         });
+        // A default is resolved when the model is bound, also in a named
+        // block under '@(initial_step)': it is no part of the event.
+        let enclosing = std::mem::replace(&mut self.write_context, WriteContext::Analog);
         for assignment in &declaration.assignments {
             let index = self.model.parameters.len();
             let site = assignment.name.site.clone();
@@ -3043,6 +3046,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             // (LRM 3.4), never itself.
             self.declare_name(&assignment.name, Binding::Parameter(index));
         }
+        self.write_context = enclosing;
     }
 
     /// The default of a string parameter: a string literal, or a string

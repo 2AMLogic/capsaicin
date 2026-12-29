@@ -155,3 +155,41 @@ fn initial_simparams_are_independent_of_the_live_inputs() {
         assert_eq!(currents[1], Some(Value::Real(value - 2.0)));
     }
 }
+
+#[test]
+fn a_parameter_default_in_an_initial_event_is_resolved_at_binding() {
+    let probe = |value| Simparam {
+        name: "probe".into(),
+        value,
+    };
+    // The event is on the whole named block or on the assignment alone.
+    for body in [
+        r#"analog begin
+             @(initial_step) begin : init
+               localparam real a = $simparam("probe", 3.0);
+               x = a + $simparam("probe");
+             end
+             I(p, n) <+ x;
+           end"#,
+        r#"analog begin
+             begin : init
+               localparam real a = $simparam("probe", 3.0);
+               @(initial_step) x = a + $simparam("probe");
+             end
+             I(p, n) <+ x;
+           end"#,
+    ] {
+        let model = Lowerer::new()
+            .lower_with_initial_simparams(&tree(body), &[probe(2.0)])
+            .unwrap_or_else(|diagnostics| panic!("{body}: {diagnostics}"))
+            .remove(0);
+        for (binding, current) in [(vec![probe(5.0)], 7.0), (vec![], 5.0)] {
+            let parameters = model
+                .parameter_values_with(300.0, &[None, None], &binding)
+                .unwrap_or_else(|error| panic!("{body}: {error}"));
+            let inputs = Inputs::new(&[0.0; 2], &parameters, 300.0);
+            let currents = model.operating_point(&inputs).unwrap().currents;
+            assert_eq!(currents[0], Some(Value::Real(current)), "{body}");
+        }
+    }
+}
