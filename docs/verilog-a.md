@@ -866,12 +866,11 @@ assignment to initialise a variable from a signal. A variable the analog
 block never assigns keeps its declaration value, or zero of its type if
 it has no initialiser (3.2). An analog variable can retain its value
 between evaluations, including on re-entry to a named block (5.3.2). The
-graph has no instance state. For a variable the block assigns, the lowerer
-requires a preceding assignment on every path to a read and reports
-`unsupported_operation` at a read that may require the retained value.
-An assignment whose value is refused still assigns: its refusal is
-reported where the value stands, and a read after it does not also report
-a retained value.
+graph has no instance state, so a read that can see the value of an earlier
+evaluation is `unsupported_operation` ("Retained values" below). Any other
+read lowers. On a path of the instance that never assigns the variable it
+reads the declaration value, or zero (3.2), in the interpreter and in the
+generated block alike.
 Environment functions
 such as `$temperature` and `$vt` are diagnosed in constant expressions,
 including `$vt(t)` with an explicit temperature, and so are the instance
@@ -985,7 +984,7 @@ What each construct does:
 | `aliasparam name = parameter;` | an item of the module, one alias per declaration, attributes allowed (3.4.7, A.2.1.1); in a block it is a diagnostic | the alias is a name of the module's scope, so any other declaration of that name is `duplicate_symbol`; the parameter it names is resolved once every module-level declaration is read, so either order of declaration works, several aliases may name one parameter, and a `localparam` or a string parameter can be named. An alias of an unknown name is `unknown_symbol`, of a net, a variable, a branch or another alias `invalid_declaration`. `Model::aliases` lists them and `Model::alias` gives the parameter |
 | an alias in the equations | as written | `invalid_type`: the LRM asks the equations to name a parameter by its original name, not by its alias, so an alias has no value, cannot be assigned, and hides an access function of the same name as a parameter does. The message names the parameter |
 | `aliasparam name = $mfactor;` | a hierarchical parameter system function is a legal target (3.4.7, 9.18); another system function is `invalid_declaration` | the alias names the multiplier of the instance, for overriding it: `Model::mfactor_aliases` lists them and a generated block takes the name for `$mfactor`. An alias of `$xposition`, `$yposition`, `$angle`, `$hflip` or `$vflip` is `unsupported_operation`: the function is not lowered, so neither is its alias |
-| `while (c) s` | a statement (5.9.1, A.6.8) | lowered to a loop of the graph ("The graph" below): the test runs before each execution of the body, which runs zero, one or more times. A variable the body assigns is carried through it and is the loop's result after it. A variable is definitely assigned after the loop only if it was assigned on entry or the first test is a literal true and the body assigns it on every path; a variable assigned only in a loop that can be skipped is refused at a later read, as one that may need a retained value. A contribution in the body or `ddt` in the condition or body is `unsupported_operation` where it stands (5.9, 4.5.15) |
+| `while (c) s` | a statement (5.9.1, A.6.8) | lowered to a loop of the graph ("The graph" below): the test runs before each execution of the body, which runs zero, one or more times. A variable the body assigns is carried through it and is the loop's result after it. The loop assigns, for what follows it, what was assigned on entry and, when the first test holds, what the body assigns; a later read that a varying first test can leave unassigned is refused ("Retained values"). A contribution in the body or `ddt` in the condition or body is `unsupported_operation` where it stands (5.9, 4.5.15) |
 | `ddx(expr, probe)` | a call to a reserved word | exactly two arguments; the first a numeric expression and the second a scalar node potential, a branch to ground such as `V(a)` or `potential(a)` (4.5.6, Syntax 4-3). The probe is resolved as any signal access is, but a net it names to ground gets no voltage input. The derivative lowers to a subgraph of ordinary nodes ("Derivatives" below). A branch flow is a probe the LRM allows and the graph has no input for: `unsupported_operation` at the probe. `V(a, b)` and a named branch over two nets are `invalid_type`. A `ddx` may stand in a conditional or a loop as it keeps no state (4.5.15). A completed loop can supply a value held fixed with respect to the probe. A live carried value or a loop that depends on the probe gives `unsupported_operation` at the `ddx` call. As an analog operator it makes a `&&`, `\|\|` or `?:` around it evaluate every operand (4.2.3). A real remainder under a `ddx` is `unsupported_operation` at the remainder |
 | `white_noise(pwr [, name])`, `flicker_noise(pwr, exp [, name])` | calls to a reserved word | one or two, two or three arguments, whose names resolve; the optional name is a string literal (4.6.4). The source is zero: it is active in a small-signal noise analysis only (4.6.4), which the graph does not evaluate, and the nodes its arguments built are dropped after their names resolve |
 | `$mfactor` | a system function | takes no argument, and is an input of the graph, `Input::Mfactor`, the multiplier of the instance (9.18), 1.0 for one instance. Every contribution to a branch flow is multiplied by it, as the simulator applies that scaling automatically and no model can turn it off (6.3.6); a model that multiplies by `$mfactor` itself is scaled twice, which the lowering does not detect |
@@ -1065,6 +1064,71 @@ of the parameter. Now that the `ddx` calls lower, each capacitance is a
 node of the graph, and the pinned diagnostic list contains no
 retained-value errors either way.
 
+#### Retained values
+
+A read is refused if some instance has two evaluations such that one
+reaches the read before assigning the variable and the other assigns it.
+The lowerer decides this from the conditions of the `if`, `case` and
+`while` statements around each read and assignment (LRM 5.8, 5.9):
+
+- A condition is **fixed for the instance** when it reads only parameters,
+  `$param_given`, `$port_connected`, `$mfactor` and literals. It has the
+  same truth in both evaluations. Any other condition, on a voltage,
+  `$temperature`, `$vt` (whose constants the simulator supplies, so also
+  with a literal argument), `$simparam`, a branch flow or a loop-carried
+  variable, can differ between them.
+- Two conditions are the same when their expressions lower to the same
+  operations on the same values. `!`, `&&`, `||`, `?:`, a comparison with
+  zero and the merge of an `if` are followed, so a condition that implies
+  another in this boolean sense counts, and so does a guard that is
+  constant through a variable (`initialized = 1; ... if (!initialized)`).
+  Every read of one branch flow is the same value, negated when it runs
+  against the branch.
+- A lazily evaluated operand of `?:`, `&&` or `||` is read only under its
+  condition. Where an analog operator makes all operands evaluate, it is
+  read on the enclosing path. A `case` reads its item values in order up to
+  the first match. This applies even when a later value has an analog operator.
+- A truth value (0 or 1) compared with a literal is itself, its negation or
+  a constant, so `case` items 0 and 1 of such a selector are exhaustive.
+  When an integer parameter's range bounds fold to literals, a `case` is
+  exhaustive if its items cover the allowed values after exclusions.
+- Equality and inequality on the same operands are complementary, including
+  when a real operand is NaN.
+- An ordered comparison with a literal implies every weaker bound of the
+  same direction on the same expression: `x > 2` implies `x > 1`.
+- The first `while` test uses the assignments before the loop. Later tests
+  also use assignments from the body. A condition on a loop-carried value
+  can differ between the preceding iteration and the test.
+
+Conditions whose relationship is unknown are treated as independent.
+
+So a read lowers when every path to it has assigned the variable, including
+by matching conditions, by every arm of an `if` chain or by a `case` that
+covers every reachable selector value. It also lowers when the paths that
+miss the assignment are fixed for the instance and never assign, as in
+`if (mode != 0) x = 1.0;` or a `case` on a parameter with no `default`. It
+is refused when the write depends on something that varies, when it follows
+the read in the same evaluation, or when a parameter path reads and then
+writes (`if (p) x = 2.0 * x;`) and the result is then read, which
+accumulates.
+
+A retained value that nothing observes is accepted (#567). A read of a
+`real` variable in an assignment to that variable, reached through `+`,
+`-`, `*`, unary signs and parentheses alone, as in `x = x * k;`, only
+passes the old value on. The new value counts as assigned in this
+evaluation where the old one did, and every later read is checked on that
+basis. So `if (p) x = V(a); if (q) x = x * k; if (p) I(a) <+ x;` lowers:
+with `p` false and `q` true, `x` accumulates, but no contribution, check or
+output reads it. The same module with an unguarded read of `x` is refused,
+at that read. Any other read of the old value is an ordinary one: an
+argument of a call, a condition, a divisor or dividend, the right-hand side
+of another variable's assignment, or an update of an `integer`. These can
+decide something or raise an evaluation error. The crate has no output
+variables, so a variable is observed only where the source reads it. A
+module whose
+conditions grow past the analysis bound of 262144 decision nodes refuses
+the reads it could not decide.
+
 #### Analog functions
 
 A module's `analog function`s (4.7) return `real`, the default, or
@@ -1129,7 +1193,7 @@ return value included, and an integer division by a varying divisor.
 
 #### The constructs of BSIM-CMG 107.0.0
 
-**Status, 2026-12-28 (#547, #548).** The input is `cmc_models/bsimcmg107/bsimcmg.va`
+**Status, 2026-12-29 (#547, #548, #562, #567).** The input is `cmc_models/bsimcmg107/bsimcmg.va`
 of `CedarEDA/CMC.jl` at `548cc7aec3fabcc6765b38eaa8ecef1b2630607a`, read
 with stand-ins, not committed, for `disciplines.vams` and `constants.vams`
 (the latter defining `M_PI` and `P_CELSIUS0`), through the `resolve`
@@ -1140,18 +1204,19 @@ cargo run -p capsaicin-verilog-a --example resolve -- \
   -I <dir of the stand-ins> <CMC.jl>/cmc_models/bsimcmg107/bsimcmg.va
 ```
 
-The model does not lower yet. The four `case` statements on `GEOMOD` and
-the four analog functions parse and lower, and the run reports 28
-diagnostics, all `unsupported_operation`, "may read a value retained from a
-previous analog evaluation":
+The run reports no diagnostic: the model lowers (#567). `CDSCDR_i` and
+`VSAT1R_i`, the last two refused before, are assigned under `ASYMMOD != 0`,
+multiplied in place under `CDSCDRN1 != 0` and `VSAT1RN1 != 0`, and read
+otherwise only under `ASYMMOD != 0`. With `ASYMMOD = 0` and a nonzero factor
+parameter the value still accumulates, unobserved ("Retained values").
 
-- `Tcen0`, which one of the `case` statements assigns in all four items and
-  no `default`, with no assignment before it. The equivalent `if` chain with
-  no final `else` is refused too.
-- `LeffCV_acc`, `T3`, `nVtm`, `beta`, `PTWGR_t`, `cdop`, `dvth_all`,
-  `veseff`, `UC_t`, `RSDRR_t`, `RDDRR_t`, `Vdsat`, `VSAT1R_t`, `MEXPR_t`,
-  `sid`, `CDSCDR_i`, `PHIBE_i`, `K1_i`, `K11_i`, `K1SAT_i`, `K1SAT1_i`,
-  `VSAT1R_i`, `PTWGR_i`, `PDIBL1R_i`, `MEXPR_i`, `UC_i` and `UC1_i`.
+Before #562 the run reported 28 variables. They sort as follows:
+
+| Sort | Variables |
+|---|---|
+| every read follows an assignment on each path that reaches it (20) | `LeffCV_acc`, `T3`, `nVtm`, `beta`, `PTWGR_t`, `cdop`, `dvth_all`, `veseff`, `UC_t`, `RSDRR_t`, `RDDRR_t`, `Vdsat`, `VSAT1R_t`, `MEXPR_t`, `sid`, `PTWGR_i`, `PDIBL1R_i`, `MEXPR_i`, `UC_i`, `UC1_i` |
+| a parameter path reads a variable it never assigns, so reads zero (6) | `Tcen0` (`QMTCENCVA_i < 0`), and `PHIBE_i`, `K1_i`, `K11_i`, `K1SAT_i`, `K1SAT1_i` (`BULKMOD = 0`) |
+| retained value that nothing observes (2) | `CDSCDR_i`, `VSAT1R_i` |
 
 The model's three zero potential contributions
 (`bsimcmg_body.include` lines 3914, 3924 and 3932) stand under
@@ -1995,6 +2060,12 @@ solves it at the default tolerances and again at 1e-12, and compares.
 | `smoke_diode_reverse` | a diode of `is = 1n` through 1 kOhm from −1 V | a behavioural source with the fixture's equation | one, at 300.15 K |
 | `smoke_diode_hot` | a diode through 1 kOhm from 5 V at 77 °C | a behavioural source with the fixture's equation at 350.15 K | one, at 350.15 K |
 | `smoke_selector_case` | four selectors, one per item of the fixture's two `case` statements, three in forward and one in reverse bias, at 27 °C | behavioural sources with the fixture's equations as ternaries | four, at 300.15 K |
+
+The `retention` fixture in `capsaicin-verilog-a-devices/tests/compiled/`
+compares the current and conductance of nine instances from "Retained values",
+an unobserved accumulation included, with `retention.expected` within 1e-12 relative, in both the graph and the
+generated block. `retention.sp` prints them with the commands below and
+`retention` in place of `flow_reads`.
 
 The freshly compiled `flow_reads` fixture in
 `capsaicin-verilog-a-devices/tests/compiled/` compares three output

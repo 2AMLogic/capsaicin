@@ -8,6 +8,13 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- A Verilog-A variable that accumulates from one evaluation to the next,
+  but whose retained value nothing observes, now lowers. BSIM-CMG 107.0.0
+  no longer gives any diagnostic from the front end (#567).
+- Verilog-A variables assigned and read under related conditions now lower.
+  This covers cases over a declared integer parameter's range and reads
+  guarded by complementary comparisons. Reads that can see a value from
+  an earlier evaluation still produce a diagnostic (#566).
 - Verilog-A parameter defaults may read `$simparam`, resolved when the model
   is bound, as the R3_CMC resistor model needs (#564).
 - Verilog-A user-defined analog functions with `input` arguments, which
