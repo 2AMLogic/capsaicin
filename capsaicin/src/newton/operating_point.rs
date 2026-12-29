@@ -45,9 +45,7 @@ use std::fmt;
 
 use crate::mna::{Assembly, Complex, Matrix, GROUND, NO_SLOT};
 
-use super::block::{
-    current_rounding, gather, predict_currents, Block, Charges, Linearized, Placed,
-};
+use super::block::{gather, predict_currents, Block, Charges, Linearized, Placed};
 use super::schedule::{GminSchedule, SourceSchedule};
 use super::solver::{DenseLu, LinearSolver, Singular};
 use super::tolerance::within;
@@ -391,6 +389,8 @@ struct Group<'a> {
     expansion: Vec<f64>,
     /// Currents the last linearisation predicts at the candidate solution.
     predicted: Vec<f64>,
+    /// The rounding allowance of each predicted current.
+    rounding: Vec<f64>,
     output: Linearized,
 }
 
@@ -592,6 +592,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             present: vec![0.0; lanes * block.terminals()],
             expansion: vec![0.0; lanes * block.terminals()],
             predicted: vec![0.0; lanes * block.terminals()],
+            rounding: vec![0.0; lanes * block.terminals()],
             output: Linearized::new(block.terminals(), lanes),
         });
         Ok(())
@@ -704,6 +705,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                     &group.present,
                     &group.expansion,
                     &mut group.predicted,
+                    &mut group.rounding,
                     &self.options,
                     group.placed.block.flows(),
                 );
@@ -732,7 +734,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                             self.options.reltol,
                             self.options
                                 .residual_tolerance(row >= group.placed.first_flow())
-                                + current_rounding(output, &group.expansion, row, lane),
+                                + group.rounding[row * lanes + lane],
                         );
                     }
                     let node = group.placed.node(lane, row);

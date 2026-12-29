@@ -774,29 +774,55 @@ pub(crate) fn gather(x: &[f64], nodes: &[u32], terminals: usize, lanes: usize, o
     }
 }
 
-/// The rounding errors, in units of the machine epsilon, that the current
-/// test allows for in [`current_rounding`]: the voltage, its difference
-/// from the accepted point, the product and the update each round once.
-const CURRENT_ROUNDING: f64 = 4.0;
+/// The largest voltage move, in units of the machine epsilon of the
+/// voltage, that [`current_rounding`] takes for rounding: the voltage, its
+/// difference from the accepted point, the product and the update each
+/// round once.
+const VOLTAGE_ROUNDING: f64 = 4.0;
 
-/// How far the current into `row` of instance `lane` moves when the
-/// voltages `v`, `[terminal][instance]`, move by their own rounding:
-/// `4 eps sum_j |g_ij v_j|`. No iterate resolves the current more finely,
-/// so the current test adds this to its absolute tolerance. It matters
-/// where a conductance is very large, such as the companion `a0 C` of a
-/// node with a long time constant under a short step.
-pub(crate) fn current_rounding(output: &Linearized, v: &[f64], row: usize, lane: usize) -> f64 {
+/// How far the tangent `output` moves the current into `row` of instance
+/// `lane` through the voltages that moved from `expansion` to `present`,
+/// both `[terminal][instance]`, by no more than their own rounding. No
+/// iterate resolves the current more finely, so the current test adds this
+/// to its absolute tolerance. It matters where a conductance is very large,
+/// such as the companion `a0 C` of a node with a long time constant under a
+/// short step.
+///
+/// The moves are summed with their signs: opposite conductances on
+/// voltages that move together cancel, and a voltage that did not move
+/// adds nothing, so neither widens the tolerance.
+fn current_rounding(
+    output: &Linearized,
+    present: &[f64],
+    expansion: &[f64],
+    row: usize,
+    lane: usize,
+) -> f64 {
     let lanes = output.lanes();
-    let scale: f64 = (0..output.terminals())
-        .map(|col| (output.conductance(row, col, lane) * v[col * lanes + lane]).abs())
+    let moved: f64 = (0..output.terminals())
+        .map(|col| {
+            let index = col * lanes + lane;
+            let step = present[index] - expansion[index];
+            if step.abs() <= VOLTAGE_ROUNDING * f64::EPSILON * present[index].abs() {
+                output.conductance(row, col, lane) * step
+            } else {
+                0.0
+            }
+        })
         .sum();
-    CURRENT_ROUNDING * f64::EPSILON * scale
+    // A sum that overflows says nothing about rounding.
+    if moved.is_finite() {
+        moved.abs()
+    } else {
+        0.0
+    }
 }
 
 /// Check how far the old tangent `output` moves each current from the
 /// expansion point `expansion` to the candidate `present`, both
 /// `[terminal][instance]`: the prediction is saved to `predicted` for
-/// comparison with the device evaluation at the candidate, and the result
+/// comparison with the device evaluation at the candidate, along with the
+/// current's [`current_rounding`] in `rounding`, and the result
 /// says whether every current is within tolerance of the one before.
 /// The row of a flow, one of the last `flows`, is a voltage and is weighed
 /// as one.
@@ -805,6 +831,7 @@ pub(crate) fn predict_currents(
     present: &[f64],
     expansion: &[f64],
     predicted: &mut [f64],
+    rounding: &mut [f64],
     options: &super::operating_point::Options,
     flows: usize,
 ) -> bool {
@@ -818,8 +845,9 @@ pub(crate) fn predict_currents(
                 current += output.conductance(row, col, lane) * (present[index] - expansion[index]);
             }
             predicted[row * lanes + lane] = current;
-            let absolute = options.residual_tolerance(row >= terminals - flows)
-                + current_rounding(output, present, row, lane);
+            let noise = current_rounding(output, present, expansion, row, lane);
+            rounding[row * lanes + lane] = noise;
+            let absolute = options.residual_tolerance(row >= terminals - flows) + noise;
             if !super::tolerance::within(current, old, options.reltol, absolute) {
                 return false;
             }

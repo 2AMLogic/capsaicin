@@ -45,9 +45,12 @@ a voltage in that iteration: the expansion point was then not the solution.
 
 The current of row `i` is a function of voltages held in `f64`, so it
 cannot be resolved below what their rounding moves it by. Both halves of
-the device-current test add `4 eps sum_j |g_ij v_j|` to `abstol`, `eps`
+the device-current test add `|sum_j g_ij dv_j|` to `abstol`, summed with
+signs over the voltages whose update `dv_j` is at most `4 eps |v_j|`, `eps`
 the machine epsilon: one unit each for the voltage, its difference from
-the accepted point, the product and the update. It is negligible until a
+the accepted point, the product and the update. A voltage that moved
+further, or not at all, adds nothing, and opposite conductances on
+voltages that move together cancel. The allowance is negligible until a
 conductance is very large. A node with a time constant `tau` under a
 step `h` has the companion conductance of order `tau/h`: 1e9 S for
 0.1 s and 0.2 ns, where one rounding of 0.07 V moves the current by about
