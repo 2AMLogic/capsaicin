@@ -1,0 +1,21 @@
+* One-fin n-channel switch with a resistive pull-up. The dynamic load is
+* the device itself. Positive gate current enters the transistor.
+vdd rail 0 0.7
+rload rail d 5k
+vg g 0 PWL(0 0 20p 0 60p 0.7 100p 0.7 140p 0 180p 0)
+Ndevice d g 0 0 dut @INSTANCE@
+* At the zero-voltage Newton seed DVTP1=2 has a finite power derivative.
+* Its coefficient DVTP0 is zero.
+.model dut bsimcmg @MODEL@ dvtp1=2
+.temp 27
+.options method=gear maxord=2 reltol=1e-5 vntol=1e-8 abstol=1e-13
+.control
+pre_osdi ../source/bsimcmg.osdi
+set numdgt=17
+set wr_singlescale
+tran 0.25p 180p
+let ig = -i(vg)
+wrdata switch.txt v(g) v(d) ig
+quit
+.endc
+.end

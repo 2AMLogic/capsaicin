@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Generate the pinned BSIM-CMG 107 block and compare its DC ports with ngspice."""
+"""Generate the pinned BSIM-CMG 107 block and compare its DC, AC and switching response with ngspice."""
 
 import argparse
+import bisect
 import itertools
 import json
 import math
@@ -19,6 +20,10 @@ ROOT = HERE.parent.parent
 DRIVER = ROOT / "capsaicin-verilog-a-devices/tests/bsimcmg_block/compare.rs"
 DECK = HERE / "decks/bsimcmg-device.sp.in"
 PORTS = "dgsb"
+NODES = (*PORTS, "di", "si")
+FREQUENCIES = (1_000_000, 10_000_000, 100_000_000, 1_000_000_000)
+AC_REAL_FLOOR = 1e-17  # S (branch-current roundoff across the access resistances)
+AC_IMAG_FLOOR = 1e-20  # S
 COMMAND = "tools/oracle/bsimcmg-device"
 
 
@@ -172,7 +177,9 @@ SIGNALS = {f"I{row}": f"i_{row}.txt" for row in PORTS}
 SIGNALS.update({f"G{row}{col}": f"g_{row}_{col}.txt" for row in PORTS for col in PORTS})
 
 
-def oracle(ngspice, run, point):
+def oracle(ngspice, run, deck, point):
+    run.mkdir()
+    (run / "deck.sp").write_text(deck)
     proc = subprocess.run(
         [ngspice, "-n", "-b", "deck.sp"],
         cwd=run,
@@ -185,82 +192,206 @@ def oracle(ngspice, run, point):
         r"^\s*(error|fatal)\b", proc.stdout, re.IGNORECASE | re.MULTILINE
     ):
         raise ValueError(f"{point} ngspice: {proc.stdout}")
+
+
+def table(lines, names, where):
+    rows = []
+    for line in lines:
+        fields = line.split()
+        if len(fields) != len(names):
+            raise ValueError(f"{where}: expected {' '.join(names)}, got {line!r}")
+        row = []
+        for name, field in zip(names, fields):
+            try:
+                x = float(field)
+            except ValueError as exc:
+                raise ValueError(f"{where} {name}: invalid number {field}") from exc
+            if not math.isfinite(x):
+                raise ValueError(f"{where} {name}: nonfinite {field}")
+            row.append(x)
+        rows.append(row)
+    if not rows:
+        raise ValueError(f"{where}: empty table")
+    return rows
+
+
+def oracle_table(run, file, names):
+    path = run / file
+    if not path.is_file():
+        raise ValueError(f"{path}: missing oracle result")
+    return table(path.read_text().splitlines(), names, str(path))
+
+
+def port_reference(run):
     values = {}
     for name, filename in SIGNALS.items():
-        path = run / filename
-        if not path.is_file():
-            raise ValueError(f"{point} {name}: missing oracle result")
-        try:
-            scale, current = map(float, path.read_text().split())
-        except ValueError as exc:
-            raise ValueError(f"{point} {name}: malformed oracle row") from exc
-        if not math.isfinite(scale) or not math.isfinite(current):
-            raise ValueError(f"{point} {name}: nonfinite oracle row")
-        values[name] = -current  # Into the device is out of the bias source.
+        rows = oracle_table(run, filename, ["scale", name])
+        if len(rows) != 1:
+            raise ValueError(f"{run.name} {name}: expected one DC result")
+        values[name] = -rows[0][1]  # Into the device is out of the bias source.
+    for row, col in itertools.product(PORTS, repeat=2):
+        y = oracle_table(run, f"y_{row}_{col}.txt", ["Hz", "Re(Y)", "Im(Y)"])
+        if len(y) != len(FREQUENCIES):
+            raise ValueError(f"{run.name} Y{row}{col}: incomplete frequency sweep")
+        for f, (hz, real, imag) in zip(FREQUENCIES, y):
+            if not math.isclose(f, hz, rel_tol=1e-14):
+                raise ValueError(f"{run.name} Y{row}{col}: expected {f} Hz, got {hz}")
+            values[f"Re(Y{row}{col})@{f}Hz"] = -real
+            values[f"Im(Y{row}{col})@{f}Hz"] = -imag
     return values
 
 
-def compare(point, reference, stdout, worst):
-    seen = set()
+def residual(where, got, want, atol, rtol):
+    delta = abs(got - want)
+    limit = atol + rtol * abs(want)
+    if not math.isfinite(delta) or delta > limit:
+        raise ValueError(
+            f"{where}: got {got:.17e}, expected {want:.17e}, limit {limit:.3g}"
+        )
+    return delta
+
+
+def compare_ports(point, reference, stdout, worst):
+    values = {}
     for line in stdout.splitlines():
         try:
-            name, text = line.split()
-            got = float(text)
+            name, field = line.split()
+            got = float(field)
         except ValueError as exc:
             raise ValueError(f"{point}: invalid block result {line!r}") from exc
-        if name not in reference or name in seen:
-            raise ValueError(f"{point} {name}: unexpected or duplicate block result")
-        want = reference[name]
-        delta = abs(got - want)
-        # Drain and source probes also carry the 50 ohm access currents.
-        atol = 1e-17 if name[1] in "ds" else 1e-24
-        if not math.isfinite(got) or delta > atol + 1e-7 * abs(want):
-            raise ValueError(f"{point} {name}: got {got:.17e}, oracle {want:.17e}")
-        worst[name[0]] = max(worst[name[0]], delta)
-        seen.add(name)
-    missing = reference.keys() - seen
-    if missing:
-        raise ValueError(f"{point}: missing block results {sorted(missing)}")
+        if name in values or not math.isfinite(got):
+            raise ValueError(f"{point}: repeated or nonfinite {line}")
+        values[name] = got
+
+    def take(name):
+        if name not in values:
+            raise ValueError(f"{point}: missing block result {name}")
+        return values.pop(name)
+
+    for name, want in reference.items():
+        if name.startswith(("Re(", "Im(")):
+            kind = name[:2]
+            atol = AC_REAL_FLOOR if kind == "Re" else AC_IMAG_FLOOR
+        else:
+            kind = name[0]
+            atol = 1e-17 if name[1] in "ds" else 1e-24
+        delta = residual(f"{point} {name}", take(name), want, atol, 1e-7)
+        worst[kind] = max(worst[kind], delta)
+
+    charge = math.fsum(take(f"Q({node})") for node in NODES)
+    error = residual(f"{point} sum Q(d,g,s,b,di,si)", charge, 0.0, 1e-30, 0.0)
+    worst["Qsum"] = max(worst["Qsum"], error)
+    for row, col in itertools.product(NODES, repeat=2):
+        name = f"dQ({row})/dV({col})"
+        fd = take(f"FD({row},{col})")
+        delta = residual(
+            f"{point} {name} vs central difference", take(name), fd, 1e-26, 1e-6
+        )
+        worst["Cmax"] = max(worst["Cmax"], delta)
+    if values:
+        raise ValueError(f"{point}: unexpected block results {sorted(values)}")
+
+
+def assignments(deck, prefix):
+    line = next(line for line in deck.splitlines() if line.startswith(prefix))
+    return [field for field in line.split() if "=" in field]
+
+
+def generated(exe, point, deck, *args):
+    params = assignments(deck, "Ndevice ") + assignments(deck, ".model ")
+    actual = subprocess.run(
+        [exe, *map(str, args), *params], check=False, capture_output=True, text=True
+    )
+    if actual.returncode:
+        raise ValueError(f"{point} generated block: {actual.stderr}")
+    return actual.stdout
+
+
+def sample(rows, times, where):
+    grid = [row[0] for row in rows]
+    for a, b in zip(grid, grid[1:]):
+        if not 0 < b - a <= 0.25e-12 * (1 + 1e-12):
+            raise ValueError(f"{where}: invalid time step from {a:e} to {b:e} s")
+    for t in times:
+        i = bisect.bisect_left(grid, t)
+        if i < len(grid) and grid[i] == t:
+            yield rows[i][1:]
+            continue
+        if i == 0 or i == len(grid):
+            raise ValueError(f"{where}: missing samples bracketing {t:e} s")
+        u = (t - grid[i - 1]) / (grid[i] - grid[i - 1])
+        yield [a + u * (b - a) for a, b in zip(rows[i - 1][1:], rows[i][1:])]
+
+
+def compare_switch(ngspice, work, exe, card):
+    point = "nch switching at 27 C"
+    deck = (
+        DECK.with_name("bsimcmg-switch.sp.in")
+        .read_text()
+        .replace("@INSTANCE@", " ".join(assignments(card, "Ndevice ")))
+        .replace("@MODEL@", " ".join(assignments(card, ".model ")))
+    )
+    run = work / "switch"
+    oracle(ngspice, run, deck, point)
+    signals = ["V(g)", "V(d)", "Ig"]
+    tolerances = [(1e-10, 0), (1e-6, 2e-5), (2e-11, 1e-4)]
+    names = ["seconds", *signals]
+    reference = oracle_table(run, "switch.txt", names)
+    stdout = generated(exe, point, deck, "--transient", 27)
+    actual = table(stdout.splitlines(), names, point)
+    # Midpoints avoid the discontinuity of displacement current at PWL corners.
+    times = [(2.5 + 5 * i) * 1e-12 for i in range(36)]
+    worst = dict.fromkeys(signals, 0.0)
+    for t, ours, theirs in zip(
+        times,
+        sample(actual, times, point),
+        sample(reference, times, f"{point} ngspice"),
+    ):
+        for name, got, want, (atol, rtol) in zip(signals, ours, theirs, tolerances):
+            error = residual(f"{point} {name} at {t:e} s", got, want, atol, rtol)
+            worst[name] = max(worst[name], error)
+    print(
+        f"Switch: {len(times)} samples, maximum |delta| "
+        f"V(g) {worst['V(g)']:.3g} V, V(d) {worst['V(d)']:.3g} V, Ig {worst['Ig']:.3g} A"
+    )
 
 
 def measure(work, exe):
     ngspice = output(HERE / "ngspice", "--path")
     template = DECK.read_text()
-    worst = {"I": 0.0, "G": 0.0}
-    count = 0
+    worst = dict.fromkeys(["I", "G", "Re", "Im", "Qsum", "Cmax"], 0.0)
+    biases = [*itertools.product((0.05, 0.7), (0.0, 0.35, 0.7)), (0.7, -0.7)]
     for devtype, card, sign in [(1, "nch", 1), (0, "pch", -1)]:
-        for d, g in itertools.product((0.05, 0.7), (0.0, 0.35, 0.7)):
+        model = template.replace("@DEVTYPE@", str(devtype))
+        measurable = False
+        for temp, (d, g) in itertools.product((27, 77), biases):
             vd, vg = sign * d, sign * g
-            point = f"{card} Vd={vd:g} Vg={vg:g}"
-            run = work / f"{card}_{vd}_{vg}"
-            run.mkdir()
+            point = f"{card} {temp} C Vd={vd:g} Vg={vg:g}"
+            run = work / f"{card}_{temp}_{vd}_{vg}"
             deck = (
-                template.replace("@DEVTYPE@", str(devtype))
-                .replace("@VD@", str(vd))
+                model.replace("@VD@", str(vd))
                 .replace("@VG@", str(vg))
+                .replace("@TEMP@", str(temp))
             )
-            (run / "deck.sp").write_text(deck)
-            reference = oracle(ngspice, run, point)
-
-            # Bind exactly the instance and model assignments in this deck.
-            params = [
-                field
-                for line in deck.splitlines()
-                if line.startswith(("Ndevice ", ".model "))
-                for field in line.split()
-                if "=" in field
-            ]
-            args = [exe, str(vd), str(vg), *params]
-            if d == 0.05 and g == 0:
-                args.insert(1, "--check-selectors")
-            actual = subprocess.run(args, capture_output=True, text=True, check=False)
-            if actual.returncode:
-                raise ValueError(f"{point} generated block: {actual.stderr}")
-            compare(point, reference, actual.stdout, worst)
-            count += len(reference)
+            oracle(ngspice, run, deck, point)
+            reference = port_reference(run)
+            flags = ["--check-selectors"] if (temp, d, g) == (27, 0.05, 0.0) else []
+            stdout = generated(exe, point, deck, *flags, temp, vd, vg)
+            compare_ports(point, reference, stdout, worst)
+            measurable |= any(
+                name.startswith("Im(") and abs(value) > AC_IMAG_FLOOR
+                for name, value in reference.items()
+            )
+        if not measurable:
+            raise ValueError(
+                f"{card}: no imaginary oracle admittance above {AC_IMAG_FLOOR} S"
+            )
+    print(f"DC maximum |delta|: {worst['I']:.3g} A, {worst['G']:.3g} S")
+    print(f"AC maximum |delta|: Re(Y) {worst['Re']:.3g} S, Im(Y) {worst['Im']:.3g} S")
     print(
-        f"{count} quantities pass; maximum absolute differences {worst['I']:.3g} A, {worst['G']:.3g} S"
+        f"Charge: maximum |sum Q| {worst['Qsum']:.3g} C, maximum |AD - FD| {worst['Cmax']:.3g} F"
     )
+    compare_switch(ngspice, work, exe, template.replace("@DEVTYPE@", "1"))
 
 
 def main():
