@@ -2130,8 +2130,9 @@ closed-form currents and conductances, or the graph.
 
 #### The PSP block
 
-**Status, 2026-12-28 (#526).** The quasi-static module emits, and its
-block is held to the oracle. The Rust is derived from the PSP source, so
+**Status, 2026-12-29 (#284).** The quasi-static module emits, and its
+block is held to the oracle over [a matrix](#the-matrix) of polarity, card,
+geometry, temperature and bias, in currents, conductances and capacitances. The Rust is derived from the PSP source, so
 it is never committed ([above](#licence-exposure)):
 [`tools/oracle/psp-device`](../tools/oracle/README.md#the-psp-block) writes
 it outside the repository, compiles it with its comparison, runs the
@@ -2178,8 +2179,9 @@ comparison and removes the crate; CI runs it with `--check`.
   evaluating the same block have separate arrays. A shorter body, as of the
   smoke devices, is one method.
 
-The comparison is `tests/psp_block/compare.rs` of
-`capsaicin-verilog-a-devices`, compiled against the crate. It builds
+The comparisons are in `tests/psp_block/` of
+`capsaicin-verilog-a-devices`, compiled against the crate. `matrix.rs` holds
+the block to [the matrix](#the-matrix). `compare.rs` builds
 `tools/oracle/decks/psp103.sp.in` with the block and holds the block to
 `tools/oracle/expected/psp103.txt` by the rule of
 `tools/oracle/test-osdi.sh`, and to itself:
@@ -2195,8 +2197,10 @@ The comparison is `tests/psp_block/compare.rs` of
 - every conductance and every capacitance against a central difference of
   its current or charge with a step of 1e-6 V, within 1e-7 of the largest
   of its kind at the point;
-- a lane of a block of six instances that differ in geometry, multiplier
-  and temperature equal to the instance evaluated alone, to the bit; and
+- a lane of a block of seven instances that differ in polarity, card,
+  geometry, multiplier and temperature equal to the instance evaluated
+  alone, to the bit, in currents, charges, conductances and capacitances;
+  and
   the deck solved to the same currents and terminal voltages with its three
   devices in one block and in three.
 
@@ -2213,7 +2217,7 @@ Two conventions reconcile the deck, as those of the smoke decks do:
 - **`$vt` constants.** The oracle's compiled model agrees with
   `Constants::CODATA_2014`, as its built-in diode does.
 
-**One record, 2026-12-28.**
+**One record of `compare.rs`, 2026-12-28.**
 
 | Item | Value |
 |---|---|
@@ -2227,7 +2231,90 @@ Two conventions reconcile the deck, as those of the smoke decks do:
 | Result | every current within the expected file's tolerance, the largest difference 9.0e-4 of it at `i(vdb)` and `vga = 0.3 V`, which is 9.0e-13 relative; every point by the direct iteration in 3 iterations at `reltol` 1e-12. The terminal currents and charges sum to zero within 7.0e-17 and 4.0e-17 of their magnitudes; the conductances are within 6.7e-4 of the finite-difference tolerance and the capacitances within 9.0e-3; a lane of a mixed block and the instance alone differ by nothing, as the deck's currents and terminal voltages do between one block and three |
 | Date | 2026-12-28 |
 
-The full bias, geometry and temperature matrix is #284.
+##### The matrix
+
+`tools/oracle/psp-matrix` records, and `matrix.rs` compares, 480 points: every
+combination of four cards, five geometries, three temperatures and eight
+biases.
+
+| Axis | Values | Why |
+|---|---|---|
+| Polarity | n- and p-channel (`type` = 1, -1); the p-channel biases are the n-channel ones negated | both are used, and the sign handling differs |
+| Card | the model's defaults; and a card that turns on what the defaults leave off: gate current, impact ionisation, GIDL, junctions (`swjuncap=3`), overlap and fringe capacitances, and gate, source/drain and bulk resistances | the default card has no gate current and shorts every internal node; the second reaches those branches and the elimination of internal nodes. Its values are chosen here to switch effects on. They come from no PDK and describe no process |
+| Geometry (W/L, µm) | 1/0.13; 1/10 (long); 0.15/0.13 (narrow); 10/0.13 with `as`, `ad`, `ps`, `pd` (wide); 1/0.13 with `m=4` | the ends of channel length and width, where the global model's scaling terms act, explicit junction areas, and the multiplier |
+| Temperature | -40, 27, 125 °C | the industrial and automotive range, and the oracle's nominal |
+| Bias (n-channel `vd`, `vg`, `vb`; V) | off 1.2, 0, 0; sub 1.2, 0.3, 0; lin 0.05, 1.2, 0; sat 1.2, 1.2, 0; rbb 1.2, 0.9, -0.6; rev -0.3, 0.9, 0; zero 0, 1.2, 0; acc 1.2, -0.6, 0 | off, subthreshold, linear and saturation at a 1.2 V supply; reverse body bias; reversed `Vds`, small enough that the forward junction stays moderate; `Vds` = 0, where source/drain symmetry is exercised; accumulation, where GIDL and overlap capacitance act |
+
+**Observables.** Nothing is perturbed: every derivative is the analytic one of
+the oracle's compiled model and of the block.
+
+| Observable | Oracle | Block | Tolerance |
+|---|---|---|---|
+| Current into each of d, g, s, b | DC operating point, minus the current of the port's voltage source | the same, from capsaicin's operating point | 1e-9 relative, floor 1e-15 A |
+| Conductance `G_ij` = Re `Y_ij` | AC analysis at 1 MHz, a unit source on port j, minus the current of port i's source | the same, from capsaicin's AC analysis around its operating point | 1e-9 relative, floor 1e-15 S |
+| Capacitance `C_ij` = Im `Y_ij` / (2π 1 MHz) | as above | as above | 1e-9 relative, floor 1e-21 F |
+
+`Y` is the admittance of the four ports with the internal nodes eliminated.
+With the resistances of the second card, `G` and `C` are those at 1 MHz, not
+derivatives of the internal charges; both sides are read at the same
+frequency.
+
+An entry passes when its difference is at most the larger of the floor and
+1e-9 of the larger magnitude. This differs from the both-below-floor rule of
+[`models.md`](models.md), whose relative metric it otherwise follows: here the
+floor is an absolute difference that always passes. It has to be. With the
+second card, ports are reduced across resistances of 10 to 100 Ω, so a small
+entry is the difference of terms near 0.1 S, and carries their roundoff
+whatever its own size. Under the both-below rule, with the floors of
+`models.md` tightened to 1e-12 A and 1e-14 S, 28 currents and 249 conductances
+just above the floor missed 1e-9, each by at most 2.8e-17 A or 5.6e-17 S.
+The floors are a few times the largest such differences, and a thousandth of
+the `gmin` of 1e-12 S, so a misplaced `gmin` still fails. The capacitance
+floor is far below the 1e-18 F of `models.md` because the capacitances agree
+that closely. The relative tolerance is that of the deck above.
+
+Both `psp-matrix` and `matrix.rs` check in every class that an entry off by
+ten tolerances, relative or floor, is refused.
+
+**Absolute charge is not compared.** AC analysis shows `dQ/dV` and the oracle
+prints no terminal charge here, so a constant offset in a terminal charge would
+not be seen. It would not change any current, in DC, AC or transient, which
+depend on differences of charge. Charge differences across large voltage steps
+are not integrated either.
+
+**Mixed blocks.** The generated block evaluates one lane at a time, so there is
+no evaluation width and no incomplete final block. `compare.rs` compares a
+block of seven unlike instances lane by lane with single evaluation: the
+largest differences in currents, charges, conductances and capacitances are
+all zero.
+
+**One record of the matrix, 2026-12-29.**
+
+| Item | Value |
+|---|---|
+| Circuit | `tools/oracle/decks/psp103-matrix.sp.in`: 480 points |
+| Hardware | a shared cloud host, x86-64, 32 logical CPUs; nothing is timed |
+| Threads | one |
+| Toolchain | rustc 1.100.1; the dev profile with debug information off |
+| Reference version | ngspice 47 of `tools/oracle/ngspice.lock`, PSP 103.8.2 compiled by OpenVAF-r v24.0.2mob |
+| Command | `tools/oracle/psp-matrix && tools/oracle/psp-device --check` |
+| Currents | 1920 entries, 413 at or below the floor; the worst takes 0.11 of its tolerance |
+| Conductances | 7680 entries, 1506 at or below the floor; the worst takes 0.056 of its tolerance |
+| Capacitances | 7680 entries, 489 at or below the floor; the worst takes 1.1e-6 of its tolerance |
+
+##### Not supported or not validated
+
+- **Non-quasi-static** (`psp103_nqs.va`) and **self-heating** (`psp103t.va`):
+  not generated.
+- **Noise:** not compared, and capsaicin has no noise analysis for the block.
+- **Transient:** no PSP transient is compared with the oracle.
+- **Parameters:** only the two cards above. Binning (`swgeo=2`), the local
+  model (`swgeo=0`), edge transistors, stress and well proximity, and `dta`
+  are not exercised.
+- **Outside the ranges above** in geometry, temperature or bias, including
+  junction breakdown and frequencies other than 1 MHz.
+- **SG13G2 library cards**, their subcircuit geometry and circuit-level use:
+  #250.
 
 ## What would change this
 

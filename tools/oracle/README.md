@@ -108,7 +108,7 @@ and the script, so a change to either builds once; then it runs
 The workflow's second job runs the PSP and BSIM-CMG decks
 ([below](#psp-and-bsim-cmg)). It waits for the first, restores the build the
 first has saved, provides the models with `tools/oracle/osdi --version` and
-runs `tools/oracle/test-osdi.sh`, on x86-64 only: the pinned model compiler
+runs `tools/oracle/test-osdi.sh` and `tools/oracle/psp-matrix`, on x86-64 only: the pinned model compiler
 publishes no Linux arm64 binary. The models are installed in that job on
 every run, not cached, since they take under a minute to compile. The job
 then installs the toolchain and runs `tools/oracle/psp-device --check`
@@ -313,6 +313,9 @@ crate is written into a new directory of the run's own under
 `CAPSAICIN_ORACLE_HOME`, which must lie outside the repository, and removed
 after the run.
 
+It also holds the block to the currents, conductances and capacitances of
+the [PSP matrix](#the-psp-matrix).
+
 ```sh
 tools/oracle/psp-device            # generate, compile and compare
 tools/oracle/psp-device --check    # and first check the command's own contract
@@ -351,6 +354,8 @@ compiled against the crate: the fifteen currents of
 in its charge conservation, its derivatives against finite differences and
 its lanes against single instances. Each check prints the largest difference
 it saw; [`docs/verilog-a.md`](../../docs/verilog-a.md) records one run.
+`matrix.rs` beside it holds the block to
+[`expected/psp103-matrix.txt`](expected/psp103-matrix.txt).
 Nothing is timed, so the comparison makes no speed claim.
 
 ## Licence
@@ -375,3 +380,20 @@ The block [`psp-device`](psp-device) writes is derived from the PSP source
 in the same way, as compiled code is derived from its source: it is written
 outside the repository, carries the source's notices in its header and is
 never committed. `--check` fails on a tracked copy.
+
+## The PSP matrix
+
+[`psp-matrix`](psp-matrix) records what the oracle gives for PSP over two
+polarities, two cards, five geometries, three temperatures and eight biases:
+the DC current of each port, and the port conductances and capacitances from
+AC analysis. It writes [`decks/psp103-matrix.sp.in`](decks/psp103-matrix.sp.in)
+and [`expected/psp103-matrix.txt`](expected/psp103-matrix.txt), whose header
+records the oracle, compiler and PSP versions.
+
+```sh
+tools/oracle/psp-matrix            # the committed deck, run and checked
+tools/oracle/psp-matrix --record   # rewrite the deck and the expected file
+```
+
+The observables, the ranges and the tolerances are described in
+[`docs/verilog-a.md`](../../docs/verilog-a.md), "The PSP block".

@@ -17,7 +17,7 @@ graph, in its currents and conductances and in its charges and
 capacitances; `tests/transient.rs` runs the capacitor over prescribed
 waveforms through `capsaicin::transient::ChargeHistory`; `tests/oracle.rs`
 and `tests/transient_oracle.rs` run decks built on the blocks against the
-pinned ngspice, in the operating point and in time. `tests/psp_block/compare.rs`
+pinned ngspice, in the operating point and in time. `tests/psp_block/`
 is not a test of this crate: `tools/oracle/psp-device` in the repository
 copies it beside the block it generates from the pinned PSP source, outside
 the repository, and compiles it there.
