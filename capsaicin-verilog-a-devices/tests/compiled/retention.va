@@ -10,6 +10,7 @@ module retention(p, n);
   real seed = 0.25;
   real matched, flagged, region, covered, picked, late, beta;
   real exhaustive, complementary, skipped, case_value, loop_value;
+  real scaled;
   integer on, initialized, iteration;
 
   analog begin
@@ -73,5 +74,10 @@ module retention(p, n);
       iteration = iteration + 1;
     end
     I(p, n) <+ 11m * loop_value;
+    // Assigned above mode 0, scaled in place off mode 1 and read above
+    // mode 0: at mode 0 the value accumulates and nothing observes it.
+    if (mode > 0) scaled = V(p, n) * V(p, n);
+    if (mode != 1) scaled = scaled * 3.0;
+    if (mode > 0) I(p, n) <+ 13m * scaled;
   end
 endmodule
