@@ -5,10 +5,9 @@
 .model defaults nmos level=54 vth0=0.4 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.5 k2=0 lpe0=0 lpeb=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 paramchk=0 version=4.5 
 .model dlc nmos level=54 vth0=0.4 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.5 k2=0 lpe0=0 lpeb=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 paramchk=0 version=4.5 dlc=2e-8 cgsl=1e-10
 .model wint nmos level=54 vth0=0.4 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.5 k2=0 lpe0=0 lpeb=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 paramchk=0 version=4.5 wint=2e-8 lint=1e-8 xj=2e-7
-.model kappa nmos level=54 vth0=0.4 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.5 k2=0 lpe0=0 lpeb=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 paramchk=0 version=4.5 cgsl=1.5e-10 ckappas=0.001
-.model negcomputed nmos level=54 vth0=0.4 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.5 k2=0 lpe0=0 lpeb=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 paramchk=0 version=4.5 dlc=1e-8 cgsl=5e-10 cgdl=5e-10
-.model negwritten nmos level=54 vth0=0.4 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.5 k2=0 lpe0=0 lpeb=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 paramchk=0 version=4.5 cgso=-5e-10 cgdo=-3e-10 cgbo=-1e-10 cf=-5e-11 cgsl=-1e-10
-.model lbase nmos level=54 vth0=0.4 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.5 k2=0 lpe0=0 lpeb=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 paramchk=0 version=4.5 dlc=1e-8 cgsl=1e-9 cgdl=1e-9 lcgsl=2e-10 lcgdl=3e-10 lcf=1e-9 lckappad=2.4 lckappas=1
+.model kappa nmos level=54 vth0=0.4 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.5 k2=0 lpe0=0 lpeb=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 paramchk=0 version=4.5 version=4.6 cgsl=1.5e-10 ckappas=0.001
+.model negwritten nmos level=54 vth0=0.4 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.5 k2=0 lpe0=0 lpeb=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 paramchk=0 version=4.5 cgbo=-1e-10 cf=-5e-11 cgsl=-1e-10 cgdl=-1e-10
+.model lbase nmos level=54 vth0=0.4 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.5 k2=0 lpe0=0 lpeb=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 paramchk=0 version=4.5 dlc=2e-7 cgsl=1e-9 cgdl=1e-9 lcgsl=2e-10 lcgdl=3e-10 lcf=1e-9 lckappad=2.4 lckappas=1
 .model lxj nmos level=54 vth0=0.4 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.5 k2=0 lpe0=0 lpeb=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 paramchk=0 version=4.5 xj=1.5e-7 lxj=1e-7
 .model nopartition nmos level=54 vth0=0.4 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.5 k2=0 lpe0=0 lpeb=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 paramchk=0 version=4.5 xpart=-1 cgso=2e-10 cgdo=3e-10 cgbo=4e-10 cgsl=1.5e-10 cgdl=2.5e-10 ckappas=0.6 ckappad=0.9 cf=1e-10
 * device x1 explicit 0 -2 0
@@ -746,739 +745,592 @@ vd35b d35b 0 0.6 ac 0
 vg35b g35b 0 -1 ac 0
 vs35b s35b 0 0 ac 0
 vb35b b35b 0 0 ac 1
-* device x36 negcomputed 0 -2 0
-m36d d36d g36d s36d b36d negcomputed w=1u l=1u
+* device x36 negwritten 0 -2 0
+m36d d36d g36d s36d b36d negwritten w=1u l=1u
 vd36d d36d 0 0 ac 1
 vg36d g36d 0 -2 ac 0
 vs36d s36d 0 0 ac 0
 vb36d b36d 0 0 ac 0
-m36g d36g g36g s36g b36g negcomputed w=1u l=1u
+m36g d36g g36g s36g b36g negwritten w=1u l=1u
 vd36g d36g 0 0 ac 0
 vg36g g36g 0 -2 ac 1
 vs36g s36g 0 0 ac 0
 vb36g b36g 0 0 ac 0
-m36s d36s g36s s36s b36s negcomputed w=1u l=1u
+m36s d36s g36s s36s b36s negwritten w=1u l=1u
 vd36s d36s 0 0 ac 0
 vg36s g36s 0 -2 ac 0
 vs36s s36s 0 0 ac 1
 vb36s b36s 0 0 ac 0
-m36b d36b g36b s36b b36b negcomputed w=1u l=1u
+m36b d36b g36b s36b b36b negwritten w=1u l=1u
 vd36b d36b 0 0 ac 0
 vg36b g36b 0 -2 ac 0
 vs36b s36b 0 0 ac 0
 vb36b b36b 0 0 ac 1
-* device x37 negcomputed 0 0 0
-m37d d37d g37d s37d b37d negcomputed w=1u l=1u
+* device x37 negwritten 0 0 0
+m37d d37d g37d s37d b37d negwritten w=1u l=1u
 vd37d d37d 0 0 ac 1
 vg37d g37d 0 0 ac 0
 vs37d s37d 0 0 ac 0
 vb37d b37d 0 0 ac 0
-m37g d37g g37g s37g b37g negcomputed w=1u l=1u
+m37g d37g g37g s37g b37g negwritten w=1u l=1u
 vd37g d37g 0 0 ac 0
 vg37g g37g 0 0 ac 1
 vs37g s37g 0 0 ac 0
 vb37g b37g 0 0 ac 0
-m37s d37s g37s s37s b37s negcomputed w=1u l=1u
+m37s d37s g37s s37s b37s negwritten w=1u l=1u
 vd37s d37s 0 0 ac 0
 vg37s g37s 0 0 ac 0
 vs37s s37s 0 0 ac 1
 vb37s b37s 0 0 ac 0
-m37b d37b g37b s37b b37b negcomputed w=1u l=1u
+m37b d37b g37b s37b b37b negwritten w=1u l=1u
 vd37b d37b 0 0 ac 0
 vg37b g37b 0 0 ac 0
 vs37b s37b 0 0 ac 0
 vb37b b37b 0 0 ac 1
-* device x38 negcomputed 0 1.2 0
-m38d d38d g38d s38d b38d negcomputed w=1u l=1u
+* device x38 negwritten 0 1.2 0
+m38d d38d g38d s38d b38d negwritten w=1u l=1u
 vd38d d38d 0 0 ac 1
 vg38d g38d 0 1.2 ac 0
 vs38d s38d 0 0 ac 0
 vb38d b38d 0 0 ac 0
-m38g d38g g38g s38g b38g negcomputed w=1u l=1u
+m38g d38g g38g s38g b38g negwritten w=1u l=1u
 vd38g d38g 0 0 ac 0
 vg38g g38g 0 1.2 ac 1
 vs38g s38g 0 0 ac 0
 vb38g b38g 0 0 ac 0
-m38s d38s g38s s38s b38s negcomputed w=1u l=1u
+m38s d38s g38s s38s b38s negwritten w=1u l=1u
 vd38s d38s 0 0 ac 0
 vg38s g38s 0 1.2 ac 0
 vs38s s38s 0 0 ac 1
 vb38s b38s 0 0 ac 0
-m38b d38b g38b s38b b38b negcomputed w=1u l=1u
+m38b d38b g38b s38b b38b negwritten w=1u l=1u
 vd38b d38b 0 0 ac 0
 vg38b g38b 0 1.2 ac 0
 vs38b s38b 0 0 ac 0
 vb38b b38b 0 0 ac 1
-* device x39 negcomputed 1.2 1.2 0
-m39d d39d g39d s39d b39d negcomputed w=1u l=1u
+* device x39 negwritten 1.2 1.2 0
+m39d d39d g39d s39d b39d negwritten w=1u l=1u
 vd39d d39d 0 1.2 ac 1
 vg39d g39d 0 1.2 ac 0
 vs39d s39d 0 0 ac 0
 vb39d b39d 0 0 ac 0
-m39g d39g g39g s39g b39g negcomputed w=1u l=1u
+m39g d39g g39g s39g b39g negwritten w=1u l=1u
 vd39g d39g 0 1.2 ac 0
 vg39g g39g 0 1.2 ac 1
 vs39g s39g 0 0 ac 0
 vb39g b39g 0 0 ac 0
-m39s d39s g39s s39s b39s negcomputed w=1u l=1u
+m39s d39s g39s s39s b39s negwritten w=1u l=1u
 vd39s d39s 0 1.2 ac 0
 vg39s g39s 0 1.2 ac 0
 vs39s s39s 0 0 ac 1
 vb39s b39s 0 0 ac 0
-m39b d39b g39b s39b b39b negcomputed w=1u l=1u
+m39b d39b g39b s39b b39b negwritten w=1u l=1u
 vd39b d39b 0 1.2 ac 0
 vg39b g39b 0 1.2 ac 0
 vs39b s39b 0 0 ac 0
 vb39b b39b 0 0 ac 1
-* device x40 negcomputed 0.05 1 -0.5
-m40d d40d g40d s40d b40d negcomputed w=1u l=1u
+* device x40 negwritten 0.05 1 -0.5
+m40d d40d g40d s40d b40d negwritten w=1u l=1u
 vd40d d40d 0 0.05 ac 1
 vg40d g40d 0 1 ac 0
 vs40d s40d 0 0 ac 0
 vb40d b40d 0 -0.5 ac 0
-m40g d40g g40g s40g b40g negcomputed w=1u l=1u
+m40g d40g g40g s40g b40g negwritten w=1u l=1u
 vd40g d40g 0 0.05 ac 0
 vg40g g40g 0 1 ac 1
 vs40g s40g 0 0 ac 0
 vb40g b40g 0 -0.5 ac 0
-m40s d40s g40s s40s b40s negcomputed w=1u l=1u
+m40s d40s g40s s40s b40s negwritten w=1u l=1u
 vd40s d40s 0 0.05 ac 0
 vg40s g40s 0 1 ac 0
 vs40s s40s 0 0 ac 1
 vb40s b40s 0 -0.5 ac 0
-m40b d40b g40b s40b b40b negcomputed w=1u l=1u
+m40b d40b g40b s40b b40b negwritten w=1u l=1u
 vd40b d40b 0 0.05 ac 0
 vg40b g40b 0 1 ac 0
 vs40b s40b 0 0 ac 0
 vb40b b40b 0 -0.5 ac 1
-* device x41 negcomputed -1.2 0.5 0
-m41d d41d g41d s41d b41d negcomputed w=1u l=1u
+* device x41 negwritten -1.2 0.5 0
+m41d d41d g41d s41d b41d negwritten w=1u l=1u
 vd41d d41d 0 -1.2 ac 1
 vg41d g41d 0 0.5 ac 0
 vs41d s41d 0 0 ac 0
 vb41d b41d 0 0 ac 0
-m41g d41g g41g s41g b41g negcomputed w=1u l=1u
+m41g d41g g41g s41g b41g negwritten w=1u l=1u
 vd41g d41g 0 -1.2 ac 0
 vg41g g41g 0 0.5 ac 1
 vs41g s41g 0 0 ac 0
 vb41g b41g 0 0 ac 0
-m41s d41s g41s s41s b41s negcomputed w=1u l=1u
+m41s d41s g41s s41s b41s negwritten w=1u l=1u
 vd41s d41s 0 -1.2 ac 0
 vg41s g41s 0 0.5 ac 0
 vs41s s41s 0 0 ac 1
 vb41s b41s 0 0 ac 0
-m41b d41b g41b s41b b41b negcomputed w=1u l=1u
+m41b d41b g41b s41b b41b negwritten w=1u l=1u
 vd41b d41b 0 -1.2 ac 0
 vg41b g41b 0 0.5 ac 0
 vs41b s41b 0 0 ac 0
 vb41b b41b 0 0 ac 1
-* device x42 negcomputed 0.6 -1 0
-m42d d42d g42d s42d b42d negcomputed w=1u l=1u
+* device x42 negwritten 0.6 -1 0
+m42d d42d g42d s42d b42d negwritten w=1u l=1u
 vd42d d42d 0 0.6 ac 1
 vg42d g42d 0 -1 ac 0
 vs42d s42d 0 0 ac 0
 vb42d b42d 0 0 ac 0
-m42g d42g g42g s42g b42g negcomputed w=1u l=1u
+m42g d42g g42g s42g b42g negwritten w=1u l=1u
 vd42g d42g 0 0.6 ac 0
 vg42g g42g 0 -1 ac 1
 vs42g s42g 0 0 ac 0
 vb42g b42g 0 0 ac 0
-m42s d42s g42s s42s b42s negcomputed w=1u l=1u
+m42s d42s g42s s42s b42s negwritten w=1u l=1u
 vd42s d42s 0 0.6 ac 0
 vg42s g42s 0 -1 ac 0
 vs42s s42s 0 0 ac 1
 vb42s b42s 0 0 ac 0
-m42b d42b g42b s42b b42b negcomputed w=1u l=1u
+m42b d42b g42b s42b b42b negwritten w=1u l=1u
 vd42b d42b 0 0.6 ac 0
 vg42b g42b 0 -1 ac 0
 vs42b s42b 0 0 ac 0
 vb42b b42b 0 0 ac 1
-* device x43 negwritten 0 -2 0
-m43d d43d g43d s43d b43d negwritten w=1u l=1u
+* device x43 lbase 0 -2 0
+m43d d43d g43d s43d b43d lbase w=1u l=1u
 vd43d d43d 0 0 ac 1
 vg43d g43d 0 -2 ac 0
 vs43d s43d 0 0 ac 0
 vb43d b43d 0 0 ac 0
-m43g d43g g43g s43g b43g negwritten w=1u l=1u
+m43g d43g g43g s43g b43g lbase w=1u l=1u
 vd43g d43g 0 0 ac 0
 vg43g g43g 0 -2 ac 1
 vs43g s43g 0 0 ac 0
 vb43g b43g 0 0 ac 0
-m43s d43s g43s s43s b43s negwritten w=1u l=1u
+m43s d43s g43s s43s b43s lbase w=1u l=1u
 vd43s d43s 0 0 ac 0
 vg43s g43s 0 -2 ac 0
 vs43s s43s 0 0 ac 1
 vb43s b43s 0 0 ac 0
-m43b d43b g43b s43b b43b negwritten w=1u l=1u
+m43b d43b g43b s43b b43b lbase w=1u l=1u
 vd43b d43b 0 0 ac 0
 vg43b g43b 0 -2 ac 0
 vs43b s43b 0 0 ac 0
 vb43b b43b 0 0 ac 1
-* device x44 negwritten 0 0 0
-m44d d44d g44d s44d b44d negwritten w=1u l=1u
+* device x44 lbase 0 0 0
+m44d d44d g44d s44d b44d lbase w=1u l=1u
 vd44d d44d 0 0 ac 1
 vg44d g44d 0 0 ac 0
 vs44d s44d 0 0 ac 0
 vb44d b44d 0 0 ac 0
-m44g d44g g44g s44g b44g negwritten w=1u l=1u
+m44g d44g g44g s44g b44g lbase w=1u l=1u
 vd44g d44g 0 0 ac 0
 vg44g g44g 0 0 ac 1
 vs44g s44g 0 0 ac 0
 vb44g b44g 0 0 ac 0
-m44s d44s g44s s44s b44s negwritten w=1u l=1u
+m44s d44s g44s s44s b44s lbase w=1u l=1u
 vd44s d44s 0 0 ac 0
 vg44s g44s 0 0 ac 0
 vs44s s44s 0 0 ac 1
 vb44s b44s 0 0 ac 0
-m44b d44b g44b s44b b44b negwritten w=1u l=1u
+m44b d44b g44b s44b b44b lbase w=1u l=1u
 vd44b d44b 0 0 ac 0
 vg44b g44b 0 0 ac 0
 vs44b s44b 0 0 ac 0
 vb44b b44b 0 0 ac 1
-* device x45 negwritten 0 1.2 0
-m45d d45d g45d s45d b45d negwritten w=1u l=1u
+* device x45 lbase 0 1.2 0
+m45d d45d g45d s45d b45d lbase w=1u l=1u
 vd45d d45d 0 0 ac 1
 vg45d g45d 0 1.2 ac 0
 vs45d s45d 0 0 ac 0
 vb45d b45d 0 0 ac 0
-m45g d45g g45g s45g b45g negwritten w=1u l=1u
+m45g d45g g45g s45g b45g lbase w=1u l=1u
 vd45g d45g 0 0 ac 0
 vg45g g45g 0 1.2 ac 1
 vs45g s45g 0 0 ac 0
 vb45g b45g 0 0 ac 0
-m45s d45s g45s s45s b45s negwritten w=1u l=1u
+m45s d45s g45s s45s b45s lbase w=1u l=1u
 vd45s d45s 0 0 ac 0
 vg45s g45s 0 1.2 ac 0
 vs45s s45s 0 0 ac 1
 vb45s b45s 0 0 ac 0
-m45b d45b g45b s45b b45b negwritten w=1u l=1u
+m45b d45b g45b s45b b45b lbase w=1u l=1u
 vd45b d45b 0 0 ac 0
 vg45b g45b 0 1.2 ac 0
 vs45b s45b 0 0 ac 0
 vb45b b45b 0 0 ac 1
-* device x46 negwritten 1.2 1.2 0
-m46d d46d g46d s46d b46d negwritten w=1u l=1u
+* device x46 lbase 1.2 1.2 0
+m46d d46d g46d s46d b46d lbase w=1u l=1u
 vd46d d46d 0 1.2 ac 1
 vg46d g46d 0 1.2 ac 0
 vs46d s46d 0 0 ac 0
 vb46d b46d 0 0 ac 0
-m46g d46g g46g s46g b46g negwritten w=1u l=1u
+m46g d46g g46g s46g b46g lbase w=1u l=1u
 vd46g d46g 0 1.2 ac 0
 vg46g g46g 0 1.2 ac 1
 vs46g s46g 0 0 ac 0
 vb46g b46g 0 0 ac 0
-m46s d46s g46s s46s b46s negwritten w=1u l=1u
+m46s d46s g46s s46s b46s lbase w=1u l=1u
 vd46s d46s 0 1.2 ac 0
 vg46s g46s 0 1.2 ac 0
 vs46s s46s 0 0 ac 1
 vb46s b46s 0 0 ac 0
-m46b d46b g46b s46b b46b negwritten w=1u l=1u
+m46b d46b g46b s46b b46b lbase w=1u l=1u
 vd46b d46b 0 1.2 ac 0
 vg46b g46b 0 1.2 ac 0
 vs46b s46b 0 0 ac 0
 vb46b b46b 0 0 ac 1
-* device x47 negwritten 0.05 1 -0.5
-m47d d47d g47d s47d b47d negwritten w=1u l=1u
+* device x47 lbase 0.05 1 -0.5
+m47d d47d g47d s47d b47d lbase w=1u l=1u
 vd47d d47d 0 0.05 ac 1
 vg47d g47d 0 1 ac 0
 vs47d s47d 0 0 ac 0
 vb47d b47d 0 -0.5 ac 0
-m47g d47g g47g s47g b47g negwritten w=1u l=1u
+m47g d47g g47g s47g b47g lbase w=1u l=1u
 vd47g d47g 0 0.05 ac 0
 vg47g g47g 0 1 ac 1
 vs47g s47g 0 0 ac 0
 vb47g b47g 0 -0.5 ac 0
-m47s d47s g47s s47s b47s negwritten w=1u l=1u
+m47s d47s g47s s47s b47s lbase w=1u l=1u
 vd47s d47s 0 0.05 ac 0
 vg47s g47s 0 1 ac 0
 vs47s s47s 0 0 ac 1
 vb47s b47s 0 -0.5 ac 0
-m47b d47b g47b s47b b47b negwritten w=1u l=1u
+m47b d47b g47b s47b b47b lbase w=1u l=1u
 vd47b d47b 0 0.05 ac 0
 vg47b g47b 0 1 ac 0
 vs47b s47b 0 0 ac 0
 vb47b b47b 0 -0.5 ac 1
-* device x48 negwritten -1.2 0.5 0
-m48d d48d g48d s48d b48d negwritten w=1u l=1u
+* device x48 lbase -1.2 0.5 0
+m48d d48d g48d s48d b48d lbase w=1u l=1u
 vd48d d48d 0 -1.2 ac 1
 vg48d g48d 0 0.5 ac 0
 vs48d s48d 0 0 ac 0
 vb48d b48d 0 0 ac 0
-m48g d48g g48g s48g b48g negwritten w=1u l=1u
+m48g d48g g48g s48g b48g lbase w=1u l=1u
 vd48g d48g 0 -1.2 ac 0
 vg48g g48g 0 0.5 ac 1
 vs48g s48g 0 0 ac 0
 vb48g b48g 0 0 ac 0
-m48s d48s g48s s48s b48s negwritten w=1u l=1u
+m48s d48s g48s s48s b48s lbase w=1u l=1u
 vd48s d48s 0 -1.2 ac 0
 vg48s g48s 0 0.5 ac 0
 vs48s s48s 0 0 ac 1
 vb48s b48s 0 0 ac 0
-m48b d48b g48b s48b b48b negwritten w=1u l=1u
+m48b d48b g48b s48b b48b lbase w=1u l=1u
 vd48b d48b 0 -1.2 ac 0
 vg48b g48b 0 0.5 ac 0
 vs48b s48b 0 0 ac 0
 vb48b b48b 0 0 ac 1
-* device x49 negwritten 0.6 -1 0
-m49d d49d g49d s49d b49d negwritten w=1u l=1u
+* device x49 lbase 0.6 -1 0
+m49d d49d g49d s49d b49d lbase w=1u l=1u
 vd49d d49d 0 0.6 ac 1
 vg49d g49d 0 -1 ac 0
 vs49d s49d 0 0 ac 0
 vb49d b49d 0 0 ac 0
-m49g d49g g49g s49g b49g negwritten w=1u l=1u
+m49g d49g g49g s49g b49g lbase w=1u l=1u
 vd49g d49g 0 0.6 ac 0
 vg49g g49g 0 -1 ac 1
 vs49g s49g 0 0 ac 0
 vb49g b49g 0 0 ac 0
-m49s d49s g49s s49s b49s negwritten w=1u l=1u
+m49s d49s g49s s49s b49s lbase w=1u l=1u
 vd49s d49s 0 0.6 ac 0
 vg49s g49s 0 -1 ac 0
 vs49s s49s 0 0 ac 1
 vb49s b49s 0 0 ac 0
-m49b d49b g49b s49b b49b negwritten w=1u l=1u
+m49b d49b g49b s49b b49b lbase w=1u l=1u
 vd49b d49b 0 0.6 ac 0
 vg49b g49b 0 -1 ac 0
 vs49b s49b 0 0 ac 0
 vb49b b49b 0 0 ac 1
-* device x50 lbase 0 -2 0
-m50d d50d g50d s50d b50d lbase w=1u l=1u
+* device x50 lxj 0 -2 0
+m50d d50d g50d s50d b50d lxj w=1u l=1u
 vd50d d50d 0 0 ac 1
 vg50d g50d 0 -2 ac 0
 vs50d s50d 0 0 ac 0
 vb50d b50d 0 0 ac 0
-m50g d50g g50g s50g b50g lbase w=1u l=1u
+m50g d50g g50g s50g b50g lxj w=1u l=1u
 vd50g d50g 0 0 ac 0
 vg50g g50g 0 -2 ac 1
 vs50g s50g 0 0 ac 0
 vb50g b50g 0 0 ac 0
-m50s d50s g50s s50s b50s lbase w=1u l=1u
+m50s d50s g50s s50s b50s lxj w=1u l=1u
 vd50s d50s 0 0 ac 0
 vg50s g50s 0 -2 ac 0
 vs50s s50s 0 0 ac 1
 vb50s b50s 0 0 ac 0
-m50b d50b g50b s50b b50b lbase w=1u l=1u
+m50b d50b g50b s50b b50b lxj w=1u l=1u
 vd50b d50b 0 0 ac 0
 vg50b g50b 0 -2 ac 0
 vs50b s50b 0 0 ac 0
 vb50b b50b 0 0 ac 1
-* device x51 lbase 0 0 0
-m51d d51d g51d s51d b51d lbase w=1u l=1u
+* device x51 lxj 0 0 0
+m51d d51d g51d s51d b51d lxj w=1u l=1u
 vd51d d51d 0 0 ac 1
 vg51d g51d 0 0 ac 0
 vs51d s51d 0 0 ac 0
 vb51d b51d 0 0 ac 0
-m51g d51g g51g s51g b51g lbase w=1u l=1u
+m51g d51g g51g s51g b51g lxj w=1u l=1u
 vd51g d51g 0 0 ac 0
 vg51g g51g 0 0 ac 1
 vs51g s51g 0 0 ac 0
 vb51g b51g 0 0 ac 0
-m51s d51s g51s s51s b51s lbase w=1u l=1u
+m51s d51s g51s s51s b51s lxj w=1u l=1u
 vd51s d51s 0 0 ac 0
 vg51s g51s 0 0 ac 0
 vs51s s51s 0 0 ac 1
 vb51s b51s 0 0 ac 0
-m51b d51b g51b s51b b51b lbase w=1u l=1u
+m51b d51b g51b s51b b51b lxj w=1u l=1u
 vd51b d51b 0 0 ac 0
 vg51b g51b 0 0 ac 0
 vs51b s51b 0 0 ac 0
 vb51b b51b 0 0 ac 1
-* device x52 lbase 0 1.2 0
-m52d d52d g52d s52d b52d lbase w=1u l=1u
+* device x52 lxj 0 1.2 0
+m52d d52d g52d s52d b52d lxj w=1u l=1u
 vd52d d52d 0 0 ac 1
 vg52d g52d 0 1.2 ac 0
 vs52d s52d 0 0 ac 0
 vb52d b52d 0 0 ac 0
-m52g d52g g52g s52g b52g lbase w=1u l=1u
+m52g d52g g52g s52g b52g lxj w=1u l=1u
 vd52g d52g 0 0 ac 0
 vg52g g52g 0 1.2 ac 1
 vs52g s52g 0 0 ac 0
 vb52g b52g 0 0 ac 0
-m52s d52s g52s s52s b52s lbase w=1u l=1u
+m52s d52s g52s s52s b52s lxj w=1u l=1u
 vd52s d52s 0 0 ac 0
 vg52s g52s 0 1.2 ac 0
 vs52s s52s 0 0 ac 1
 vb52s b52s 0 0 ac 0
-m52b d52b g52b s52b b52b lbase w=1u l=1u
+m52b d52b g52b s52b b52b lxj w=1u l=1u
 vd52b d52b 0 0 ac 0
 vg52b g52b 0 1.2 ac 0
 vs52b s52b 0 0 ac 0
 vb52b b52b 0 0 ac 1
-* device x53 lbase 1.2 1.2 0
-m53d d53d g53d s53d b53d lbase w=1u l=1u
+* device x53 lxj 1.2 1.2 0
+m53d d53d g53d s53d b53d lxj w=1u l=1u
 vd53d d53d 0 1.2 ac 1
 vg53d g53d 0 1.2 ac 0
 vs53d s53d 0 0 ac 0
 vb53d b53d 0 0 ac 0
-m53g d53g g53g s53g b53g lbase w=1u l=1u
+m53g d53g g53g s53g b53g lxj w=1u l=1u
 vd53g d53g 0 1.2 ac 0
 vg53g g53g 0 1.2 ac 1
 vs53g s53g 0 0 ac 0
 vb53g b53g 0 0 ac 0
-m53s d53s g53s s53s b53s lbase w=1u l=1u
+m53s d53s g53s s53s b53s lxj w=1u l=1u
 vd53s d53s 0 1.2 ac 0
 vg53s g53s 0 1.2 ac 0
 vs53s s53s 0 0 ac 1
 vb53s b53s 0 0 ac 0
-m53b d53b g53b s53b b53b lbase w=1u l=1u
+m53b d53b g53b s53b b53b lxj w=1u l=1u
 vd53b d53b 0 1.2 ac 0
 vg53b g53b 0 1.2 ac 0
 vs53b s53b 0 0 ac 0
 vb53b b53b 0 0 ac 1
-* device x54 lbase 0.05 1 -0.5
-m54d d54d g54d s54d b54d lbase w=1u l=1u
+* device x54 lxj 0.05 1 -0.5
+m54d d54d g54d s54d b54d lxj w=1u l=1u
 vd54d d54d 0 0.05 ac 1
 vg54d g54d 0 1 ac 0
 vs54d s54d 0 0 ac 0
 vb54d b54d 0 -0.5 ac 0
-m54g d54g g54g s54g b54g lbase w=1u l=1u
+m54g d54g g54g s54g b54g lxj w=1u l=1u
 vd54g d54g 0 0.05 ac 0
 vg54g g54g 0 1 ac 1
 vs54g s54g 0 0 ac 0
 vb54g b54g 0 -0.5 ac 0
-m54s d54s g54s s54s b54s lbase w=1u l=1u
+m54s d54s g54s s54s b54s lxj w=1u l=1u
 vd54s d54s 0 0.05 ac 0
 vg54s g54s 0 1 ac 0
 vs54s s54s 0 0 ac 1
 vb54s b54s 0 -0.5 ac 0
-m54b d54b g54b s54b b54b lbase w=1u l=1u
+m54b d54b g54b s54b b54b lxj w=1u l=1u
 vd54b d54b 0 0.05 ac 0
 vg54b g54b 0 1 ac 0
 vs54b s54b 0 0 ac 0
 vb54b b54b 0 -0.5 ac 1
-* device x55 lbase -1.2 0.5 0
-m55d d55d g55d s55d b55d lbase w=1u l=1u
+* device x55 lxj -1.2 0.5 0
+m55d d55d g55d s55d b55d lxj w=1u l=1u
 vd55d d55d 0 -1.2 ac 1
 vg55d g55d 0 0.5 ac 0
 vs55d s55d 0 0 ac 0
 vb55d b55d 0 0 ac 0
-m55g d55g g55g s55g b55g lbase w=1u l=1u
+m55g d55g g55g s55g b55g lxj w=1u l=1u
 vd55g d55g 0 -1.2 ac 0
 vg55g g55g 0 0.5 ac 1
 vs55g s55g 0 0 ac 0
 vb55g b55g 0 0 ac 0
-m55s d55s g55s s55s b55s lbase w=1u l=1u
+m55s d55s g55s s55s b55s lxj w=1u l=1u
 vd55s d55s 0 -1.2 ac 0
 vg55s g55s 0 0.5 ac 0
 vs55s s55s 0 0 ac 1
 vb55s b55s 0 0 ac 0
-m55b d55b g55b s55b b55b lbase w=1u l=1u
+m55b d55b g55b s55b b55b lxj w=1u l=1u
 vd55b d55b 0 -1.2 ac 0
 vg55b g55b 0 0.5 ac 0
 vs55b s55b 0 0 ac 0
 vb55b b55b 0 0 ac 1
-* device x56 lbase 0.6 -1 0
-m56d d56d g56d s56d b56d lbase w=1u l=1u
+* device x56 lxj 0.6 -1 0
+m56d d56d g56d s56d b56d lxj w=1u l=1u
 vd56d d56d 0 0.6 ac 1
 vg56d g56d 0 -1 ac 0
 vs56d s56d 0 0 ac 0
 vb56d b56d 0 0 ac 0
-m56g d56g g56g s56g b56g lbase w=1u l=1u
+m56g d56g g56g s56g b56g lxj w=1u l=1u
 vd56g d56g 0 0.6 ac 0
 vg56g g56g 0 -1 ac 1
 vs56g s56g 0 0 ac 0
 vb56g b56g 0 0 ac 0
-m56s d56s g56s s56s b56s lbase w=1u l=1u
+m56s d56s g56s s56s b56s lxj w=1u l=1u
 vd56s d56s 0 0.6 ac 0
 vg56s g56s 0 -1 ac 0
 vs56s s56s 0 0 ac 1
 vb56s b56s 0 0 ac 0
-m56b d56b g56b s56b b56b lbase w=1u l=1u
+m56b d56b g56b s56b b56b lxj w=1u l=1u
 vd56b d56b 0 0.6 ac 0
 vg56b g56b 0 -1 ac 0
 vs56b s56b 0 0 ac 0
 vb56b b56b 0 0 ac 1
-* device x57 lxj 0 -2 0
-m57d d57d g57d s57d b57d lxj w=1u l=1u
+* device x57 nopartition 0 -2 0
+m57d d57d g57d s57d b57d nopartition w=1u l=1u
 vd57d d57d 0 0 ac 1
 vg57d g57d 0 -2 ac 0
 vs57d s57d 0 0 ac 0
 vb57d b57d 0 0 ac 0
-m57g d57g g57g s57g b57g lxj w=1u l=1u
+m57g d57g g57g s57g b57g nopartition w=1u l=1u
 vd57g d57g 0 0 ac 0
 vg57g g57g 0 -2 ac 1
 vs57g s57g 0 0 ac 0
 vb57g b57g 0 0 ac 0
-m57s d57s g57s s57s b57s lxj w=1u l=1u
+m57s d57s g57s s57s b57s nopartition w=1u l=1u
 vd57s d57s 0 0 ac 0
 vg57s g57s 0 -2 ac 0
 vs57s s57s 0 0 ac 1
 vb57s b57s 0 0 ac 0
-m57b d57b g57b s57b b57b lxj w=1u l=1u
+m57b d57b g57b s57b b57b nopartition w=1u l=1u
 vd57b d57b 0 0 ac 0
 vg57b g57b 0 -2 ac 0
 vs57b s57b 0 0 ac 0
 vb57b b57b 0 0 ac 1
-* device x58 lxj 0 0 0
-m58d d58d g58d s58d b58d lxj w=1u l=1u
+* device x58 nopartition 0 0 0
+m58d d58d g58d s58d b58d nopartition w=1u l=1u
 vd58d d58d 0 0 ac 1
 vg58d g58d 0 0 ac 0
 vs58d s58d 0 0 ac 0
 vb58d b58d 0 0 ac 0
-m58g d58g g58g s58g b58g lxj w=1u l=1u
+m58g d58g g58g s58g b58g nopartition w=1u l=1u
 vd58g d58g 0 0 ac 0
 vg58g g58g 0 0 ac 1
 vs58g s58g 0 0 ac 0
 vb58g b58g 0 0 ac 0
-m58s d58s g58s s58s b58s lxj w=1u l=1u
+m58s d58s g58s s58s b58s nopartition w=1u l=1u
 vd58s d58s 0 0 ac 0
 vg58s g58s 0 0 ac 0
 vs58s s58s 0 0 ac 1
 vb58s b58s 0 0 ac 0
-m58b d58b g58b s58b b58b lxj w=1u l=1u
+m58b d58b g58b s58b b58b nopartition w=1u l=1u
 vd58b d58b 0 0 ac 0
 vg58b g58b 0 0 ac 0
 vs58b s58b 0 0 ac 0
 vb58b b58b 0 0 ac 1
-* device x59 lxj 0 1.2 0
-m59d d59d g59d s59d b59d lxj w=1u l=1u
+* device x59 nopartition 0 1.2 0
+m59d d59d g59d s59d b59d nopartition w=1u l=1u
 vd59d d59d 0 0 ac 1
 vg59d g59d 0 1.2 ac 0
 vs59d s59d 0 0 ac 0
 vb59d b59d 0 0 ac 0
-m59g d59g g59g s59g b59g lxj w=1u l=1u
+m59g d59g g59g s59g b59g nopartition w=1u l=1u
 vd59g d59g 0 0 ac 0
 vg59g g59g 0 1.2 ac 1
 vs59g s59g 0 0 ac 0
 vb59g b59g 0 0 ac 0
-m59s d59s g59s s59s b59s lxj w=1u l=1u
+m59s d59s g59s s59s b59s nopartition w=1u l=1u
 vd59s d59s 0 0 ac 0
 vg59s g59s 0 1.2 ac 0
 vs59s s59s 0 0 ac 1
 vb59s b59s 0 0 ac 0
-m59b d59b g59b s59b b59b lxj w=1u l=1u
+m59b d59b g59b s59b b59b nopartition w=1u l=1u
 vd59b d59b 0 0 ac 0
 vg59b g59b 0 1.2 ac 0
 vs59b s59b 0 0 ac 0
 vb59b b59b 0 0 ac 1
-* device x60 lxj 1.2 1.2 0
-m60d d60d g60d s60d b60d lxj w=1u l=1u
+* device x60 nopartition 1.2 1.2 0
+m60d d60d g60d s60d b60d nopartition w=1u l=1u
 vd60d d60d 0 1.2 ac 1
 vg60d g60d 0 1.2 ac 0
 vs60d s60d 0 0 ac 0
 vb60d b60d 0 0 ac 0
-m60g d60g g60g s60g b60g lxj w=1u l=1u
+m60g d60g g60g s60g b60g nopartition w=1u l=1u
 vd60g d60g 0 1.2 ac 0
 vg60g g60g 0 1.2 ac 1
 vs60g s60g 0 0 ac 0
 vb60g b60g 0 0 ac 0
-m60s d60s g60s s60s b60s lxj w=1u l=1u
+m60s d60s g60s s60s b60s nopartition w=1u l=1u
 vd60s d60s 0 1.2 ac 0
 vg60s g60s 0 1.2 ac 0
 vs60s s60s 0 0 ac 1
 vb60s b60s 0 0 ac 0
-m60b d60b g60b s60b b60b lxj w=1u l=1u
+m60b d60b g60b s60b b60b nopartition w=1u l=1u
 vd60b d60b 0 1.2 ac 0
 vg60b g60b 0 1.2 ac 0
 vs60b s60b 0 0 ac 0
 vb60b b60b 0 0 ac 1
-* device x61 lxj 0.05 1 -0.5
-m61d d61d g61d s61d b61d lxj w=1u l=1u
+* device x61 nopartition 0.05 1 -0.5
+m61d d61d g61d s61d b61d nopartition w=1u l=1u
 vd61d d61d 0 0.05 ac 1
 vg61d g61d 0 1 ac 0
 vs61d s61d 0 0 ac 0
 vb61d b61d 0 -0.5 ac 0
-m61g d61g g61g s61g b61g lxj w=1u l=1u
+m61g d61g g61g s61g b61g nopartition w=1u l=1u
 vd61g d61g 0 0.05 ac 0
 vg61g g61g 0 1 ac 1
 vs61g s61g 0 0 ac 0
 vb61g b61g 0 -0.5 ac 0
-m61s d61s g61s s61s b61s lxj w=1u l=1u
+m61s d61s g61s s61s b61s nopartition w=1u l=1u
 vd61s d61s 0 0.05 ac 0
 vg61s g61s 0 1 ac 0
 vs61s s61s 0 0 ac 1
 vb61s b61s 0 -0.5 ac 0
-m61b d61b g61b s61b b61b lxj w=1u l=1u
+m61b d61b g61b s61b b61b nopartition w=1u l=1u
 vd61b d61b 0 0.05 ac 0
 vg61b g61b 0 1 ac 0
 vs61b s61b 0 0 ac 0
 vb61b b61b 0 -0.5 ac 1
-* device x62 lxj -1.2 0.5 0
-m62d d62d g62d s62d b62d lxj w=1u l=1u
+* device x62 nopartition -1.2 0.5 0
+m62d d62d g62d s62d b62d nopartition w=1u l=1u
 vd62d d62d 0 -1.2 ac 1
 vg62d g62d 0 0.5 ac 0
 vs62d s62d 0 0 ac 0
 vb62d b62d 0 0 ac 0
-m62g d62g g62g s62g b62g lxj w=1u l=1u
+m62g d62g g62g s62g b62g nopartition w=1u l=1u
 vd62g d62g 0 -1.2 ac 0
 vg62g g62g 0 0.5 ac 1
 vs62g s62g 0 0 ac 0
 vb62g b62g 0 0 ac 0
-m62s d62s g62s s62s b62s lxj w=1u l=1u
+m62s d62s g62s s62s b62s nopartition w=1u l=1u
 vd62s d62s 0 -1.2 ac 0
 vg62s g62s 0 0.5 ac 0
 vs62s s62s 0 0 ac 1
 vb62s b62s 0 0 ac 0
-m62b d62b g62b s62b b62b lxj w=1u l=1u
+m62b d62b g62b s62b b62b nopartition w=1u l=1u
 vd62b d62b 0 -1.2 ac 0
 vg62b g62b 0 0.5 ac 0
 vs62b s62b 0 0 ac 0
 vb62b b62b 0 0 ac 1
-* device x63 lxj 0.6 -1 0
-m63d d63d g63d s63d b63d lxj w=1u l=1u
+* device x63 nopartition 0.6 -1 0
+m63d d63d g63d s63d b63d nopartition w=1u l=1u
 vd63d d63d 0 0.6 ac 1
 vg63d g63d 0 -1 ac 0
 vs63d s63d 0 0 ac 0
 vb63d b63d 0 0 ac 0
-m63g d63g g63g s63g b63g lxj w=1u l=1u
+m63g d63g g63g s63g b63g nopartition w=1u l=1u
 vd63g d63g 0 0.6 ac 0
 vg63g g63g 0 -1 ac 1
 vs63g s63g 0 0 ac 0
 vb63g b63g 0 0 ac 0
-m63s d63s g63s s63s b63s lxj w=1u l=1u
+m63s d63s g63s s63s b63s nopartition w=1u l=1u
 vd63s d63s 0 0.6 ac 0
 vg63s g63s 0 -1 ac 0
 vs63s s63s 0 0 ac 1
 vb63s b63s 0 0 ac 0
-m63b d63b g63b s63b b63b lxj w=1u l=1u
+m63b d63b g63b s63b b63b nopartition w=1u l=1u
 vd63b d63b 0 0.6 ac 0
 vg63b g63b 0 -1 ac 0
 vs63b s63b 0 0 ac 0
 vb63b b63b 0 0 ac 1
-* device x64 nopartition 0 -2 0
-m64d d64d g64d s64d b64d nopartition w=1u l=1u
-vd64d d64d 0 0 ac 1
-vg64d g64d 0 -2 ac 0
-vs64d s64d 0 0 ac 0
-vb64d b64d 0 0 ac 0
-m64g d64g g64g s64g b64g nopartition w=1u l=1u
-vd64g d64g 0 0 ac 0
-vg64g g64g 0 -2 ac 1
-vs64g s64g 0 0 ac 0
-vb64g b64g 0 0 ac 0
-m64s d64s g64s s64s b64s nopartition w=1u l=1u
-vd64s d64s 0 0 ac 0
-vg64s g64s 0 -2 ac 0
-vs64s s64s 0 0 ac 1
-vb64s b64s 0 0 ac 0
-m64b d64b g64b s64b b64b nopartition w=1u l=1u
-vd64b d64b 0 0 ac 0
-vg64b g64b 0 -2 ac 0
-vs64b s64b 0 0 ac 0
-vb64b b64b 0 0 ac 1
-* device x65 nopartition 0 0 0
-m65d d65d g65d s65d b65d nopartition w=1u l=1u
-vd65d d65d 0 0 ac 1
-vg65d g65d 0 0 ac 0
-vs65d s65d 0 0 ac 0
-vb65d b65d 0 0 ac 0
-m65g d65g g65g s65g b65g nopartition w=1u l=1u
-vd65g d65g 0 0 ac 0
-vg65g g65g 0 0 ac 1
-vs65g s65g 0 0 ac 0
-vb65g b65g 0 0 ac 0
-m65s d65s g65s s65s b65s nopartition w=1u l=1u
-vd65s d65s 0 0 ac 0
-vg65s g65s 0 0 ac 0
-vs65s s65s 0 0 ac 1
-vb65s b65s 0 0 ac 0
-m65b d65b g65b s65b b65b nopartition w=1u l=1u
-vd65b d65b 0 0 ac 0
-vg65b g65b 0 0 ac 0
-vs65b s65b 0 0 ac 0
-vb65b b65b 0 0 ac 1
-* device x66 nopartition 0 1.2 0
-m66d d66d g66d s66d b66d nopartition w=1u l=1u
-vd66d d66d 0 0 ac 1
-vg66d g66d 0 1.2 ac 0
-vs66d s66d 0 0 ac 0
-vb66d b66d 0 0 ac 0
-m66g d66g g66g s66g b66g nopartition w=1u l=1u
-vd66g d66g 0 0 ac 0
-vg66g g66g 0 1.2 ac 1
-vs66g s66g 0 0 ac 0
-vb66g b66g 0 0 ac 0
-m66s d66s g66s s66s b66s nopartition w=1u l=1u
-vd66s d66s 0 0 ac 0
-vg66s g66s 0 1.2 ac 0
-vs66s s66s 0 0 ac 1
-vb66s b66s 0 0 ac 0
-m66b d66b g66b s66b b66b nopartition w=1u l=1u
-vd66b d66b 0 0 ac 0
-vg66b g66b 0 1.2 ac 0
-vs66b s66b 0 0 ac 0
-vb66b b66b 0 0 ac 1
-* device x67 nopartition 1.2 1.2 0
-m67d d67d g67d s67d b67d nopartition w=1u l=1u
-vd67d d67d 0 1.2 ac 1
-vg67d g67d 0 1.2 ac 0
-vs67d s67d 0 0 ac 0
-vb67d b67d 0 0 ac 0
-m67g d67g g67g s67g b67g nopartition w=1u l=1u
-vd67g d67g 0 1.2 ac 0
-vg67g g67g 0 1.2 ac 1
-vs67g s67g 0 0 ac 0
-vb67g b67g 0 0 ac 0
-m67s d67s g67s s67s b67s nopartition w=1u l=1u
-vd67s d67s 0 1.2 ac 0
-vg67s g67s 0 1.2 ac 0
-vs67s s67s 0 0 ac 1
-vb67s b67s 0 0 ac 0
-m67b d67b g67b s67b b67b nopartition w=1u l=1u
-vd67b d67b 0 1.2 ac 0
-vg67b g67b 0 1.2 ac 0
-vs67b s67b 0 0 ac 0
-vb67b b67b 0 0 ac 1
-* device x68 nopartition 0.05 1 -0.5
-m68d d68d g68d s68d b68d nopartition w=1u l=1u
-vd68d d68d 0 0.05 ac 1
-vg68d g68d 0 1 ac 0
-vs68d s68d 0 0 ac 0
-vb68d b68d 0 -0.5 ac 0
-m68g d68g g68g s68g b68g nopartition w=1u l=1u
-vd68g d68g 0 0.05 ac 0
-vg68g g68g 0 1 ac 1
-vs68g s68g 0 0 ac 0
-vb68g b68g 0 -0.5 ac 0
-m68s d68s g68s s68s b68s nopartition w=1u l=1u
-vd68s d68s 0 0.05 ac 0
-vg68s g68s 0 1 ac 0
-vs68s s68s 0 0 ac 1
-vb68s b68s 0 -0.5 ac 0
-m68b d68b g68b s68b b68b nopartition w=1u l=1u
-vd68b d68b 0 0.05 ac 0
-vg68b g68b 0 1 ac 0
-vs68b s68b 0 0 ac 0
-vb68b b68b 0 -0.5 ac 1
-* device x69 nopartition -1.2 0.5 0
-m69d d69d g69d s69d b69d nopartition w=1u l=1u
-vd69d d69d 0 -1.2 ac 1
-vg69d g69d 0 0.5 ac 0
-vs69d s69d 0 0 ac 0
-vb69d b69d 0 0 ac 0
-m69g d69g g69g s69g b69g nopartition w=1u l=1u
-vd69g d69g 0 -1.2 ac 0
-vg69g g69g 0 0.5 ac 1
-vs69g s69g 0 0 ac 0
-vb69g b69g 0 0 ac 0
-m69s d69s g69s s69s b69s nopartition w=1u l=1u
-vd69s d69s 0 -1.2 ac 0
-vg69s g69s 0 0.5 ac 0
-vs69s s69s 0 0 ac 1
-vb69s b69s 0 0 ac 0
-m69b d69b g69b s69b b69b nopartition w=1u l=1u
-vd69b d69b 0 -1.2 ac 0
-vg69b g69b 0 0.5 ac 0
-vs69b s69b 0 0 ac 0
-vb69b b69b 0 0 ac 1
-* device x70 nopartition 0.6 -1 0
-m70d d70d g70d s70d b70d nopartition w=1u l=1u
-vd70d d70d 0 0.6 ac 1
-vg70d g70d 0 -1 ac 0
-vs70d s70d 0 0 ac 0
-vb70d b70d 0 0 ac 0
-m70g d70g g70g s70g b70g nopartition w=1u l=1u
-vd70g d70g 0 0.6 ac 0
-vg70g g70g 0 -1 ac 1
-vs70g s70g 0 0 ac 0
-vb70g b70g 0 0 ac 0
-m70s d70s g70s s70s b70s nopartition w=1u l=1u
-vd70s d70s 0 0.6 ac 0
-vg70s g70s 0 -1 ac 0
-vs70s s70s 0 0 ac 1
-vb70s b70s 0 0 ac 0
-m70b d70b g70b s70b b70b nopartition w=1u l=1u
-vd70b d70b 0 0.6 ac 0
-vg70b g70b 0 -1 ac 0
-vs70b s70b 0 0 ac 0
-vb70b b70b 0 0 ac 1
 .end

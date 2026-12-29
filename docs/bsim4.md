@@ -718,23 +718,37 @@ self-authored cards:
   voltage is negative.
 - `Abulk` of the charge model (7.2.10) has no `ags` term.
 - `voffcvl` has no effect, and chapter 7 has no such parameter.
-- `ckappas` and `ckappad` are floored at 0.02 V.
+- `ckappas` and `ckappad` are floored at 0.02 V. On the 4.5 line the
+  oracle does not apply one floor throughout (below).
 - An omitted `cgbo` is `2 dwc Cox` (Appendix A, note 6), though the table
   of A.8 gives 0.
 - Omitted overlap and fringing parameters are resolved before the length,
   width and area terms. A computed `cgso` or `cgdo` takes the base `cgsl`,
   `cgdl` and `xj`; an omitted `cf` or `ckappad` takes its base value (for
   `ckappad` the base `ckappas`) and then its own geometry terms.
-- A negative `cgso`, `cgdo`, `cgbo`, `cf` or `cgsl`, written or computed,
-  is kept as it is.
+- A negative `cgbo`, `cf`, `cgsl` or `cgdl` is kept as it is.
+- A negative `cgso` or `cgdo`, written or computed, and on the 4.5 line a
+  `ckappas` or `ckappad` below 0.02 V under a nonzero `cgsl` or `cgdl`,
+  are refused by `overlap_charges`, because the oracle's answer depends on
+  the deck. It uses the value as given for the first size it sets up, and
+  the value its model check leaves for every later size and, for some of
+  these cards, for every later analysis. At W = L = 1 um and
+  `(vds, vgs, vbs) = (0.05, -2, -0.2)` V, `cgso=-5e-10` gives a
+  gate-source entry of `+0.391 fF` in a fresh AC run, and `-0.109 fF` when
+  `op` runs first or a second width shares the card. `charge_ac/shared.sp`
+  holds each case on two widths.
+- Where the threshold's temperature shift sits at `tnom` (`tempmod = 2`,
+  and 3 on the 4.6 line), `Vfbzb` moves by `-kt1 (T/Tnom - 1)` and takes
+  no `kt1l` term.
 - A negative `xpart` disables the intrinsic charges and capacitances;
   overlap and fringing remain.
 
 **The body column in saturation.** Once `vds` passes `Vdsat,CV - 0.02 V`,
 the capacitances the oracle prints in the body voltage are not the
-derivatives of the charges it prints: at `vds = 0.3 V`, `vgs = 0.8 V` on a
-synthetic card `@m[cgb]` is `-7.63e-17 F`, and the central difference of its
-own `@m[qg]` over `vbs` is `-8.48e-17 F`. The difference is in how the
+derivatives of the charges it prints on the 4.5 line: at `vds = 0.3 V`,
+`vgs = 0.8 V` on a synthetic card at `version = 4.5`, `@m[cgb]` is
+`-7.63e-17 F`, and the central difference of its own `@m[qg]` over `vbs` is
+`-8.48e-17 F`, which is what it prints at `version = 4.6`. The difference is in how the
 slope of `Abulk` in `vbs` reaches `Vcveff`, and it vanishes where `Abulk`
 does not depend on `vbs`. The gate and drain columns agree everywhere. The
 source column, formed from the other three, carries the same difference,
@@ -744,7 +758,7 @@ source column in saturation will see the difference.
 
 The decks:
 
-- `charge_{partition,terms,geometry,p,46,temperature,cold}.sp` (tolerance
+- `charge_{partition,terms,geometry,p,46,temperature,cold,tempmod}.sp` (tolerance
   `2e-5`, floors `1e-19 C` and `1e-18 F`): the four charges over
   accumulation to saturation, forward and reverse, at the three partitions,
   both polarities, both release lines, -40, 27 and 125 C, poly depletion,

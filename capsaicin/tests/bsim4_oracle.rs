@@ -3218,6 +3218,7 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "charge_46.sp",
         "charge_temperature.sp",
         "charge_cold.sp",
+        "charge_tempmod.sp",
         "charge_body.sp",
         "junction_capacitance.sp",
         "junction_capacitance_temperature.sp",
@@ -5834,6 +5835,24 @@ fn overlap_fringing_and_junction_capacitances_match_the_oracle_s_ac_response() {
             }
         }
         assert!(compared >= 90, "{name}: {compared}");
+    }
+}
+
+/// Why `overlap_charges` refuses a negative `cgso` or `cgdo` and, at 4.5, a
+/// `ckappa` below its floor: on cards shared by two widths the oracle treats
+/// the two differently, so the capacitance per width differs.
+#[test]
+fn the_oracle_answers_the_refused_overlap_cards_by_deck_order() {
+    let reference = decks_dir().join("charge_ac/shared.expected");
+    let rows = expected(&expected_text(&reference));
+    let value = oracle_values(&rows, "shared");
+    for n in 1..=6 {
+        let narrow = value(&format!("x{n}a"), "cg");
+        let wide = value(&format!("x{n}b"), "cg") / 2.0;
+        assert!(
+            (narrow - wide).abs() > 1e-2 * wide.abs(),
+            "{n}: {narrow:e}, {wide:e}"
+        );
     }
 }
 

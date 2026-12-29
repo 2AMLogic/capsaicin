@@ -8,7 +8,7 @@ use super::dc::{
     limited_one_plus, Dc, Unsupported, KELVIN, ORACLE_CHARGE, ORACLE_EPS0, ORACLE_EPS_SI,
     THERMAL_VOLTAGE_PER_KELVIN,
 };
-use super::params::{Instance, Params};
+use super::params::{Instance, Params, Release};
 use super::tangent::Tangent;
 
 type Dual = Tangent<true>;
@@ -154,6 +154,22 @@ impl Dc {
         }
         let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
         let (length, width) = dc.charge_dimensions(inst)?;
+        // The oracle's model check zeroes a negative `cgso` or `cgdo`, but
+        // only for the sizes and analyses it sets up after the check has
+        // first run, so one card gives two answers (`docs/bsim4.md`).
+        if p.cgso < 0.0 || p.cgdo < 0.0 {
+            return Err(Unsupported(
+                "a negative cgso or cgdo, which the oracle keeps or zeroes by deck",
+            ));
+        }
+        // Likewise for the floor of a `ckappa` in use on the 4.5 line.
+        let below = |lightly_doped: f64, kappa: f64| lightly_doped != 0.0 && kappa < CKAPPA_FLOOR;
+        if p.release == Release::Bsim45 && (below(p.cgsl, p.ckappas) || below(p.cgdl, p.ckappad)) {
+            return Err(Unsupported(
+                "a ckappas or ckappad below 0.02 V at version 4.5, which the oracle \
+                 floors by deck",
+            ));
+        }
         // The oracle floors both coefficients (`docs/bsim4.md`).
         let ckappas = p.ckappas.max(CKAPPA_FLOOR);
         let ckappad = p.ckappad.max(CKAPPA_FLOOR);
@@ -254,6 +270,13 @@ impl Dc {
         let body_term = (k1ox - s.k1) * (1.0 + p.lpeb / s.leff).sqrt() + s.k1;
         let mut vfbzb =
             self.vth_n(&s, &b0, zero, &swing0)?.vth.value - s.phis - body_term * s.sqrt_phis;
+        // Where the threshold's temperature shift sits at `tnom` (`tempmod`
+        // 2, and 3 on the 4.6 line), the oracle's flat-band voltage moves by
+        // `-kt1 (T/Tnom - 1)` and takes no `kt1l` term.
+        let at_tnom = p.tempmod == 2 || (p.tempmod == 3 && p.release == Release::Bsim46);
+        if at_tnom {
+            vfbzb -= (2.0 * p.kt1 + p.kt1l / s.leff) * (self.temp_k / (p.tnom + KELVIN) - 1.0);
+        }
         // The oracle leaves the pocket-implant DITS shift out of it.
         if p.dvtp0 > 0.0 {
             vfbzb -= swing0.n.value
@@ -270,10 +293,8 @@ impl Dc {
 
         // (7.3.1) to (7.3.3): the oxide in series with the charge layer.
         let coxp = p.epsrox * ORACLE_EPS0 / p.toxp();
-        let series = |thickness: Dual| {
-            let centroid = ORACLE_EPS_SI / thickness;
-            coxp * centroid / (coxp + centroid)
-        };
+        // Written so that a centroid of zero thickness gives `coxp`.
+        let series = |thickness: Dual| coxp * ORACLE_EPS_SI / (coxp * thickness + ORACLE_EPS_SI);
         let ndep = p.ndep * 1.0e6;
         // The oracle takes the Debye length at the nominal temperature.
         let vt_nom = THERMAL_VOLTAGE_PER_KELVIN * (p.tnom + KELVIN);
@@ -287,8 +308,11 @@ impl Dc {
         } else {
             xmax * exponent.exp()
         };
+        // (7.3.2): `xmax - (x0 + root) / 2`, rationalized. As printed it
+        // cancels where the thickness is small against `xmax`.
         let x0 = xmax - xdc - delta;
-        let xdc = xmax - 0.5 * (x0 + (x0 * x0 + 4.0 * delta * xmax).sqrt());
+        let root = (x0 * x0 + 4.0 * delta * xmax).sqrt();
+        let xdc = 2.0 * xmax * xdc / (xmax + xdc + delta + root);
         let area = width * length;
         let cacc = area * series(xdc);
 
@@ -439,6 +463,68 @@ mod tests {
                 check(Dc::terminal_charges, &dc, sign);
                 check(Dc::overlap_charges, &dc, sign);
             }
+        }
+    }
+
+    /// A thin, lightly doped oxide makes `x0` of (7.3.2) large and of either
+    /// sign: the thickness must keep its precision, and so its derivative.
+    #[test]
+    fn a_small_accumulation_thickness_keeps_its_derivative() {
+        let inst = Instance {
+            w: 1.0e-6,
+            l: 1.0e-6,
+            ..Instance::default()
+        };
+        let mut p = Params::default();
+        for (name, value) in [
+            ("toxe", 1.2e-9),
+            ("toxm", 1.2e-9),
+            ("toxp", 1.2e-9),
+            ("ndep", 2.0e16),
+            ("acde", 1.5),
+        ] {
+            assert!(p.set(name, value));
+        }
+        let dc = Dc::new(p, Polarity::Nmos, 27.0);
+        let body = |vgs: f64| dc.terminal_charges(&inst, 0.0, vgs, 0.2).unwrap();
+        let want = (body(1.8001).charge[3] - body(1.7999).charge[3]) / 2.0e-4;
+        let got = body(1.8).capacitance[3][1];
+        assert!((got - want).abs() <= 1e-4 * want.abs(), "{got:e}, {want:e}");
+        dc.terminal_charges(&inst, 0.0, -4.0, 0.0).unwrap();
+    }
+
+    /// The oracle answers these by deck order, so they are refused.
+    #[test]
+    fn overlap_cards_the_oracle_answers_by_deck_order_are_refused() {
+        let inst = Instance {
+            w: 1.0e-6,
+            l: 1.0e-6,
+            ..Instance::default()
+        };
+        let overlap = |card: &[(&str, f64)]| {
+            let mut p = Params::default();
+            for &(name, value) in card {
+                assert!(p.set(name, value), "{name}");
+            }
+            resolve_overlap_defaults(&mut p);
+            Dc::new(p, Polarity::Nmos, 27.0).overlap_charges(&inst, 0.05, -2.0, -0.2)
+        };
+        for card in [
+            &[("cgso", -5e-10)][..],
+            &[("cgdo", -5e-10)],
+            &[("dlc", 1e-8), ("cgsl", 5e-10)],
+            &[("dlc", 1e-8), ("cgdl", 5e-10)],
+            &[("cgsl", 1e-9), ("ckappas", 0.001)],
+            &[("cgdl", 1e-9), ("ckappad", 0.001)],
+        ] {
+            assert!(overlap(card).is_err(), "{card:?}");
+        }
+        for card in [
+            &[("ckappas", 0.001)][..],
+            &[("version", 4.6), ("cgsl", 1e-9), ("ckappas", 0.001)],
+            &[("cgsl", -5e-10), ("cgbo", -5e-10), ("cf", -5e-10)],
+        ] {
+            assert!(overlap(card).is_ok(), "{card:?}");
         }
     }
 
