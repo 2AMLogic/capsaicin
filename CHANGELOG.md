@@ -8,6 +8,10 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- The BSIM4 DC core's drain current and conductances are compared with
+  ngspice-47 on the sky130 and gf180mcu model cards across bias, geometry,
+  bin, corner and temperature. `docs/bsim4.md` records the reproducing
+  command and what the comparison does not cover (#120).
 - `tools/oracle/bsimcmg-device --check` compares all four terminal currents
   and the DC conductance matrix of generated n- and p-channel BSIM-CMG
   devices with pinned ngspice. The generated constructors reject cards that
