@@ -11,3 +11,7 @@ keywords = ["verilog-a", "verilog-ams", "lexer", "parser", "eda"]
 categories = ["science", "simulation", "parser-implementations"]
 
 [dependencies]
+
+[[example]]
+name = "emit"
+test = true
