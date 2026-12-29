@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+# The PSP matrix: DC terminal currents and the small-signal admittances of the
+# PSP model in the pinned ngspice, over two polarities, two cards, five
+# geometries, three temperatures and eight biases.
+#
+# usage: tools/oracle/psp-matrix [--record | --help]
+#
+#   (no option)   check that the committed deck is the one this script writes,
+#                 run it through the oracle and check the output against
+#                 expected/psp103-matrix.txt
+#   --record      regenerate and validate the deck and table, then save both
+#
+# The matrix, and why each range was chosen, is in docs/verilog-a.md, "The PSP
+# block". The oracle's model is the one tools/oracle/osdi compiles. The block
+# capsaicin generates is held to the same expected file by
+# tools/oracle/psp-device.
+
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+ORACLE=$HERE/ngspice
+OSDI=$HERE/osdi
+DECK=$HERE/decks/psp103-matrix.sp.in
+EXPECTED=$HERE/expected/psp103-matrix.txt
+
+# The cards: "name polarity parameters". The custom cards turn on what the
+# default card leaves off: gate current, impact ionisation, GIDL, junctions,
+# overlap and fringe capacitances, and the gate, source and drain, and bulk
+# resistances that give the model internal nodes.
+CUSTOM='swigate=1 swimpact=1 swgidl=1 swjuncap=3 iginvlw=50 igovw=10 agidlw=200 a1o=1 lov=20e-9 cfrw=5e-17 cgbovl=1e-16 rsw1=100 rgo=10 rsh=10 rbulko=100 rwello=100 rjunso=100 rjundo=100'
+CARDS=('nd 1 ' "nc 1 $CUSTOM" 'pd -1 ' "pc -1 $CUSTOM")
+# The geometries: "name instance-parameters".
+GEOMETRIES=(
+  'nom w=1u l=0.13u'
+  'long w=1u l=10u'
+  'narrow w=0.15u l=0.13u'
+  'wide w=10u l=0.13u as=3p ad=3p ps=10.6u pd=10.6u'
+  'mult w=1u l=0.13u m=4'
+)
+TEMPERATURES=(-40 27 125)
+# The biases of an n-channel device, "name vd vg vb" with the source at 0 V;
+# a p-channel device gets every one negated.
+BIASES=(
+  'off 1.2 0 0'
+  'sub 1.2 0.3 0'
+  'lin 0.05 1.2 0'
+  'sat 1.2 1.2 0'
+  'rbb 1.2 0.9 -0.6'
+  'rev -0.3 0.9 0'
+  'zero 0 1.2 0'
+  'acc 1.2 -0.6 0'
+)
+FREQUENCY=1e6
+PORTS=(d g s b)
+
+# Use the relative tolerance and both-below floors from docs/models.md.
+RELTOL=1e-3
+FLOOR_I=1e-12
+FLOOR_G=1e-14
+FLOOR_C=1e-18
+
+die() { printf 'psp-matrix: %s\n' "$*" >&2; exit 1; }
+
+negate() { case $1 in 0) echo 0 ;; -*) echo "${1#-}" ;; *) echo "-$1" ;; esac; }
+
+# deck: the deck, on standard output.
+deck() {
+  local card geometry name polarity parameters instance k t terminal id node ac
+  cat <<'HEAD'
+* PSP matrix deck, written by tools/oracle/psp-matrix --record: do not edit.
+* Four copies each drive one AC port at +1 V. A fifth (gg) measures only
+* the gate diagonal: its gate is at AC ground and d, s and b are at -1 V.
+* Both gate drives give the same voltage differences. The sources between a
+* terminal and its bias bus read the terminal's current. The bias buses nd,
+* ng, ns, nb (n-channel) and pd, pg, ps, pb (p-channel) are altered at each
+* bias, at each temperature.
+HEAD
+  for node in nd ng ns nb pd pg ps pb; do echo "v$node $node 0 0"; done
+  for card in "${CARDS[@]}"; do
+    read -r name polarity parameters <<<"$card"
+    echo ".model $name psp103va type=$polarity${parameters:+ $parameters}"
+    for geometry in "${GEOMETRIES[@]}"; do
+      read -r k instance <<<"$geometry"
+      for t in "${PORTS[@]}" gg; do
+        id=${name}_${k}_$t
+        for terminal in "${PORTS[@]}"; do
+          ac=''
+          if [ "$t" = gg ]; then
+            [ "$terminal" = g ] || ac=' ac -1'
+          elif [ "$terminal" = "$t" ]; then
+            ac=' ac 1'
+          fi
+          echo "v${id}_$terminal ${terminal}_$id ${name:0:1}$terminal 0$ac"
+        done
+        echo "N$id d_$id g_$id s_$id b_$id $name $instance"
+      done
+    done
+  done
+  echo '.options reltol=1e-10 vntol=1e-13 abstol=1e-14'
+  echo '.control'
+  echo 'pre_osdi @PSP103_OSDI@'
+  echo 'set numdgt=15'
+  local temperature bias bname vd vg vb
+  for temperature in "${TEMPERATURES[@]}"; do
+    echo "option temp=$temperature"
+    for bias in "${BIASES[@]}"; do
+      read -r bname vd vg vb <<<"$bias"
+      echo "alter vnd dc = $vd"
+      echo "alter vng dc = $vg"
+      echo "alter vnb dc = $vb"
+      echo "alter vpd dc = $(negate "$vd")"
+      echo "alter vpg dc = $(negate "$vg")"
+      echo "alter vpb dc = $(negate "$vb")"
+      echo "echo point $temperature $bname $vd $vg $vb"
+      echo 'op'
+      currents d
+      echo "ac lin 1 $FREQUENCY $FREQUENCY"
+      currents "${PORTS[@]}"
+    done
+  done
+  echo '.endc'
+  echo '.end'
+}
+
+# currents COPY...: the print lines of the four source currents of the named
+# copies of every card and geometry.
+currents() {
+  local card geometry t id gate
+  for card in "${CARDS[@]}"; do
+    for geometry in "${GEOMETRIES[@]}"; do
+      for t in "$@"; do
+        id=${card%% *}_${geometry%% *}_$t
+        gate=$id
+        if [ "$t" = g ]; then gate=${card%% *}_${geometry%% *}_gg; fi
+        echo "print i(v${id}_d) i(v${gate}_g) i(v${id}_s) i(v${id}_b)"
+      done
+    done
+  done
+}
+
+# The reader checks the DC and AC sources requested at each point before
+# emitting the row. The comparison reads the tolerances from the reference.
+meets() { python3 "$HERE/psp_matrix.py" compare "$1" "$2"; }
+
+case ${1:-} in
+  -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"; exit 0 ;;
+  --record) RECORD=1 ;;
+  "") RECORD=0 ;;
+  *) die "usage: tools/oracle/psp-matrix [--record | --help]" ;;
+esac
+
+WORK=$(mktemp -d)
+trap 'rm -rf "${WORK:?}"' EXIT
+
+deck >"$WORK/deck.sp.in"
+if [ "$RECORD" = 0 ]; then
+  cmp -s "$WORK/deck.sp.in" "$DECK" || die "$DECK is not the deck this script writes: run --record"
+fi
+
+version=$("$OSDI" --version)
+model=$("$OSDI" --path psp103)
+sed "s|@PSP103_OSDI@|$model|" "$WORK/deck.sp.in" >"$WORK/matrix.sp"
+(cd "$WORK" && "$ORACLE" -b matrix.sp) >"$WORK/out" 2>"$WORK/err" \
+  || { tail -n 20 "$WORK/out" "$WORK/err" >&2; die "the oracle failed"; }
+python3 "$HERE/psp_matrix.py" table "$WORK/deck.sp.in" "$WORK/out" "$FREQUENCY" >"$WORK/got"
+points=$((${#CARDS[@]} * ${#GEOMETRIES[@]} * ${#TEMPERATURES[@]} * ${#BIASES[@]}))
+[ "$(wc -l <"$WORK/got")" -eq "$points" ] \
+  || { tail -n 20 "$WORK/err" >&2; die "the oracle gave $(wc -l <"$WORK/got") points, not $points"; }
+
+reference=$EXPECTED
+if [ "$RECORD" = 1 ]; then
+  reference=$WORK/expected
+  oracle_version=$("$ORACLE" --version)
+  {
+    echo "# The PSP matrix (tools/oracle/decks/psp103-matrix.sp.in) through the pinned"
+    echo "# ngspice with the PSP model tools/oracle/osdi compiled, one line per point:"
+    echo "# card geometry celsius bias vd vg vs vb, the DC currents into d g s b in A,"
+    echo "# the conductances dI_i/dV_j in S and the capacitances dQ_i/dV_j in F, row i"
+    echo "# and column j in the order d g s b, from AC analysis at $FREQUENCY Hz."
+    echo "# Recorded $(date -u +%F) with: tools/oracle/psp-matrix --record"
+    echo "# Oracle: $(sed -n '1p' <<<"$oracle_version"); $(sed -n '/^pin /p' <<<"$oracle_version")"
+    echo "# Compiler: $(printf '%s\n' "$version" | sed -n '1p'); PSP $(printf '%s\n' "$version" | awk '$1 == "psp" { print $2 }')"
+    echo "reltol $RELTOL"
+    echo "floor I $FLOOR_I"
+    echo "floor G $FLOOR_G"
+    echo "floor C $FLOOR_C"
+    cat "$WORK/got"
+  } >"$reference"
+fi
+
+meets "$reference" "$WORK/got" || die "the oracle does not meet $EXPECTED"
+
+# The tolerance is enforced, in each class: the largest entry of the class in
+# the file off by ten relative tolerances is refused, and its smallest off by
+# ten floors is refused too.
+
+# perturb FIRST LAST WHICH: the expected file with one entry of the fields
+# FIRST to LAST changed: the largest, or the smallest.
+perturb() {
+  awk -v first="$1" -v last="$2" -v which="$3" -v r="$RELTOL" -v floor="$4" '
+    function mag(x) { return x < 0 ? -x : x }
+    FNR == NR {
+      if (/^#/ || $1 ~ /^(reltol|floor)$/) next
+      for (k = first; k <= last; k++)
+        if (!line || (which == "largest" ? mag($k) > best : mag($k) < best)) { best = mag($k); line = FNR; field = k }
+      next
+    }
+    FNR == line {
+      $field = sprintf("%.14e", which == "largest" ? $field * (1 + 10 * r) : $field + 10 * floor)
+    }
+    { print }
+  ' "$reference" "$reference"
+}
+
+for class in "9 12 $FLOOR_I" "13 28 $FLOOR_G" "29 44 $FLOOR_C"; do
+  read -r first last floor <<<"$class"
+  for which in largest smallest; do
+    perturb "$first" "$last" "$which" "$floor" >"$WORK/perturbed"
+    if meets "$WORK/perturbed" "$WORK/got" >/dev/null 2>&1; then
+      die "the $which entry of fields $first to $last, perturbed, was not refused"
+    fi
+  done
+done
+echo "psp-matrix: a perturbed current, conductance and capacitance are each refused"
+
+# A relative error just above the conductance floor must also fail.
+awk '$1 == "pc" && $2 == "narrow" && $3 == 27 && $4 == "rev" {
+  $19 = sprintf("%.14e", $19 * 1.05)
+} { print }' "$reference" >"$WORK/perturbed"
+if meets "$WORK/perturbed" "$WORK/got" >/dev/null 2>&1; then
+  die "a 5% error in the above-floor Ggs was not refused"
+fi
+
+python3 -B "$HERE/test_psp_matrix.py"
+if [ "$RECORD" = 1 ]; then
+  cp "$WORK/deck.sp.in" "$DECK"
+  cp "$WORK/expected" "$EXPECTED"
+fi

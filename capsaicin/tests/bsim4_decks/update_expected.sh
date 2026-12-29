@@ -59,6 +59,10 @@ for deck in "$@"; do
       continue
     fi
   fi
+  # A library the deck includes by a relative path sits beside it.
+  for library in "$(dirname "$deck")"/*.lib; do
+    [ -f "$library" ] && cp "$library" "$TMP/$(dirname "$deck")/"
+  done
   observe="$(grep -E '^\* observe:' "$deck" | sed -E 's/^\* observe: *//')"
   # An optional `* reltol:` comment sets the tolerance; 2e-4 otherwise.
   rtol="$(grep -E '^\* reltol:' "$deck" | sed -E 's/^\* reltol: *//' | tr -d '[:space:]' || true)"
