@@ -8,10 +8,59 @@ use super::dc::{
     limited_one_plus, Dc, Unsupported, KELVIN, ORACLE_CHARGE, ORACLE_EPS0, ORACLE_EPS_SI,
     THERMAL_VOLTAGE_PER_KELVIN,
 };
-use super::params::Instance;
+use super::params::{Instance, Params};
 use super::tangent::Tangent;
 
 type Dual = Tangent<true>;
+
+/// Resolves the omitted overlap and fringing parameters of an unscaled card
+/// (7.5.1, Appendix A, note 6). The oracle does so before it adds any length,
+/// width or area term: an omitted `cgso` or `cgdo` comes from the base
+/// `cgsl`, `cgdl` and `xj`, and an omitted `cf` or `ckappad` takes its base
+/// value, to which its own geometry terms are then added.
+pub(super) fn resolve_overlap_defaults(p: &mut Params) {
+    let coxe = p.epsrox * ORACLE_EPS0 / p.toxe();
+    // A negative result is kept, as the oracle keeps it.
+    let computed = |lightly_doped: f64| {
+        if p.dlc_given && p.dlc > 0.0 {
+            p.dlc * coxe - lightly_doped
+        } else {
+            0.6 * p.xj * coxe
+        }
+    };
+    let (source, drain) = (computed(p.cgsl), computed(p.cgdl));
+    if !p.cgso_given {
+        p.cgso = source;
+    }
+    if !p.cgdo_given {
+        p.cgdo = drain;
+    }
+    if !p.cgbo_given {
+        let dwc = if p.dwc_given { p.dwc } else { p.wint };
+        p.cgbo = 2.0 * dwc * coxe;
+    }
+    if !p.cf_given {
+        let cf = 2.0 * p.epsrox * ORACLE_EPS0 / std::f64::consts::PI * (4.0e-7 / p.toxe()).ln_1p();
+        // An oxide thickness outside its range is refused by name later.
+        if cf.is_finite() {
+            p.cf = cf;
+        }
+    }
+    if !p.ckappad_given {
+        p.ckappad = p.ckappas;
+    }
+}
+
+impl TerminalCharges {
+    /// These values, or a refusal where one of them is not finite.
+    fn finite(self) -> Result<Self, Unsupported> {
+        let mut values = self.capacitance.iter().flatten().chain(&self.charge);
+        if values.any(|v| !v.is_finite()) {
+            return Err(Unsupported("a non-finite terminal charge or capacitance"));
+        }
+        Ok(self)
+    }
+}
 
 /// The smallest `ckappas` or `ckappad` the oracle keeps, in volts.
 const CKAPPA_FLOOR: f64 = 0.02;
@@ -50,6 +99,10 @@ impl Dc {
             return Err(Unsupported("a capacitance model other than capmod = 2"));
         }
         let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
+        // A negative `xpart` disables the intrinsic charges in the oracle.
+        if p.xpart < 0.0 {
+            return Ok(TerminalCharges::default());
+        }
         // The source and drain exchange roles below zero drain bias.
         let reverse = at.vds < 0.0;
         let mut result = TerminalCharges::default();
@@ -79,16 +132,7 @@ impl Dc {
         for row in &mut result.capacitance {
             row[2] = -(row[0] + row[1] + row[3]);
         }
-        if result
-            .capacitance
-            .iter()
-            .flatten()
-            .chain(&result.charge)
-            .any(|v| !v.is_finite())
-        {
-            return Err(Unsupported("a non-finite terminal charge or capacitance"));
-        }
-        Ok(result)
+        result.finite()
     }
 
     /// The charges of the gate overlap and outer fringing capacitances (7.5)
@@ -110,43 +154,9 @@ impl Dc {
         }
         let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
         let (length, width) = dc.charge_dimensions(inst)?;
-        let coxe = dc.coxe();
-        // Appendix A, note 6 and (7.5.1).
-        let computed = |lightly_doped: f64| {
-            if p.dlc_given && p.dlc > 0.0 {
-                (p.dlc * coxe - lightly_doped).max(0.0)
-            } else {
-                0.6 * p.xj * coxe
-            }
-        };
-        let cgso = if p.cgso_given {
-            p.cgso
-        } else {
-            computed(p.cgsl)
-        };
-        let cgdo = if p.cgdo_given {
-            p.cgdo
-        } else {
-            computed(p.cgdl)
-        };
-        let dwc = if p.dwc_given { p.dwc } else { p.wint };
-        let cgbo = if p.cgbo_given {
-            p.cgbo
-        } else {
-            2.0 * dwc * coxe
-        };
-        let cf = if p.cf_given {
-            p.cf
-        } else {
-            2.0 * p.epsrox * ORACLE_EPS0 / std::f64::consts::PI * (4.0e-7 / p.toxe()).ln_1p()
-        };
         // The oracle floors both coefficients (`docs/bsim4.md`).
         let ckappas = p.ckappas.max(CKAPPA_FLOOR);
-        let ckappad = if p.ckappad_given {
-            p.ckappad.max(CKAPPA_FLOOR)
-        } else {
-            ckappas
-        };
+        let ckappad = p.ckappad.max(CKAPPA_FLOOR);
         // (7.5.2) to (7.5.5): the charge per unit width between the gate and
         // one diffusion, and its derivative in the voltage across them.
         let side = |v: f64, fixed: f64, lightly_doped: f64, kappa: f64| {
@@ -154,18 +164,18 @@ impl Dc {
             let shifted = v + 0.02;
             let overlap = 0.5 * (shifted - (shifted * shifted + 0.08).sqrt());
             let depletion = 0.5 * kappa * ((1.0 - 4.0 * overlap / kappa).sqrt() - 1.0);
-            v * (fixed + cf) + (v - overlap - depletion) * lightly_doped
+            v * (fixed + p.cf) + (v - overlap - depletion) * lightly_doped
         };
         let scale = dc.sign() * inst.m * inst.nf.max(1.0);
-        let source = side(at.vgs, cgso, p.cgsl, ckappas);
-        let drain = side(at.vgs - at.vds, cgdo, p.cgdl, ckappad);
-        let body = cgbo * length;
+        let source = side(at.vgs, p.cgso, p.cgsl, ckappas);
+        let drain = side(at.vgs - at.vds, p.cgdo, p.cgdl, ckappad);
+        let body = p.cgbo * length;
         let (qs, qd) = (width * source.value, width * drain.value);
         let qb = body * (at.vgs - at.vbs);
         let cs = inst.m * inst.nf.max(1.0) * width * source.slope;
         let cd = inst.m * inst.nf.max(1.0) * width * drain.slope;
         let cb = inst.m * inst.nf.max(1.0) * body;
-        Ok(TerminalCharges {
+        TerminalCharges {
             charge: [
                 -scale * qd,
                 scale * (qs + qd + qb),
@@ -178,7 +188,8 @@ impl Dc {
                 [0.0, -cs, cs, 0.0],
                 [0.0, -cb, 0.0, cb],
             ],
-        })
+        }
+        .finite()
     }
 
     /// The length and width of the charge model: (1.3.5) to (1.3.9) with the
@@ -356,7 +367,7 @@ impl Dc {
 
 #[cfg(test)]
 mod tests {
-    use super::super::params::{Params, Polarity};
+    use super::super::params::Polarity;
     use super::*;
 
     /// Relative and absolute tolerance, in farads, of a capacitance against
@@ -428,6 +439,21 @@ mod tests {
                 check(Dc::terminal_charges, &dc, sign);
                 check(Dc::overlap_charges, &dc, sign);
             }
+        }
+    }
+
+    #[test]
+    fn a_non_finite_overlap_result_is_refused() {
+        let inst = Instance {
+            w: 1.0e-6,
+            l: 1.0e-6,
+            ..Instance::default()
+        };
+        for name in ["cgso", "cgdo", "cgbo"] {
+            let mut p = Params::default();
+            assert!(p.set(name, f64::NAN));
+            let dc = Dc::new(p, Polarity::Nmos, 27.0);
+            assert!(dc.overlap_charges(&inst, 0.1, 0.9, 0.0).is_err(), "{name}");
         }
     }
 

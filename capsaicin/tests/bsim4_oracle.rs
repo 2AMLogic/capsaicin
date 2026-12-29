@@ -5804,13 +5804,13 @@ fn overlap_fringing_and_junction_capacitances_match_the_oracle_s_ac_response() {
             }
             // In saturation the oracle's body column is not the derivative
             // of its own charges (`docs/bsim4.md`), and its source column is
-            // formed from it.
+            // formed from it. The pinned wrappers agree there too.
             let type_sign = if *polarity == Polarity::Nmos {
                 1.0
             } else {
                 -1.0
             };
-            let saturated = vd.abs() >= 1.0;
+            let saturated = !name.starts_with("pinned_") && vd.abs() >= 1.0;
             for (i, row) in total.iter().enumerate() {
                 for (j, got) in row.iter().enumerate() {
                     let (ti, tj) = (b"dgsb"[i] as char, b"dgsb"[j] as char);

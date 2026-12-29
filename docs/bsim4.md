@@ -721,6 +721,14 @@ self-authored cards:
 - `ckappas` and `ckappad` are floored at 0.02 V.
 - An omitted `cgbo` is `2 dwc Cox` (Appendix A, note 6), though the table
   of A.8 gives 0.
+- Omitted overlap and fringing parameters are resolved before the length,
+  width and area terms. A computed `cgso` or `cgdo` takes the base `cgsl`,
+  `cgdl` and `xj`; an omitted `cf` or `ckappad` takes its base value (for
+  `ckappad` the base `ckappas`) and then its own geometry terms.
+- A negative `cgso`, `cgdo`, `cgbo`, `cf` or `cgsl`, written or computed,
+  is kept as it is.
+- A negative `xpart` disables the intrinsic charges and capacitances;
+  overlap and fringing remain.
 
 **The body column in saturation.** Once `vds` passes `Vdsat,CV - 0.02 V`,
 the capacitances the oracle prints in the body voltage are not the

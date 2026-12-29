@@ -9,7 +9,12 @@ ov="cgso=2e-10 cgdo=3e-10 cgbo=4e-10 cgsl=1.5e-10 cgdl=2.5e-10 ckappas=0.6 ckapp
 JUNC="ad=1e-12 as=2e-12 pd=4e-6 ps=6e-6"
 # name, cards, instance extras, sign
 DECKS=[("overlap",[("explicit","nmos",ov),("defaults","nmos",""),("dlc","nmos","dlc=2e-8 cgsl=1e-10"),
-                   ("wint","nmos","wint=2e-8 lint=1e-8 xj=2e-7"),("kappa","nmos","cgsl=1.5e-10 ckappas=0.001")],""),
+                   ("wint","nmos","wint=2e-8 lint=1e-8 xj=2e-7"),("kappa","nmos","cgsl=1.5e-10 ckappas=0.001"),
+                   ("negcomputed","nmos","dlc=1e-8 cgsl=5e-10 cgdl=5e-10"),
+                   ("negwritten","nmos","cgso=-5e-10 cgdo=-3e-10 cgbo=-1e-10 cf=-5e-11 cgsl=-1e-10"),
+                   ("lbase","nmos","dlc=1e-8 cgsl=1e-9 cgdl=1e-9 lcgsl=2e-10 lcgdl=3e-10 lcf=1e-9 lckappad=2.4 lckappas=1"),
+                   ("lxj","nmos","xj=1.5e-7 lxj=1e-7"),
+                   ("nopartition","nmos","xpart=-1 "+ov)],""),
        ("overlap_p",[("p","pmos","vth0=-0.4 "+ov),("ppoly","pmos","vth0=-0.4 ngate=1e20")],""),
        ("junction",[("j","nmos","cjs=1e-3 cjsws=2e-10 "+ov)],JUNC)]
 # Biases below saturation, and two in saturation, at which the body column is

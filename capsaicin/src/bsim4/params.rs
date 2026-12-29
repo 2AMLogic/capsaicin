@@ -395,6 +395,7 @@ macro_rules! geometry_scaled {
                     p.dsub = p.drout;
                 }
                 p.inherit_source_leakage();
+                crate::bsim4::charge::resolve_overlap_defaults(&mut p);
                 // Round each inverse geometry factor before multiplying the card
                 // term. At cancellation this decides whether nsub is positive.
                 let unit = if p.binunit == 1 { 1.0e-6 } else { 1.0 };
@@ -511,7 +512,8 @@ parameters! {
     pub lwlc: f64 = 0.0,
     /// `cgso`, `cgdo`, `cgbo`: gate overlap capacitance with the source
     /// and drain per unit width, and with the body per unit length, in F/m.
-    /// Omitted ones are computed (Appendix A, note 6).
+    /// Omitted ones are computed (Appendix A, note 6) from the base
+    /// parameters, where the card is scaled for an instance.
     pub cgso: f64 = 0.0,
     pub cgdo: f64 = 0.0,
     pub cgbo: f64 = 0.0,
