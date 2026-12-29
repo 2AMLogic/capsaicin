@@ -10,7 +10,7 @@ changed, and why it matters. The format is set out in
 
 - The Gummel-Poon bipolar transistor supports forward excess phase in AC
   and transient. The two SKY130 5.5 V NPN cards and the 11 V NPN card now
-  load and match ngspice-47 in DC and AC (#616).
+  load and match ngspice-47 in DC and AC (#618).
 - `capsaicin::bsim4::Dc::junction_charges` gives the depletion charge and
   capacitance of the BSIM4 source and drain junctions, with the capacitance
   checked against ngspice-47 on self-authored cards and on sky130 and
