@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The oracle's Verilog-A models: PSP and BSIM-CMG, compiled to OSDI for the
+# The oracle's Verilog-A models: PSP, BSIM-CMG and the two SG13G2 MoM
+# capacitors, compiled to OSDI for the
 # pinned ngspice (tools/oracle/ngspice), which loads them through pre_osdi.
 #
 # usage: tools/oracle/osdi [--version | --path MODEL | --source | --help]
@@ -7,8 +8,8 @@
 #   --version       install the compiler and the models if needed, then print
 #                   the compiler, the pins, the model versions and the paths
 #   --path MODEL    print the path of the verified OSDI file of MODEL:
-#                   psp103 or bsimcmg
-#   --source        fetch the PSP source at its pin if the checkout is not
+#                   psp103, bsimcmg, cap_cmomi or cap_cmomf
+#   --source        fetch the PDK's Verilog-A sources at their pin if the checkout is not
 #                   there or differs from the pinned tree, and print the root
 #                   of that checkout; the compiler and the models are neither
 #                   installed nor read, so it runs on any platform
@@ -19,8 +20,9 @@
 # release, URL and SHA-256, and the URL base of the BSIM-CMG source; two
 # more files of that commit, named in osdi.lock, hold the per-file digests
 # of that source and the script that prepares it for the compiler. osdi.lock
-# also names the revision of the PDK that vendors the PSP source, and the
-# one file beside its directory that the PSP source includes. Every source
+# also names the revision of the PDK that vendors the PSP source and the MoM
+# capacitor sources, the directories of the latter, and the one file beside
+# the PSP directory that the PSP source includes. Every source
 # is fetched from its upstream at its revision, checked and compiled here;
 # nothing of it is committed.
 #
@@ -35,7 +37,7 @@ set -euo pipefail
 
 # Bumped whenever the build steps below change, so models made by an older
 # script are rebuilt.
-RECIPE=1
+RECIPE=2
 
 SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 NGSPICE_PIN=$SELF_DIR/ngspice.lock
@@ -106,6 +108,8 @@ resolve_psp_pin() {
   PSP_DIR=$(lock_value "$PIN_FILE" PSP_DIR)
   PSP_DISCIPLINE=$(lock_value "$PIN_FILE" PSP_DISCIPLINE)
   PSP_VERSION=$(lock_value "$PIN_FILE" PSP_VERSION)
+  CMOMI_DIR=$(lock_value "$PIN_FILE" CMOMI_DIR)
+  CMOMF_DIR=$(lock_value "$PIN_FILE" CMOMF_DIR)
   [[ $PSP_REF =~ ^[0-9a-f]{40}$ ]] \
     || die "$PIN_FILE: PSP_REF must be a full commit SHA, not '$PSP_REF': a branch or tag name would move"
   [[ $PSP_VERSION =~ ^[0-9][0-9A-Za-z.]*$ ]] \
@@ -156,6 +160,8 @@ resolve_pin() {
   DIGESTS=$MODELS_DIR/.oracle-sha256
   PSP_OSDI=$MODELS_DIR/psp103.osdi
   BSIMCMG_OSDI=$MODELS_DIR/bsimcmg.osdi
+  CMOMI_OSDI=$MODELS_DIR/cap_cmomi.osdi
+  CMOMF_OSDI=$MODELS_DIR/cap_cmomf.osdi
 }
 
 # The inputs the models were built from. An install whose stamp differs from
@@ -165,6 +171,7 @@ stamp_content() {
   printf 'psp=%s %s %s %s\n' "$PSP_REPO" "$PSP_REF" "$PSP_DIR" "$PSP_VERSION"
   printf 'bsimcmg=%s %s %s %s\n' \
     "$BSIMCMG_VERSION" "$BSIMCMG_URL_BASE" "$(sha256 "$SUMS_FILE")" "$(sha256 "$PREPARE_FILE")"
+  printf 'mom=%s %s\n' "$CMOMI_DIR" "$CMOMF_DIR"
   printf 'recipe=%s\n' "$RECIPE"
 }
 
@@ -271,14 +278,15 @@ compile() {
   rm -f "$out.log"
 }
 
-# source_present: the checkout of the PSP source is at its pin, and the
+# source_present: the checkout of the PDK's sources is at its pin, and the
 # directories the compilers read hold exactly the files of the pinned tree,
-# byte for byte: PSP_DIR, and the discipline file alone in its own.
+# byte for byte: PSP_DIR, CMOMI_DIR, CMOMF_DIR, and the discipline file alone
+# in its own.
 source_present() {
   local tree meta path paths=() found
   [ "$(git -C "$PSP_SRC" rev-parse HEAD 2>/dev/null)" = "$PSP_REF" ] || return 1
   tree=$(git --no-replace-objects -C "$PSP_SRC" -c core.quotePath=false \
-    ls-tree -r "$PSP_REF" -- "$PSP_DIR" "$PSP_DISCIPLINE" 2>/dev/null) || return 1
+    ls-tree -r "$PSP_REF" -- "$PSP_DIR" "$CMOMI_DIR" "$CMOMF_DIR" "$PSP_DISCIPLINE" 2>/dev/null) || return 1
   [ -n "$tree" ] || return 1
   # Each line is "MODE blob SHA<tab>PATH".
   while IFS=$'\t' read -r meta path; do
@@ -288,7 +296,7 @@ source_present() {
     paths+=("$path")
   done <<<"$tree"
   # A file the tree does not hold could be found by an include.
-  found=$(cd "$PSP_SRC" && find "$PSP_DIR" "$(dirname "$PSP_DISCIPLINE")" ! -type d | LC_ALL=C sort) \
+  found=$(cd "$PSP_SRC" && find "$PSP_DIR" "$CMOMI_DIR" "$CMOMF_DIR" "$(dirname "$PSP_DISCIPLINE")" ! -type d | LC_ALL=C sort) \
     || return 1
   [ "$found" = "$(printf '%s\n' "${paths[@]}" | LC_ALL=C sort)" ]
 }
@@ -313,17 +321,18 @@ check_psp_version() {
     || die "psp103.va at $PSP_REF is PSP ${header:-with no stated version}, but $PIN_FILE pins $PSP_VERSION"
 }
 
-# fetch_psp: the PSP source at its pinned revision, a shallow sparse fetch of
-# its one directory and the discipline file it includes.
+# fetch_psp: the PDK's sources at their pinned revision, a shallow sparse fetch
+# of the PSP and MoM capacitor directories and the discipline file.
 fetch_psp() {
-  log "fetching $PSP_REPO at $PSP_REF ($PSP_DIR)"
+  log "fetching $PSP_REPO at $PSP_REF ($PSP_DIR, $CMOMI_DIR, $CMOMF_DIR)"
   rm -rf "$PSP_SRC"
   mkdir -p "$PSP_SRC"
   git init -q "$PSP_SRC"
   # The files are compared with the tree byte for byte.
   git -C "$PSP_SRC" config core.autocrlf false
   git -C "$PSP_SRC" remote add origin "https://github.com/$PSP_REPO.git"
-  git -C "$PSP_SRC" sparse-checkout set --no-cone "/$PSP_DIR/" "/$PSP_DISCIPLINE"
+  git -C "$PSP_SRC" sparse-checkout set --no-cone \
+    "/$PSP_DIR/" "/$CMOMI_DIR/" "/$CMOMF_DIR/" "/$PSP_DISCIPLINE"
   git -C "$PSP_SRC" fetch -q --depth 1 --filter=blob:none origin "$PSP_REF" \
     || die "cannot fetch $PSP_REF of $PSP_REPO"
   git -C "$PSP_SRC" -c advice.detachedHead=false checkout -q FETCH_HEAD
@@ -365,7 +374,9 @@ build() {
   # The flag the PDK's own compile script passes.
   compile "$PSP_SRC/$PSP_DIR/psp103.va" "$PSP_OSDI" -D__NGSPICE__
   compile "$MODELS_DIR/prepared/bsimcmg.va" "$BSIMCMG_OSDI"
-  (cd "$MODELS_DIR" && for f in psp103.osdi bsimcmg.osdi; do
+  compile "$PSP_SRC/$CMOMI_DIR/cap_cmomi.va" "$CMOMI_OSDI" -D__NGSPICE__
+  compile "$PSP_SRC/$CMOMF_DIR/cap_cmomf.va" "$CMOMF_OSDI" -D__NGSPICE__
+  (cd "$MODELS_DIR" && for f in psp103.osdi bsimcmg.osdi cap_cmomi.osdi cap_cmomf.osdi; do
     printf '%s  %s\n' "$(sha256 "$f")" "$f"
   done) >"$DIGESTS"
   stamp_content >"$STAMP"
@@ -405,11 +416,16 @@ case ${1:-} in
     printf 'bsimcmg-source %s\n' "$BSIMCMG_URL_BASE"
     printf 'model psp103 %s\n' "$PSP_OSDI"
     printf 'model bsimcmg %s\n' "$BSIMCMG_OSDI"
+    for dir in "$CMOMI_DIR" "$CMOMF_DIR"; do
+      printf 'mom-source https://github.com/%s/blob/%s/%s/%s.va\n' "$PSP_REPO" "$PSP_REF" "$dir" "$(basename "$dir")"
+    done
+    printf 'model cap_cmomi %s\n' "$CMOMI_OSDI"
+    printf 'model cap_cmomf %s\n' "$CMOMF_OSDI"
     ;;
   --path)
     case ${2:-} in
-      psp103 | bsimcmg) ;;
-      *) die "unknown model '${2:-}': psp103 or bsimcmg" ;;
+      psp103 | bsimcmg | cap_cmomi | cap_cmomf) ;;
+      *) die "unknown model '${2:-}': psp103, bsimcmg, cap_cmomi or cap_cmomf" ;;
     esac
     [ -f "$MODELS_DIR/$2.osdi" ] || die "no $MODELS_DIR/$2.osdi"
     printf '%s\n' "$MODELS_DIR/$2.osdi"

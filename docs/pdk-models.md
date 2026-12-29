@@ -110,6 +110,11 @@ lower-cased Verilog-A module names.
 | MOS varactor | `sg13_hv_svaricap` | MOSVAR 1.3.0 | Verilog-A, compiled to OSDI; model type `mosvar`; a built-in `d` and a voltage-dependent `R` complete the cell | CMC in-code statement (Arizona State University, Si2) | [S1], [S11] |
 | Bondpad | `bondpad` | none | empty subcircuit (placeholder) | Apache-2.0 (deck) | [S1] |
 
+`tools/oracle/mom-device --check` generates the blocks of both MoM capacitors
+from the pinned sources, outside the repository, and holds them to the oracle
+in DC, AC and transient; the measured differences are in
+[`verilog-a.md`](verilog-a.md), "The MoM capacitor blocks".
+
 Facts about the deck a reader of it will meet:
 
 - The PSP `.model` cards are in the `*_parm.lib` files; the R3_CMC,

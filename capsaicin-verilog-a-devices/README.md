@@ -25,5 +25,7 @@ operating point and in time, and against closed forms in AC;
 is not a test of this crate: `tools/oracle/psp-device` in the repository
 copies it beside the block it generates from the pinned PSP source, outside
 the repository, and compiles it there.
+`tests/mom_block/compare.rs` is compiled the same way by
+`tools/oracle/mom-device`, beside the two MoM capacitor blocks.
 `docs/verilog-a.md` in the repository describes the emitted interface and
 its conventions.

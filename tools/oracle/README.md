@@ -113,8 +113,9 @@ publishes no Linux arm64 binary. The models are installed in that job on
 every run, not cached, since they take under a minute to compile. The job
 then installs the toolchain and runs `tools/oracle/psp-device --check`
 ([below](#the-psp-block)), once the oracle has confirmed the expected file
-the block is held to. `capsaicin/tests/ci_workflow.rs` holds the job to the
-order of those steps and to the cache it shares.
+the block is held to. Last it runs `tools/oracle/mom-device --check`
+([below](#the-mom-capacitor-blocks)). `capsaicin/tests/ci_workflow.rs` holds
+the job to the order of those steps and to the cache it shares.
 
 [`.github/workflows/netlist.yml`](../../.github/workflows/netlist.yml) and
 [`.github/workflows/corpus.yml`](../../.github/workflows/corpus.yml) restore
@@ -171,6 +172,7 @@ the way the simulator is, and a deck loads one by path with `pre_osdi`.
 tools/oracle/osdi --version        # install if needed; report what was resolved
 tools/oracle/osdi --path psp103    # path of the verified PSP model
 tools/oracle/osdi --path bsimcmg   # path of the verified BSIM-CMG model
+tools/oracle/osdi --path cap_cmomi # likewise cap_cmomf, the MoM capacitors
 tools/oracle/osdi --source         # the PSP source at its pin, fetched if needed
 ```
 
@@ -352,6 +354,30 @@ in its charge conservation, its derivatives against finite differences and
 its lanes against single instances. Each check prints the largest difference
 it saw; [`docs/verilog-a.md`](../../docs/verilog-a.md) records one run.
 Nothing is timed, so the comparison makes no speed claim.
+
+## The MoM capacitor blocks
+
+`tools/oracle/osdi` also compiles `cap_cmomi` and `cap_cmomf`, the two SG13G2
+MoM capacitors, from the same PDK revision as PSP (`CMOMI_DIR` and
+`CMOMF_DIR` of [`osdi.lock`](osdi.lock)); `--path cap_cmomi` and
+`--path cap_cmomf` print the models. [`mom-device`](mom-device) generates their
+blocks with capsaicin's own compiler and holds them to the oracle, as
+`psp-device` does for PSP:
+
+```sh
+tools/oracle/mom-device            # generate, compile and compare
+tools/oracle/mom-device --check    # and first check the command's own contract
+tools/oracle/mom-device --keep     # leave the crate in place, and print where
+```
+
+[`decks/cap_cmomi.sp.in`](decks/cap_cmomi.sp.in) and
+[`decks/cap_cmomf.sp.in`](decks/cap_cmomf.sp.in) run DC, six AC frequencies
+and a transient ramp; `test-osdi.sh` holds the oracle to their expected files
+within `reltol` 1e-9 and a floor of 1e-16. The tolerances the blocks are held
+within, and what was measured, are in
+[`docs/verilog-a.md`](../../docs/verilog-a.md), "The MoM capacitor blocks".
+[`include/constants.vams`](include/constants.vams) is this repository's own
+stand-in for the standard header the PDK does not ship.
 
 ## Licence
 

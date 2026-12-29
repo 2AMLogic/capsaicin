@@ -8,6 +8,10 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- The IHP SG13G2 MoM capacitors, `cap_cmomi` and `cap_cmomf`, are compiled for
+  the ngspice oracle, and `tools/oracle/mom-device` generates their Rust blocks
+  from the pinned PDK sources and checks them against ngspice in DC, AC and
+  transient (#568).
 - Verilog-A branches with a contributed voltage, `V(a, b) <+ x`, and reads
   of the current through such a branch, a short included. The generated
   block states the currents the circuit solves for (`Block::flows`). This is

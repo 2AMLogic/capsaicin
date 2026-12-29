@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the oracle's Verilog-A models, tools/oracle/osdi, and for the
-# PSP and BSIM-CMG decks run through the pinned ngspice with them loaded.
+# PSP, BSIM-CMG and MoM capacitor decks run through the pinned ngspice with
+# them loaded.
 #
 #   tools/oracle/test-osdi.sh [--record]
 #
@@ -8,7 +9,7 @@
 # one fails. The first run installs the compiler and the models (network,
 # under a minute); later runs use the local install.
 #
-#   --record   rewrite the two expected files under expected/ from what the
+#   --record   rewrite the four expected files under expected/ from what the
 #              oracle prints for the decks, then run the checks as usual
 #
 # CI runs this in .github/workflows/oracle.yml, on x86-64 only: the compiler
@@ -225,6 +226,13 @@ rm "${stale:?}/${include:?}"
 pass 'osdi --source over a missing include exits 0' stale_source
 holds 'the missing include is there again' cmp -s "$stale/$include" "$psp_source/$include"
 : >"${stale:?}/${psp_dir:?}/disciplines.vams"
+for dir_key in CMOMI_DIR CMOMF_DIR; do
+  mom_dir=$(sed -n "s/^$dir_key=//p" "$PIN")
+  mom=$mom_dir/$(basename "$mom_dir").va
+  printf '// changed\n' >>"${stale:?}/${mom:?}"
+  pass "osdi --source over a changed $(basename "$mom") exits 0" stale_source
+  holds "the changed $(basename "$mom") is the pinned one again" cmp -s "$stale/$mom" "$psp_source/$mom"
+done
 pass 'osdi --source over an added file exits 0' stale_source
 holds 'the added file is gone' test ! -e "$stale/$psp_dir/disciplines.vams"
 
@@ -341,6 +349,59 @@ record() {
   } >"$EXPECTED/$1.txt"
 }
 
+# The MoM capacitor decks print every current and voltage by name, under an
+# "@@ dc", "@@ ac <n>" or "@@ tran" line that names the analysis. Their
+# currents are far smaller than a transistor's, so their floor is lower.
+MOM_FLOOR=1e-16
+
+# printed_mom: one "analysis:vector index value" line per number of a MoM
+# deck's output (on stdin). A complex number gives two vectors, ".re" and
+# ".im", indexed by the AC point; a transient vector is indexed by time point.
+printed_mom() {
+  awk '
+    $1 == "@@" { tag = $2; point = $3 == "" ? 0 : $3; name = ""; next }
+    tag == "" { next }
+    tag != "tran" && /^[iv]\([a-z0-9]+\) = / {
+      n = split($3, z, ",")
+      if (n == 2) { printf "%s:%s.re\t%d\t%s\n", tag, $1, point, z[1]; printf "%s:%s.im\t%d\t%s\n", tag, $1, point, z[2] }
+      else printf "%s:%s\t%d\t%s\n", tag, $1, point, z[1]
+      next
+    }
+    tag == "tran" && /^Index[ \t]+[iv]\(/ { name = $2; next }
+    tag == "tran" && name != "" && /^[0-9]+\t/ { split($0, f, "\t"); printf "tran:%s\t%d\t%s\n", name, f[1], f[2]; next }
+  '
+}
+
+# record_mom NAME: the expected file of the MoM deck NAME.
+record_mom() {
+  {
+    echo "# The $1 oracle deck (tools/oracle/decks/$1.sp.in) through the pinned"
+    echo "# ngspice, with the model that tools/oracle/osdi compiled from the PDK's"
+    echo "# $1.va: one line per printed number: analysis and vector, index of the"
+    echo "# AC or time point, and the value in amperes or volts. The biases are"
+    echo "# the deck's."
+    echo "# Oracle: tools/oracle/ngspice, built from the pin tools/oracle/ngspice.lock"
+    echo "# names. Compiler: $compiler_line"
+    echo "# Recorded $(date -u +%F) with: tools/oracle/test-osdi.sh --record"
+    echo "# The next two lines are the relative tolerance the oracle is checked"
+    echo "# within, and the magnitude below which both sides pass unchecked."
+    echo "reltol $RELTOL"
+    echo "floor $MOM_FLOOR"
+    cat "$WORK/$1.got"
+  } >"$EXPECTED/$1.txt"
+}
+
+for deck in cap_cmomi cap_cmomf; do
+  pass "osdi --path $deck exits 0" "$OSDI" --path "$deck"
+  mom_osdi=$out
+  holds "--path $deck is the file --version named" test "$mom_osdi" = "$(model_path "$deck")"
+  pass "the $deck deck runs through the oracle" results "$deck" "${deck^^}_OSDI" "$mom_osdi" "$WORK/run"
+  printf '%s\n' "$out" | printed_mom >"$WORK/$deck.got"
+  holds "the $deck deck printed numbers" test -s "$WORK/$deck.got"
+  [ "$RECORD" = 0 ] || record_mom "$deck"
+  meets "the $deck deck meets its expected file" "$EXPECTED/$deck.txt" "$WORK/$deck.got"
+done
+
 if [ "$RECORD" = 1 ]; then
   record psp103 "PSP $upstream_psp"
   record bsimcmg "BSIM-CMG $upstream_bsimcmg"
@@ -440,6 +501,14 @@ cp -R "$ORACLE_HOME/locks" "$ORACLE_HOME/osdi" "$WORK/tampered/"
 printf 'x' >>"$WORK/tampered/osdi/psp103.osdi"
 fail 'a model file changed after the build is refused' osdi "$WORK/tampered" --version
 has 'the refusal names the models directory' "$WORK/tampered/osdi"
+
+for model in cap_cmomi cap_cmomf; do
+  rm -rf "$WORK/tampered"
+  mkdir -p "$WORK/tampered"
+  cp -R "$ORACLE_HOME/locks" "$ORACLE_HOME/osdi" "$WORK/tampered/"
+  printf 'x' >>"$WORK/tampered/osdi/$model.osdi"
+  fail "a $model file changed after the build is refused" osdi "$WORK/tampered" --version
+done
 
 # A models directory the script did not build is refused, not replaced.
 mkdir -p "$WORK/foreign/locks" "$WORK/foreign/osdi"

@@ -1,0 +1,249 @@
+#!/usr/bin/env bash
+# The MoM capacitor blocks: generated from the pinned cap_cmomi and cap_cmomf
+# sources by capsaicin's own compiler, and compiled beside their comparison
+# with the oracle.
+#
+# usage: tools/oracle/mom-device [--check | --keep | --help]
+#
+#   (no option)   write the blocks, compile them with their comparison in a
+#                 crate outside the repository, and run the comparison
+#   --check       do all of that, and first check the command's contract: a
+#                 second generation, from a copy of the source in another
+#                 directory, gives the same bytes; each header names the
+#                 source's repository and revision and the command, and
+#                 carries the notices of the files read; nothing of the blocks
+#                 is tracked in the repository
+#   --keep        leave the crate in place after the run and print its path
+#   --help        show this text
+#
+# The sources are those of the checkout tools/oracle/osdi --source provides,
+# at the revision tools/oracle/osdi.lock pins. Both include the standard
+# "disciplines.vams" and "constants.vams", which the PDK does not ship under
+# those names. The run stages them beside a copy of the checkout:
+# disciplines.vams is the PDK's verbatim copy of the Accellera file
+# (mosvar/discipline.h, docs/sources.md), and constants.vams is this
+# repository's own (include/constants.vams). The generated Rust is derived
+# from the sources and is never committed: each run writes its crate into a
+# new directory of its own under CAPSAICIN_ORACLE_HOME, which must lie outside
+# the repository, and removes that directory and no other, unless --keep is
+# given.
+#
+# The comparison is tests/mom_block/compare.rs of capsaicin-verilog-a-devices,
+# compiled against the crate. CI runs --check in .github/workflows/oracle.yml.
+#
+#   CAPSAICIN_ORACLE_HOME   where the crate is written (default ~/.cache/capsaicin/oracle)
+
+set -euo pipefail
+
+SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+ROOT=$(cd "$SELF_DIR/../.." && pwd -P)
+OSDI=$SELF_DIR/osdi
+PIN_FILE=$SELF_DIR/osdi.lock
+CONSTANTS=$SELF_DIR/include/constants.vams
+COMMAND=tools/oracle/mom-device
+MODULES='cap_cmomi cap_cmomf'
+ORACLE_HOME=${CAPSAICIN_ORACLE_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/capsaicin/oracle}
+COMPARE=$ROOT/capsaicin-verilog-a-devices/tests/mom_block/compare.rs
+
+die() { printf 'mom-device: %s\n' "$*" >&2; exit 1; }
+log() { printf 'mom-device: %s\n' "$*" >&2; }
+usage() {
+  awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
+}
+
+# lock_value KEY: the value of the KEY= line of the pin file.
+lock_value() {
+  local v
+  v=$(sed -n "s/^$1=//p" "$PIN_FILE") || die "cannot read $PIN_FILE"
+  v=${v%%$'\n'*}
+  [ -n "$v" ] || die "$PIN_FILE has no $1= line"
+  printf '%s\n' "$v"
+}
+
+# outside_repository DIR: DIR as an absolute path with its links resolved,
+# refused when it is the repository or lies inside it. Nothing is created:
+# the part of DIR that exists is resolved and the rest appended.
+outside_repository() {
+  local at=$1 rest='' real
+  case $at in /*) ;; *) at=$PWD/$at ;; esac
+  while [ ! -d "$at" ]; do
+    case ${at##*/} in
+      ..) die "$1 goes up from a directory that does not exist" ;;
+    esac
+    rest=/${at##*/}$rest
+    at=$(dirname "$at")
+  done
+  real=$(cd "$at" && pwd -P)
+  real=${real%/}$rest
+  case $real/ in
+    "$ROOT"/*) die "$1 is inside the repository: set CAPSAICIN_ORACLE_HOME outside it" ;;
+  esac
+  printf '%s\n' "$real"
+}
+
+# module_dir MODULE: the directory of the module's source in the checkout.
+module_dir() {
+  case $1 in
+    cap_cmomi) lock_value CMOMI_DIR ;;
+    cap_cmomf) lock_value CMOMF_DIR ;;
+  esac
+}
+
+# stage SOURCE-ROOT DEST: a copy of the checkout with the two standard headers
+# in include/, so that every path the compiler is given is relative.
+stage() {
+  mkdir -p "$2/include"
+  cp -R "$1/." "$2/"
+  cp "$1/$PSP_DISCIPLINE" "$2/include/disciplines.vams"
+  cp "$CONSTANTS" "$2/include/constants.vams"
+}
+
+# generate STAGE MODULE: write the block of MODULE to standard output. The
+# emitter's standard error is kept in $WORK/emit.err and must be empty: a
+# diagnostic or a refusal names a construct the compiler does not lower.
+generate() {
+  local file
+  file=$(module_dir "$2")/$2.va
+  (
+    cd "$1"
+    cargo run --quiet --manifest-path "$ROOT/Cargo.toml" -p capsaicin-verilog-a --example emit -- \
+      -Iinclude --repository "$PSP_REPO" --revision "$PSP_REF" --command "$COMMAND" \
+      --module "$2" "$file" 2>"$WORK/emit.err" \
+      | rustfmt --edition 2021 --config-path "$CRATE/rustfmt.toml"
+  )
+}
+
+# write_crate: the crate that holds the blocks, without the blocks themselves,
+# in a new directory.
+write_crate() {
+  mkdir -p "$ORACLE_HOME"
+  CRATE=$(mktemp -d "$ORACLE_HOME/mom-device.XXXXXX")
+  mkdir -p "$CRATE/src" "$CRATE/tests"
+  : >"$CRATE/rustfmt.toml"
+  cat >"$CRATE/Cargo.toml" <<EOF
+[workspace]
+[package]
+name = "mom-device"
+version = "0.0.0"
+edition = "2021"
+publish = false
+[dependencies]
+capsaicin = { path = "$ROOT/capsaicin" }
+capsaicin-verilog-a = { path = "$ROOT/capsaicin-verilog-a" }
+capsaicin-verilog-a-devices = { path = "$ROOT/capsaicin-verilog-a-devices" }
+[profile.dev]
+debug = 0
+[profile.test]
+debug = 0
+# The blocks' identifiers are the sources' parameter names, in either case.
+[lints.rust]
+non_snake_case = "allow"
+EOF
+  # The dependency versions are the repository's own.
+  cp "$ROOT/Cargo.lock" "$CRATE/Cargo.lock"
+  printf 'pub mod cap_cmomf;\npub mod cap_cmomi;\npub use capsaicin_verilog_a_devices::support;\n' \
+    >"$CRATE/src/lib.rs"
+  cp "$COMPARE" "$CRATE/tests/compare.rs"
+}
+
+# compare: build the crate and run the comparison, printing what each check
+# measured.
+compare() {
+  (
+    cd "$CRATE"
+    export CARGO_TARGET_DIR="$CRATE/target" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+    export CAPSAICIN_MOM_REPO="$ROOT"
+    cargo test --test compare -- --nocapture
+  )
+}
+
+# check_module MODULE: the contract of one generated block.
+check_module() {
+  local block=$CRATE/src/$1.rs header want file line missing
+  generate "$WORK/elsewhere-stage" "$1" >"$WORK/second.rs"
+  cmp -s "$block" "$WORK/second.rs" || die "$1: a checkout in another directory gives other bytes"
+  log "ok      $1: a checkout in another directory gives the same bytes"
+
+  header=$(awk '/^#!\[allow/ { exit } { print }' "$block")
+  for want in "of \`$PSP_REPO\` at" "\`$PSP_REF\`" "\`$COMMAND\` writes it again" \
+    'Copyright 2026 IHP PDK Authors' 'Apache License, Version 2.0'; do
+    case $header in
+      *"$want"*) ;;
+      *) die "$1: '$want' is not in the header" ;;
+    esac
+  done
+  log "ok      $1: the header names the source, the command, the copyright and the licence"
+
+  # The notice block each file read opens with, line by line.
+  for file in "$SOURCE/$(module_dir "$1")/$1.va" "$SOURCE/$PSP_DISCIPLINE" "$CONSTANTS"; do
+    awk 'NF == 0 { next } !/^\/\// { exit } { sub(/[ \t\r]+$/, ""); print }' "$file" >"$WORK/notices"
+    [ "$(wc -l <"$WORK/notices")" -ge 3 ] || die "$file opens with no notice to carry"
+    missing=$(while IFS= read -r line; do
+      case $header in *"//! $line"*) ;; *) printf '%s\n' "$line" ;; esac
+    done <"$WORK/notices")
+    [ -z "$missing" ] || die "$1: the header does not carry the notices of $file: $missing"
+  done
+  log "ok      $1: the header carries the notices of the files read"
+}
+
+CHECK=0
+KEEP=0
+for argument in "$@"; do
+  case $argument in
+    -h|--help) usage; exit 0 ;;
+    --check) CHECK=1 ;;
+    --keep) KEEP=1 ;;
+    *) usage >&2; die "unknown argument '$argument'" ;;
+  esac
+done
+[ -f "$COMPARE" ] || die "$COMPARE is missing"
+[ -f "$CONSTANTS" ] || die "$CONSTANTS is missing"
+command -v cargo >/dev/null 2>&1 || die "cargo is not on PATH: https://rustup.rs"
+command -v rustfmt >/dev/null 2>&1 || die "rustfmt is not on PATH: rustup component add rustfmt"
+
+PSP_REPO=$(lock_value PSP_REPO)
+PSP_REF=$(lock_value PSP_REF)
+PSP_DISCIPLINE=$(lock_value PSP_DISCIPLINE)
+
+# Before anything is written, by this script or by osdi.
+ORACLE_HOME=$(outside_repository "$ORACLE_HOME")
+export CAPSAICIN_ORACLE_HOME=$ORACLE_HOME
+
+# CRATE is set only once this run has created it.
+CRATE=''
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/mom-device.XXXXXX")
+# shellcheck disable=SC2317 # run by the trap
+cleanup() {
+  rm -rf "${WORK:?}"
+  if [ -n "$CRATE" ] && [ "$KEEP" != 1 ]; then rm -rf "${CRATE:?}"; fi
+}
+trap cleanup EXIT
+
+SOURCE=$("$OSDI" --source)
+write_crate
+stage "$SOURCE" "$WORK/stage"
+for module in $MODULES; do
+  log "generating $module from $PSP_REPO at $PSP_REF"
+  generate "$WORK/stage" "$module" >"$CRATE/src/$module.rs"
+  [ -s "$CRATE/src/$module.rs" ] || die "the emitter wrote nothing: $(cat "$WORK/emit.err")"
+  [ ! -s "$WORK/emit.err" ] || die "the emitter reported: $(cat "$WORK/emit.err")"
+  log "$module is $(wc -l <"$CRATE/src/$module.rs") lines"
+done
+
+if [ "$CHECK" = 1 ]; then
+  cp -R "$SOURCE" "$WORK/elsewhere"
+  stage "$WORK/elsewhere" "$WORK/elsewhere-stage"
+  for module in $MODULES; do check_module "$module"; done
+  # Nothing of the blocks is tracked: the Rust is derived from the sources.
+  tracked=$(git -C "$ROOT" ls-files -- '*cap_cmom*.rs')
+  [ -z "$tracked" ] || die "the repository tracks $tracked"
+  log "ok      no generated MoM block is tracked in the repository"
+fi
+
+log "compiling the blocks with their comparison"
+if compare; then status=0; else status=$?; fi
+
+if [ "$KEEP" = 1 ]; then
+  log "the crate is kept at $CRATE"
+fi
+exit "$status"
