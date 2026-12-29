@@ -45,7 +45,9 @@ use std::fmt;
 
 use crate::mna::{Assembly, Complex, Matrix, GROUND, NO_SLOT};
 
-use super::block::{gather, predict_currents, Block, Charges, Linearized, Placed};
+use super::block::{
+    current_rounding, gather, predict_currents, Block, Charges, Linearized, Placed,
+};
 use super::schedule::{GminSchedule, SourceSchedule};
 use super::solver::{DenseLu, LinearSolver, Singular};
 use super::tolerance::within;
@@ -729,7 +731,8 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                             group.predicted[row * lanes + lane],
                             self.options.reltol,
                             self.options
-                                .residual_tolerance(row >= group.placed.first_flow()),
+                                .residual_tolerance(row >= group.placed.first_flow())
+                                + current_rounding(output, &group.expansion, row, lane),
                         );
                     }
                     let node = group.placed.node(lane, row);

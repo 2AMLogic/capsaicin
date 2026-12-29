@@ -20,7 +20,7 @@
 //! place. Intermediate points are staged in separate buffers.
 
 use crate::mna::NO_SLOT;
-use crate::newton::block::{gather, predict_currents, Placed};
+use crate::newton::block::{current_rounding, gather, predict_currents, Placed};
 use crate::newton::tolerance::within;
 use crate::newton::{Options, Reason};
 use crate::solver::{FactorizeError, SparseLu};
@@ -282,7 +282,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                             group.predicted[row * lanes + lane],
                             self.newton_options.reltol,
                             self.newton_options
-                                .residual_tolerance(row >= group.placed.first_flow()),
+                                .residual_tolerance(row >= group.placed.first_flow())
+                                + current_rounding(output, &group.expansion, row, lane),
                         );
                     }
                     let node = group.placed.node(lane, row);

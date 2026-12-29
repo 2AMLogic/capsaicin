@@ -381,7 +381,7 @@ the compiler from `osdi --compiler` and the simulator from
 The x86-64 `models` job runs the default command. The resistor decks
 check current, differential conductance and temperature rise. The MOSVAR
 decks check DC source currents, complex admittance, capacitance and a
-Gear-2 voltage ramp. Both blocks also undergo a bitwise comparison of a
+Gear-2 voltage ramp in each direction. Both blocks also undergo a bitwise comparison of a
 mixed multi-instance evaluation with its singleton evaluations.
 
 | Measurement on 2026-12-29 | Host | Simulation threads | ngspice | openvaf-r |

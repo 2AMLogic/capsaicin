@@ -37,11 +37,23 @@ The iteration stops when the update meets the oracle's criterion
 |---|---|---|---|
 | Node voltage | the update is within the tolerance | `reltol` = 1e-3 | `vntol` = 1e-6 V |
 | Branch current | the same | `reltol` | `abstol` = 1e-12 A |
-| Device current | the tangent's prediction at the candidate is within tolerance of the previous current, and the device's actual current there is within tolerance of that prediction | `reltol` | `abstol` |
+| Device current | the tangent's prediction at the candidate is within tolerance of the previous current, and the device's actual current there is within tolerance of that prediction | `reltol` | `abstol`, plus the current's rounding (below) |
 
 The relative tolerance is taken of the larger of the two magnitudes. The
 iteration also refuses to call an iterate converged when a limiter changed
 a voltage in that iteration: the expansion point was then not the solution.
+
+The current of row `i` is a function of voltages held in `f64`, so it
+cannot be resolved below what their rounding moves it by. Both halves of
+the device-current test add `4 eps sum_j |g_ij v_j|` to `abstol`, `eps`
+the machine epsilon: one unit each for the voltage, its difference from
+the accepted point, the product and the update. It is negligible until a
+conductance is very large. A node with a time constant `tau` under a
+step `h` has the companion conductance of order `tau/h`: 1e9 S for
+0.1 s and 0.2 ns, where one rounding of 0.07 V moves the current by about
+1e-8 A, above `abstol` = 1e-12 A. A shorter step raises the conductance,
+so without the allowance the controller cuts the step without ever
+passing ([#589](https://github.com/2AMLogic/capsaicin/issues/589)).
 One solve takes at most `itl1` = 100 iterations. A solve allocates nothing
 (`capsaicin/tests/newton_no_alloc.rs`).
 

@@ -1255,8 +1255,9 @@ arguments. All runs use −40, 27 and 125 °C.
   gate admittance and parallel capacitance (`Im(Y)/(2πf)`) are checked
   at −2, −0.5, 0, 0.5 and 2 V, once per frequency decade from 1 MHz to
   10 GHz. The transient integrates the internal nodes and charges with
-  Gear-2 for a +2 to −2 V gate ramp over 200 ns. The two time grids are
-  independently interpolated at 10 ns intervals from 10 through 190 ns.
+  Gear-2 for a +2 to −2 V and a −2 to +2 V gate ramp over 200 ns. The two
+  time grids are independently interpolated at 10 ns intervals from 10
+  through 200 ns.
 - **Batching.** Each mixed lane's currents, charges, conductances and
   capacitances match the corresponding singleton bit for bit, including
   the two end-resistance modes and both thermal-port connection settings.
@@ -1266,7 +1267,7 @@ The table gives the largest absolute difference from the live oracle on
 thread, pinned ngspice 47 and openvaf-r v24.0.2mob. A value passes when
 its absolute difference is at most `absolute + relative × |reference|`.
 The command rejects a 1% perturbation of the resistor conductance and
-checks the live oracle against the [690 committed references](../tools/oracle/expected/sg13-passives.tsv).
+checks the live oracle against the [816 committed references](../tools/oracle/expected/sg13-passives.tsv).
 
 | Observable | Absolute allowance | Relative allowance | Maximum absolute difference |
 |---|---:|---:|---:|
@@ -1280,13 +1281,19 @@ checks the live oracle against the [690 committed references](../tools/oracle/ex
 | Parallel capacitance (F) | 1e-28 | 1e-9 | 7.58e-29 |
 | Ramp current (A) | 1e-12 | 5e-4 | 1.64e-10 |
 
+The ascending ramp was added to the command and its expected values
+recorded on an Intel Xeon Platinum 8488C, Linux x86-64, with the same
+pins and one simulation thread; the maxima above did not change.
+
 The low-frequency real admittance approaches the roundoff of the gate
 current through the milliohm series resistance. The ramp compares the
 total source current, including the block conductance supplied by
-`TransientAnalysis` (#586). The ascending ramp starting from a −2 V DC
-equilibrium reached the transient iteration limit for the larger device
-at −40 °C. The measured ramp starts at the +2 V equilibrium.
-[Issue #589](https://github.com/2AMLogic/capsaicin/issues/589) gives the ascending-ramp reproducer.
+`TransientAnalysis` (#586). The ascending ramp of the larger device at
+−40 °C needs the current test's
+[rounding allowance](newton.md): MOSVAR delays its inversion charge
+through an internal node with `tau` = 0.1 s, whose companion conductance
+`tau/h` is about 1e9 S at these steps
+([#589](https://github.com/2AMLogic/capsaicin/issues/589)).
 
 **Status, 2026-12-28 (#549).** The same front end reads `r3_cmc.va` and
 `mosvar.va` of the same revision, at

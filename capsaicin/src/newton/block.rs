@@ -774,6 +774,25 @@ pub(crate) fn gather(x: &[f64], nodes: &[u32], terminals: usize, lanes: usize, o
     }
 }
 
+/// The rounding errors, in units of the machine epsilon, that the current
+/// test allows for in [`current_rounding`]: the voltage, its difference
+/// from the accepted point, the product and the update each round once.
+const CURRENT_ROUNDING: f64 = 4.0;
+
+/// How far the current into `row` of instance `lane` moves when the
+/// voltages `v`, `[terminal][instance]`, move by their own rounding:
+/// `4 eps sum_j |g_ij v_j|`. No iterate resolves the current more finely,
+/// so the current test adds this to its absolute tolerance. It matters
+/// where a conductance is very large, such as the companion `a0 C` of a
+/// node with a long time constant under a short step.
+pub(crate) fn current_rounding(output: &Linearized, v: &[f64], row: usize, lane: usize) -> f64 {
+    let lanes = output.lanes();
+    let scale: f64 = (0..output.terminals())
+        .map(|col| (output.conductance(row, col, lane) * v[col * lanes + lane]).abs())
+        .sum();
+    CURRENT_ROUNDING * f64::EPSILON * scale
+}
+
 /// Check how far the old tangent `output` moves each current from the
 /// expansion point `expansion` to the candidate `present`, both
 /// `[terminal][instance]`: the prediction is saved to `predicted` for
@@ -799,7 +818,8 @@ pub(crate) fn predict_currents(
                 current += output.conductance(row, col, lane) * (present[index] - expansion[index]);
             }
             predicted[row * lanes + lane] = current;
-            let absolute = options.residual_tolerance(row >= terminals - flows);
+            let absolute = options.residual_tolerance(row >= terminals - flows)
+                + current_rounding(output, present, row, lane);
             if !super::tolerance::within(current, old, options.reltol, absolute) {
                 return false;
             }
