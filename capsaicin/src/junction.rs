@@ -58,13 +58,15 @@ impl Depletion {
 pub(crate) struct Potential {
     pub tnom: f64,
     pub kelvin: f64,
+    /// The band gap at 0 K that `gap1` and `gap2` lower, eV.
+    pub gap_at_zero: f64,
     pub gap1: f64,
     pub gap2: f64,
 }
 
 impl Potential {
     fn shift(&self, t: f64) -> f64 {
-        let gap = 1.16 - self.gap1 * t * t / (t + self.gap2);
+        let gap = self.gap_at_zero - self.gap1 * t * t / (t + self.gap2);
         -2.0 * thermal(t)
             * (1.5 * (t / REFERENCE).ln()
                 + CHARGE

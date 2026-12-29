@@ -80,13 +80,14 @@ fn series_floor(deck: &Deck, lane: usize, volts: f64) -> Option<f64> {
 /// `dK/dv` to be `-m u s^(m-1)`; the derivative is `-(m / vj) u s^(m/2-1)`.
 /// Its diffusion capacitance is `tt` times its conductance.
 ///
-/// Written for what the recombination decks use: `tlev` 0 or 1, `tnom` 27 C,
-/// no `tm1`, no drawn geometry, and no sidewall current under a forward knee.
+/// Written for what the recombination decks use: `tlev` 0 or 2, `tnom` 27 C,
+/// the temperature on the instance, no `tm1`, no drawn geometry, and no
+/// sidewall current under a forward knee.
 fn oracle_excess(deck: &Deck, lane: usize, v: f64, current: f64) -> Option<(f64, f64)> {
     let (model, instance) = &deck.lanes[lane];
     let isr = model.get("isr").filter(|&isr| isr > 0.0)?;
     let value = |name: &str, default: f64| model.get(name).unwrap_or(default);
-    assert!(value("tlev", 0.0) < 2.0 && value("tnom", 27.0) == 27.0);
+    assert!(value("tnom", 27.0) == 27.0);
     assert!(model.get("tm1").is_none() && instance.get("w").is_none());
     let thermal = |t: f64| 1.38064852e-23 * t / 1.6021766208e-19;
     let tnom = 300.15;
@@ -98,14 +99,23 @@ fn oracle_excess(deck: &Deck, lane: usize, v: f64, current: f64) -> Option<(f64,
     let area = instance.get("area").or(model.get("area")).unwrap_or(1.0)
         * instance.get("m").unwrap_or(1.0);
     let nr = value("nr", 2.0);
-    let eg = value("eg", 1.11);
-    let log_factor = eg / thermal(tnom) - eg / vt + value("xti", 3.0) * (t / tnom).ln();
+    // The band gap of the potential law, and of `isr` at `tlev = 2`.
+    let tlev2 = value("tlev", 0.0) == 2.0;
+    let (e0, gap1, gap2) = if tlev2 {
+        let gap1 = value("gap1", 7.02e-4);
+        (value("eg", 1.16), gap1, value("gap2", 1108.0))
+    } else {
+        (1.16, 7.02e-4, 1108.0)
+    };
+    let gap = |t: f64| e0 - gap1 * t * t / (t + gap2);
+    let activation = |t: f64| if tlev2 { gap(t) } else { value("eg", 1.11) };
+    let log_factor =
+        activation(tnom) / thermal(tnom) - activation(t) / vt + value("xti", 3.0) * (t / tnom).ln();
     let isr = isr * area * (log_factor / nr).exp();
     let m = value("m", 0.5);
     let mut vj = value("vj", 1.0);
     if value("tlevc", 0.0) == 0.0 {
         // Eq. 7.12 from 300.15 K.
-        let gap = |t: f64| 1.16 - 7.02e-4 * t * t / (t + 1108.0);
         vj = vj * t / tnom - vt * (3.0 * (t / tnom).ln() + gap(tnom) / thermal(tnom) - gap(t) / vt);
     }
     let u = 1.0 - v / vj;

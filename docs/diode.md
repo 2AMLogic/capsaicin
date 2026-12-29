@@ -51,7 +51,7 @@ Anything not listed is refused with `DiodeError`, never ignored.
 | `xtitun`, `keg` | 3, 1 | Tunnelling temperature exponent and gap factor |
 | `rsw` | none | [Sidewall series resistance](#sidewall-resistance), divided by the perimeter |
 | `kf`, `af` | 0, 1 | Flicker noise: accepted, no effect on DC, AC or transient |
-| `tnom` (`tref`), `eg`, `xti` | circuit, 1.11, 3 | Temperature of the card, gap, exponent |
+| `tnom` (`tref`), `eg`, `xti` | circuit, 1.11 (1.16 at `tlev = 2`), 3 | Temperature of the card, gap, exponent |
 | `trs` (`trs1`), `trs2`, `ttt1`, `ttt2`, `tm1`, `tm2`, `tcv` (`tbv1`) | 0 | Temperature coefficients |
 | `tlev`, `tlevc` | 0 | Temperature equation selectors: `tlev` 0, 1, 2; `tlevc` 0, 1 |
 | `gap1`, `gap2` | 7.02e-4, 1108 | Band gap law of `tlev = 2` |
@@ -106,10 +106,15 @@ even where the exponent reads `n`.
 circuit's.
 
 - `I_s` follows eqs. 7.9 to 7.11 with a constant `eg`. At `tlev = 2` the gap
-  at each temperature is `1.16 - gap1 T^2 / (T + gap2)` and `eg` is not read.
+  at each temperature is `E0 - gap1 T^2 / (T + gap2)`, where `E0` is the
+  card's `eg`, or 1.16 eV without one (not the 1.11 of the other `tlev`).
+  `isr` and `jtun` ([below](#recombination)) move with the same gap.
 - `tlevc = 0`: eq. 7.12 is applied from 300.15 K. The potential at 300.15 K
   is found by inverting it at `T_nom`, with the band gap at 300.15 K equal to
-  1.1150877 eV. The capacitance is scaled by
+  1.1150877 eV. The band gap at `T` and `T_nom` in eq. 7.12 is
+  `E0 - gap1 T^2 / (T + gap2)`; `E0` is 1.16 eV, except that at `tlev = 2` a
+  given `eg` replaces it (the gap at 300.15 K stays). The capacitance is
+  scaled by
   `F(T, VJ(T)) / F(T_nom, VJ)`, where
   `F(t, v) = 1 + M (4e-4 (t - 300.15) - (v / VJ(300.15) - 1))`.
 - `tlevc = 1`: `CJ (1 + cta (T - 300.15))` and `VJ - tpb (T - 300.15)`,
@@ -229,6 +234,7 @@ angstroms; the oracle takes the default as 1e4 metres, so without `xom` or
 | `dc_breakdown`, `level3_breakdown` | Breakdown at both levels |
 | `dc_temp_cold`, `_nominal`, `_hot` | -40, 27 and 125 C, `tnom`, `tlev`, `temp`, `dtemp` |
 | `cv_cold`, `_nominal`, `_hot` | Depletion and diffusion capacitance, `tlevc` |
+| `eg_tlev2_cold`, `_hot` | `eg` at `tlev = 2`: current (`isr` and `jtun` included) and capacitance |
 | `level3` | Drawn geometry and overlap capacitance |
 | `tran_rectifier`, `_ringdown`, `_clamp` | Transient, trapezoidal and Gear-2 |
 | `pdk_sky130`, `pdk_gf180mcu`, `pdk_sg13g2` | One pinned card of each PDK |
