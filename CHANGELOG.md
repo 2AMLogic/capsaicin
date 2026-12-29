@@ -13,6 +13,10 @@ changed, and why it matters. The format is set out in
   operating point, AC and transient analyses, checked against ngspice. It
   comes with `Limiter::Breakdown`, which limits a junction into reverse
   breakdown ([`docs/diode.md`](docs/diode.md), #585).
+- The IHP SG13G2 MoM capacitors, `cap_cmomi` and `cap_cmomf`, are compiled for
+  the ngspice oracle, and `tools/oracle/mom-device` generates their Rust blocks
+  from the pinned PDK sources and checks them against ngspice in DC, AC and
+  transient (#568).
 - `tools/oracle/sg13-passives` checks the generated SG13G2 resistor and
   MOS varactor blocks against pinned ngspice, including resistor
   self-heating, varactor admittance and ramp current (#588).
@@ -76,6 +80,8 @@ changed, and why it matters. The format is set out in
 
 ### Fixed
 
+- `tools/oracle/test-osdi.sh --record` preserves the expected files if the
+  oracle returns incomplete, duplicate or nonfinite samples (#583).
 - The block of a large Verilog-A module, such as PSP's, builds with debug
   information and optimized: the emitter writes a long `evaluate` and
   `evaluate_charge` as several methods, where rustc overflowed its stack or

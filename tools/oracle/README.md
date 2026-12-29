@@ -113,8 +113,9 @@ because the pinned model compiler publishes no Linux arm64 binary. The job
 installs the models on every run because they take under a minute to compile.
 Then it installs the toolchain and runs `tools/oracle/psp-device --check`
 ([below](#the-psp-block)), once the oracle has confirmed the expected file
-the block is held to. `capsaicin/tests/ci_workflow.rs` holds the job to the
-order of those steps and to the cache it shares.
+the block is held to. Last it runs `tools/oracle/mom-device --check`
+([below](#the-mom-capacitor-blocks)). `capsaicin/tests/ci_workflow.rs` holds
+the job to the order of those steps and to the cache it shares.
 
 [`.github/workflows/netlist.yml`](../../.github/workflows/netlist.yml) and
 [`.github/workflows/corpus.yml`](../../.github/workflows/corpus.yml) restore
@@ -172,6 +173,7 @@ the way the simulator is, and a deck loads one by path with `pre_osdi`.
 tools/oracle/osdi --version        # install if needed; report what was resolved
 tools/oracle/osdi --path psp103    # path of the verified PSP model
 tools/oracle/osdi --path bsimcmg   # path of the verified BSIM-CMG model
+tools/oracle/osdi --path cap_cmomi # likewise cap_cmomf, the MoM capacitors
 tools/oracle/osdi --source         # the PSP source at its pin, fetched if needed
 ```
 
@@ -256,7 +258,7 @@ this repository exercises that path.
 ### The decks
 
 [`decks/psp103.sp.in`](decks/psp103.sp.in) and
-[`decks/bsimcmg.sp.in`](decks/bsimcmg.sp.in) are the two oracle decks.
+[`decks/bsimcmg.sp.in`](decks/bsimcmg.sp.in) are the transistor oracle decks.
 Each is a template with one placeholder, `@PSP103_OSDI@` or
 `@BSIMCMG_OSDI@`, for the path `--path` prints: a deck loads a compiled
 model by path, and the wrapper's `-n` keeps every `.spiceinit` out of a
@@ -273,9 +275,14 @@ index and the current in amperes, with the tolerance and the floor they
 are checked within.
 
 ```sh
-tools/oracle/test-osdi.sh            # both decks against their expected files
-tools/oracle/test-osdi.sh --record   # the expected files, rewritten from the oracle
+tools/oracle/test-osdi.sh            # the four decks against their expected files
+tools/oracle/test-osdi.sh --record   # validate and rewrite the expected files from the oracle
 ```
+
+Each deck must produce every required vector and sample index exactly once,
+with finite values. The recording command validates the sample sets before
+building candidate reference files and replaces the previous files only
+after the checks pass.
 
 **Tolerance and floor.** A current is checked within `reltol` of the
 expected one. A current below `floor` on both sides is not judged: the
@@ -358,6 +365,30 @@ it saw; [`docs/verilog-a.md`](../../docs/verilog-a.md) records one run.
 `matrix.rs` beside it holds the block to
 [`expected/psp103-matrix.txt`](expected/psp103-matrix.txt).
 Nothing is timed, so the comparison makes no speed claim.
+
+## The MoM capacitor blocks
+
+`tools/oracle/osdi` also compiles `cap_cmomi` and `cap_cmomf`, the two SG13G2
+MoM capacitors, from the same PDK revision as PSP (`CMOMI_DIR` and
+`CMOMF_DIR` of [`osdi.lock`](osdi.lock)); `--path cap_cmomi` and
+`--path cap_cmomf` print the models. [`mom-device`](mom-device) generates their
+blocks with capsaicin's own compiler and holds them to the oracle, as
+`psp-device` does for PSP:
+
+```sh
+tools/oracle/mom-device            # generate, compile and compare
+tools/oracle/mom-device --check    # and first check the command's own contract
+tools/oracle/mom-device --keep     # leave the crate in place, and print where
+```
+
+[`decks/cap_cmomi.sp.in`](decks/cap_cmomi.sp.in) and
+[`decks/cap_cmomf.sp.in`](decks/cap_cmomf.sp.in) run DC, six AC frequencies
+and a transient ramp; `test-osdi.sh` holds the oracle to their expected files
+within `reltol` 1e-9 and a floor of 1e-16, with 61 transient samples per
+vector. The tolerances the blocks are held within, and what was measured, are in
+[`docs/verilog-a.md`](../../docs/verilog-a.md), "The MoM capacitor blocks".
+[`include/constants.vams`](include/constants.vams) is this repository's own
+stand-in for the standard header the PDK does not ship.
 
 ## SG13G2 resistor and varactor blocks
 
