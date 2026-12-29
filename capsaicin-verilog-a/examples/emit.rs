@@ -225,20 +225,29 @@ fn configure(config: &mut Config, argument: &str) {
     }
 }
 
-/// The notices of every file the preprocessor read, each once, in the order
-/// it read them: the block of `//` lines a file opens with, after any blank
-/// lines, its trailing blanks removed; a file that opens with anything else
-/// adds none.
+/// All comment text preceding the first directive or token. A licence may
+/// follow a version line in a separate block comment.
+fn leading_notice(text: &str) -> &str {
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    let mut rest = text;
+    loop {
+        if rest.starts_with("//") {
+            rest = rest.split_once('\n').map_or("", |(_, tail)| tail);
+        } else if let Some(body) = rest.strip_prefix("/*") {
+            rest = body.split_once("*/").map_or("", |(_, tail)| tail);
+        } else {
+            return text[..text.len() - rest.len()].trim_end();
+        }
+        rest = rest.trim_start();
+    }
+}
+
+/// The opening notices, once each, in the order the preprocessor read them.
 fn notices(sources: &SourceMap) -> Vec<String> {
     let mut blocks: Vec<Vec<String>> = Vec::new();
     for file in sources.files() {
-        let block: Vec<String> = file
-            .text
-            .strip_prefix('\u{feff}')
-            .unwrap_or(&file.text)
+        let block: Vec<String> = leading_notice(&file.text)
             .lines()
-            .skip_while(|line| line.trim().is_empty())
-            .take_while(|line| line.starts_with("//"))
             .map(|line| line.trim_end().to_owned())
             .collect();
         if !block.is_empty() && !blocks.contains(&block) {
@@ -246,4 +255,29 @@ fn notices(sources: &SourceMap) -> Vec<String> {
         }
     }
     blocks.into_iter().flatten().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinned_header_carries_each_leading_notice_including_block_comments() {
+        let mut sources = SourceMap::new();
+        let fixture = "\u{feff}// Model 1\r\n\n/* Attribution\n   and conditions. */\n\n/* Credit */ module m(); endmodule";
+        sources.add("device.va", fixture.into());
+        sources.add("include.va", fixture.into());
+        sources.add("bare.va", "module untouched(); endmodule".into());
+        assert_eq!(
+            notices(&sources),
+            [
+                "// Model 1",
+                "",
+                "/* Attribution",
+                "   and conditions. */",
+                "",
+                "/* Credit */"
+            ]
+        );
+    }
 }

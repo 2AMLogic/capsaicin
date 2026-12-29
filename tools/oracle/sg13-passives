@@ -1,0 +1,457 @@
+#!/usr/bin/env python3
+"""Compare the generated SG13G2 R3_CMC and MOSVAR blocks with pinned ngspice."""
+
+import argparse
+import itertools
+import math
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+VA = Path("ihp-sg13g2/libs.tech/verilog-a")
+MODELS = VA.parent / "ngspice/models"
+MODULES = ("r3_cmc", "mosvar")
+INPUTS = [VA / m for m in MODULES] + [
+    MODELS / f
+    for f in (
+        "cornerRES.lib",
+        "resistors_mod.lib",
+        "resistors_stat.lib",
+        "sg13g2_svaricaphv_mod.lib",
+    )
+]
+RESISTORS = ("rsil", "rhigh", "rhigh-v", "rppd")
+CASES = (*RESISTORS, "small", "large")
+TEMPS = (-40, 27, 125)
+TEMPLATES = HERE / "decks"
+EXPECTED = HERE / "expected/sg13-passives.tsv"
+COMPARE = ROOT / "capsaicin-verilog-a-devices/tests/sg13_passives/compare.rs"
+
+
+def output(*cmd, **kwargs):
+    return subprocess.check_output(cmd, text=True, **kwargs).strip()
+
+
+def pin(work, checkout):
+    """Both compilers see only regular files matching blobs in the pinned tree."""
+    lock = dict(
+        line.split("=", 1)
+        for line in (HERE / "osdi.lock").read_text().splitlines()
+        if line and not line.startswith("#")
+    )
+    repo, rev = lock["PSP_REPO"], lock["PSP_REF"]
+    if not re.fullmatch("[0-9a-f]{40}", rev):
+        raise ValueError("the IHP revision must be a full commit SHA")
+    if checkout is None:
+        checkout = work / "checkout"
+        subprocess.run(["git", "init", "-q", checkout], check=True)
+        output(
+            "git",
+            "-C",
+            checkout,
+            "sparse-checkout",
+            "set",
+            "--no-cone",
+            *("/" + str(p) for p in INPUTS),
+        )
+        output(
+            "git",
+            "-C",
+            checkout,
+            "fetch",
+            "-q",
+            "--depth=1",
+            "--filter=blob:none",
+            f"https://github.com/{repo}.git",
+            rev,
+        )
+        output("git", "-C", checkout, "checkout", "-q", "--detach", "FETCH_HEAD")
+    git = ["git", "--no-replace-objects", "-C", checkout]
+    actual = output(*git, "rev-parse", "HEAD")
+    if actual != rev:
+        raise ValueError(f"{checkout} is at {actual}, expected {rev}")
+    source = work / "source"
+    for line in output(*git, "ls-tree", "-r", rev, "--", *INPUTS).splitlines():
+        meta, name = line.split("\t")
+        mode, kind, digest = meta.split()
+        src, dest = checkout / name, source / name
+        if mode not in ("100644", "100755") or kind != "blob" or src.is_symlink():
+            raise ValueError(f"expected a regular source file: {name}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dest)
+        if output(*git, "hash-object", "--no-filters", dest) != digest:
+            raise ValueError(f"{name} differs from {rev}")
+    return source, repo, rev
+
+
+def generate(work, source, repo, rev):
+    compiler = output(HERE / "osdi", "--compiler")
+    crate = work / "block"
+    src = crate / "src"
+    src.mkdir(parents=True)
+    deps = ("capsaicin", "capsaicin-verilog-a-devices")
+    (crate / "Cargo.toml").write_text(
+        '[workspace]\n[package]\nname="sg13-passives"\nversion="0.0.0"\nedition="2021"\n'
+        "publish=false\n[dependencies]\n"
+        + "".join(f'{d} = {{ path = "{ROOT / d}" }}\n' for d in deps)
+    )
+    shutil.copyfile(ROOT / "Cargo.lock", crate / "Cargo.lock")
+    shutil.copyfile(COMPARE, src / "main.rs")
+    (crate / "rustfmt.toml").touch()
+    for model in MODULES:
+        va = VA / model / (model + ".va")
+        subprocess.run(
+            [
+                compiler,
+                "--target_cpu",
+                "generic",
+                "-I",
+                VA / "mosvar",
+                "-o",
+                work / (model + ".osdi"),
+                va,
+            ],
+            cwd=source,
+            check=True,
+        )
+        notices = []
+        if model == "r3_cmc":
+            for name in ("LICENSE.txt", "NOTICE.txt"):
+                notices += ["--notice", VA / model / name]
+        dest = src / (model + ".rs")
+        with dest.open("w") as rust:
+            subprocess.run(
+                [
+                    "cargo",
+                    "run",
+                    "-q",
+                    "--manifest-path",
+                    ROOT / "Cargo.toml",
+                    "-p",
+                    "capsaicin-verilog-a",
+                    "--example",
+                    "emit",
+                    "--",
+                    "-I" + str(VA / "mosvar"),
+                    "--repository",
+                    repo,
+                    "--revision",
+                    rev,
+                    "--command",
+                    "tools/oracle/sg13-passives",
+                    *notices,
+                    "--module",
+                    model,
+                    va,
+                ],
+                cwd=source,
+                stdout=rust,
+                check=True,
+            )
+        subprocess.run(
+            [
+                "rustfmt",
+                "--edition",
+                "2021",
+                "--config-path",
+                crate / "rustfmt.toml",
+                dest,
+            ],
+            check=True,
+        )
+        header = dest.read_text().split("#![allow", 1)[0]
+        required = (
+            [
+                "Educational Community License",
+                "Apache License",
+                "Copyright (c) 2020",
+                "IHP Open PDK Authors",
+                "Silicon Integration Initiative's Compact Model Coalition",
+            ]
+            if model == "r3_cmc"
+            else [
+                "Arizona State University",
+                "Freescale Semiconductor",
+                "Silicon Integration Initiative",
+                "acknowledge developers",
+                "reproduce any copyright notice",
+            ]
+        )
+        for notice in [rev, repo, "Accellera Systems Initiative", *required]:
+            if notice not in header:
+                raise ValueError(f"missing {model} notice or provenance: {notice}")
+    subprocess.run(
+        ["cargo", "build", "-q", "--manifest-path", crate / "Cargo.toml"],
+        check=True,
+        env={
+            **os.environ,
+            "CARGO_PROFILE_DEV_DEBUG": "0",
+            "CARGO_TARGET_DIR": str(crate / "target"),
+        },
+    )
+    return crate / "target/debug/sg13-passives"
+
+
+def deck(run, template, values, ngspice):
+    text = (TEMPLATES / (template + ".sp.in")).read_text()
+    text = re.sub(r"@([A-Z0-9_]+)@", lambda m: str(values[m[1]]), text)
+    run.mkdir()
+    (run / "deck.sp").write_text(text)
+    proc = subprocess.run(
+        [ngspice, "-n", "-b", "deck.sp"],
+        cwd=run,
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    if proc.returncode or re.search(
+        r"^\s*(error|fatal)(:| on)", proc.stdout, re.IGNORECASE | re.MULTILINE
+    ):
+        raise ValueError(f"{run}/deck.sp\n{proc.stdout}")
+
+
+def cards(work, source, ngspice):
+    run = work / "expand"
+    deck(run, "sg13-passive-cards", {"MODELS": source / MODELS}, ngspice)
+    listing = (run / "cards.txt").read_text()
+    results = {}
+    for case in CASES:
+        resistor = case in RESISTORS
+        model = "r3_cmc" if resistor else "mosvar"
+        wrapper = case.removesuffix("-v")
+        card = "rmod_" + wrapper if resistor else "sg13_hv_svaricap"
+        instance = "nr1" if resistor else "nmvcap1"
+        prefix = "x" + wrapper
+
+        def params(pattern):
+            matches = re.findall(pattern + r"\s+(.+)$", listing, re.MULTILINE)
+            if len(matches) != 1:
+                raise ValueError(f"expected one {pattern} in expanded listing")
+            fields = re.sub(r"\s*=\s*", "=", matches[0]).split()
+            return dict(field.split("=") for field in fields)
+
+        inst = params(rf": n\.{prefix}\.{instance} .*? {prefix}:{card}")
+        mod = params(rf": \.model {prefix}:{card} {model}")
+        if case == "rhigh-v":
+            # Force both V=RI equations with nonzero end resistance and m>1.
+            mod["rthresh"] = "1000"
+        bindings = work / (case + ".params")
+        bindings.write_text("".join(f"{k} {v}\n" for k, v in (inst | mod).items()))
+        results[case] = {
+            "INSTANCE": " ".join(f"{k}={v}" for k, v in inst.items()),
+            "MODEL": " ".join(f"{k}={v}" for k, v in mod.items()),
+        }
+    return results
+
+
+def table(run, filename, columns):
+    rows = [
+        list(map(float, line.split()))
+        for line in (run / filename).read_text().splitlines()
+    ]
+    if not rows or any(
+        len(row) != columns or not all(map(math.isfinite, row)) for row in rows
+    ):
+        raise ValueError(f"bad table in {run / filename}")
+    return rows
+
+
+def sample(wave, t):
+    for (x, y), (xx, yy) in itertools.pairwise(wave):
+        if x <= t <= xx:
+            return y + (yy - y) * ((t - x) / (xx - x))
+    raise ValueError(f"ramp does not cover {t}")
+
+
+def oracle(work, ngspice, case, temp, bias, params):
+    run = work / f"{case}_{temp}_{bias}"
+    args = dict(params, TEMP=temp, BIAS=bias)
+    if case in RESISTORS:
+        dt = case != "rsil"
+        deck(
+            run,
+            "r3_cmc",
+            dict(args, DT="dt" if dt else "", THERMAL="v(dt)" if dt else ""),
+            ngspice,
+        )
+        [row] = table(run, "dc.txt", 3 if dt else 2)
+        [[_, slope]] = table(run, "slope.txt", 2)
+        yield "I", 0, -row[1]
+        yield "G", 0, -slope
+        if dt:
+            yield "dT", 0, row[2]
+    elif bias == "ramp":
+        deck(run, "mosvar-ramp", args, ngspice)
+        wave = table(run, "ramp.txt", 2)
+        for ns in range(10, 200, 10):
+            yield "Itran", ns, sample(wave, ns * 1e-9)
+    else:
+        deck(run, "mosvar", args, ngspice)
+        [[_, ig, ib]] = table(run, "dc.txt", 3)
+        yield "Ig", 0, ig
+        yield "Ib", 0, ib
+        ac = table(run, "ac.txt", 3)
+        if [round(r[0]) for r in ac] != [10**n for n in range(6, 11)]:
+            raise ValueError(f"unexpected frequencies in {run}/ac.txt")
+        for hz, re_y, im_y in ac:
+            yield "ReY", round(hz), re_y
+            yield "ImY", round(hz), im_y
+            yield "C", round(hz), im_y / (math.tau * hz)
+
+
+# Absolute floors (A, S, F or K as appropriate) and relative tolerances.
+TOL = {
+    "I": (1e-15, 1e-9),
+    "G": (1e-14, 1e-9),
+    "dT": (1e-10, 1e-9),
+    "Ig": (1e-12, 1e-9),
+    "Ib": (1e-14, 1e-9),
+    "ReY": (2e-12, 1e-9),
+    "ImY": (1e-16, 1e-9),
+    "C": (1e-28, 1e-9),
+    "Itran": (1e-12, 5e-4),
+}
+
+
+def compare(reference, results, title):
+    if reference.keys() != results.keys():
+        raise ValueError(
+            f"{title}: missing or unexpected bias, temperature, frequency or time"
+        )
+    worst = {}
+    for key, want in reference.items():
+        kind = key[3]
+        atol, rtol = TOL[kind]
+        got = results[key]
+        if not math.isfinite(got) or not math.isfinite(want):
+            raise ValueError(f"{key}: non-finite value")
+        delta = abs(got - want)
+        share = delta / (atol + rtol * abs(want))
+        if share > 1:
+            raise ValueError(
+                f"{title} {key}: got {got:.15g}, want {want:.15g} ({share:.3g} times tolerance)"
+            )
+        worst[kind] = max(worst.get(kind, 0), delta)
+    print(title, "maximum absolute differences:", worst, flush=True)
+
+
+def expected():
+    results = {}
+    for line in EXPECTED.read_text().splitlines():
+        if not line.startswith("#"):
+            *key, value = line.split()
+            if tuple(key) in results:
+                raise ValueError(f"duplicate expected row: {line}")
+            results[tuple(key)] = float(value)
+    return results
+
+
+def measure(work, args):
+    source, repo, rev = pin(work, args.pdk)
+    exe = generate(work, source, repo, rev)
+    ngspice = output(HERE / "ngspice", "--path")
+    inputs = cards(work, source, ngspice)
+    output(exe, "parity", cwd=work)
+    print(
+        "Mixed-lane currents, charges and both Jacobians are bit-identical.", flush=True
+    )
+    live, blocks = {}, {}
+    for case, params in inputs.items():
+        biases = (-0.1, 0.1) if case in RESISTORS else (-2, -0.5, 0, 0.5, 2, "ramp")
+        for temp in TEMPS:
+            for bias in biases:
+                prefix = (case, str(temp), str(bias))
+                for signal, point, value in oracle(
+                    work, ngspice, case, temp, bias, params
+                ):
+                    live[(*prefix, signal, str(point))] = value
+                rows = output(exe, case, str(temp), str(bias), cwd=work)
+                for row in rows.splitlines():
+                    signal, point, value = row.split()
+                    blocks[(*prefix, signal, point)] = float(value)
+
+    compare(live, blocks, "capsaicin vs ngspice")
+    perturbed = blocks.copy()
+    perturbed["rhigh", "27", "0.1", "G", "0"] *= 1.01
+    try:
+        compare(live, perturbed, "perturbation")
+    except ValueError:
+        print("A 1% perturbation of the rhigh conductance failed the comparison.")
+    else:
+        raise ValueError("perturbed rhigh conductance passed")
+
+    if args.record:
+        record(live)
+    compare(expected(), live, "ngspice vs committed")
+
+
+def record(live):
+    with tempfile.TemporaryDirectory(dir=EXPECTED.parent) as staging:
+        new = Path(staging) / EXPECTED.name
+        with new.open("w") as out:
+            print(
+                "# Pinned ngspice and openvaf-r. Recorded with tools/oracle/sg13-passives --record.",
+                file=out,
+            )
+            print(
+                "# card  temperature_C  bias_V_or_ramp  observable  Hz_or_ns_or_0  value",
+                file=out,
+            )
+            for key, value in live.items():
+                print(*key, f"{value:.16e}", sep="\t", file=out)
+        new.replace(EXPECTED)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--pdk", type=Path, help="use an existing checkout at the pinned revision"
+    )
+    parser.add_argument(
+        "--keep",
+        action="store_true",
+        help="retain the generated blocks, OSDI files and decks",
+    )
+    parser.add_argument(
+        "--record",
+        action="store_true",
+        help="refresh expected results after both engines agree",
+    )
+    args = parser.parse_args()
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    home = Path(
+        os.environ.get("CAPSAICIN_ORACLE_HOME", cache / "capsaicin/oracle")
+    ).resolve()
+    common = Path(
+        output(
+            "git", "-C", ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir"
+        )
+    )
+    if home.is_relative_to(ROOT) or (
+        common.name == ".git" and home.is_relative_to(common.parent)
+    ):
+        parser.error("set CAPSAICIN_ORACLE_HOME outside the repository")
+    home.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="sg13-passives.", dir=home))
+    os.environ.setdefault("CARGO_TARGET_DIR", str(ROOT / "target"))
+    os.environ["CARGO_TARGET_DIR"] = str(Path(os.environ["CARGO_TARGET_DIR"]).resolve())
+    try:
+        measure(work, args)
+    finally:
+        if args.keep:
+            print(f"Kept {work}", flush=True)
+        else:
+            shutil.rmtree(work)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"sg13-passives: {error}") from error
