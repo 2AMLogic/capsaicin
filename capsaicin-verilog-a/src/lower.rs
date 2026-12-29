@@ -5199,45 +5199,54 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     return None;
                 };
                 return self
-                    .positive_tolerance(abstol, argument)
+                    .positive_tolerance(abstol, &argument.site)
                     .then(|| self.model.graph.real(abstol, argument.site.clone()));
             }
         }
         let number = self.resolve(argument, None)?;
-        let node = self.as_real(number.node?, &argument.site);
-        // A value that reads no input is checked here. Any other one is
-        // sampled and checked at the start of each analysis (LRM 4.5.14).
-        let reached = self.model.graph.reachable([node]);
-        let reads_input = self
-            .model
-            .graph
-            .nodes()
-            .iter()
-            .zip(reached)
-            .any(|(node, reached)| {
-                reached && matches!(node.kind, NodeKind::Input(_) | NodeKind::Simparam { .. })
-            });
-        if !reads_input {
-            if let Ok(value) = self
-                .model
-                .graph
-                .evaluation()
-                .read(node, &Inputs::new(&[], &[], 0.0))
-            {
-                if !self.positive_tolerance(value.to_real(), argument) {
-                    return None;
-                }
-            }
-        }
-        Some(node)
+        Some(self.as_real(number.node?, &argument.site))
     }
 
-    fn positive_tolerance(&mut self, value: f64, argument: &Expr) -> bool {
+    /// Checks each tolerance that reads no input, once the reads of branch
+    /// flows are resolved. Any other one is sampled and checked at the start
+    /// of each analysis (LRM 4.5.14).
+    fn check_tolerances(&mut self) {
+        for integral in self.model.integrals.clone() {
+            let Some(node) = integral.tolerance else {
+                continue;
+            };
+            let graph = &self.model.graph;
+            let reached = graph.reachable([node]);
+            let reads_input = graph.nodes().iter().zip(reached).any(|(node, reached)| {
+                reached && matches!(node.kind, NodeKind::Input(_) | NodeKind::Simparam { .. })
+            });
+            if reads_input {
+                continue;
+            }
+            let value = graph
+                .evaluation()
+                .read(node, &Inputs::new(&[], &[], 0.0))
+                .map(|value| value.to_real());
+            let site = graph.node(node).site.clone();
+            match value {
+                Ok(value) => {
+                    self.positive_tolerance(value, &site);
+                }
+                Err(error) => self.report(
+                    DiagnosticKind::InvalidDeclaration,
+                    &site,
+                    format!("the abstol of idt has no value: {error}"),
+                ),
+            }
+        }
+    }
+
+    fn positive_tolerance(&mut self, value: f64, site: &Site) -> bool {
         let valid = value > 0.0 && value.is_finite();
         if !valid {
             self.report(
                 DiagnosticKind::InvalidDeclaration,
-                &argument.site,
+                site,
                 format!("the abstol of idt must be positive and finite, {value} given"),
             );
         }
@@ -6401,6 +6410,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             .into_iter()
             .map(|(terms, site)| self.model.graph.net_sum(terms, site))
             .collect();
+        self.check_tolerances();
         self.stamp_integrals();
     }
 }

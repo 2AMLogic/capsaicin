@@ -724,10 +724,10 @@ fn guards(overrides: &[(&str, f64)]) -> SmokeGuards {
 
 fn guards_circuit(sources: &[Source]) -> Assembly {
     circuit(
-        // The ports, the seven integrals and the three flows.
+        // The ports, the eight integrals and the three flows.
         &[
             "ctl", "rst", "chain", "off", "tol", "rel", "y0", "y1", "y2", "y3", "y4", "y5", "y6",
-            "i0", "i1", "i2",
+            "y7", "i0", "i1", "i2",
         ],
         sources,
         &["chain", "off", "tol", "rel"],
@@ -844,4 +844,135 @@ fn an_active_tolerance_that_is_not_positive_fails_the_operating_point_and_uic() 
         );
         assert!(run.is_err(), "{bad}");
     }
+}
+
+/// The end of `v(rel)` with `ctl` and `rst` on the given corners.
+fn released(
+    ctl: Vec<(f64, f64)>,
+    rst: Vec<(f64, f64)>,
+    method: Method,
+    reltol: f64,
+) -> (f64, usize) {
+    let wave = |points| Waveform::pwl(points).unwrap();
+    let sources = [
+        Source {
+            wave: Some(wave(ctl)),
+            ..dc("vctl", "ctl", 0.0)
+        },
+        Source {
+            wave: Some(wave(rst)),
+            ..dc("vrst", "rst", 1.0)
+        },
+    ];
+    let assembly = guards_circuit(&sources);
+    let block = guards(&[]);
+    let waves = Sources::new(
+        sources
+            .iter()
+            .map(|s| (s.name, s.wave.clone().expect("a ramp"))),
+    );
+    let mut tran = Tran::new(0.1, 1.0);
+    tran.method = method;
+    tran.reltol = reltol;
+    tran.vntol = 1e-9;
+    tran.tmax = Some(0.1);
+    let instances: &[usize] = &[0];
+    let mut run = TransientAnalysis::with_blocks(
+        &assembly,
+        tran,
+        &waves,
+        &InitialConditions::default(),
+        &[(&block, instances)],
+    )
+    .unwrap();
+    let result = run.run().unwrap();
+    let end = *result.signal("v(rel)").unwrap().last().unwrap();
+    (end, run.integration().rejected())
+}
+
+/// The released value is that of the switching time however fast the
+/// initial condition moves there, and the search for that time ends even
+/// where `reltol` asks for more than the time can represent.
+#[test]
+fn a_release_is_located_on_a_fast_ramp_and_at_the_limit_of_the_time() {
+    for (from, to, reltol) in [
+        (0.5, 0.500001, 1e-3),
+        (0.59, 0.591, 1e-14),
+        (0.5, 0.500001, 1e-14),
+    ] {
+        for method in [Method::Trapezoidal, Method::Gear2] {
+            let ramp = |a, b| vec![(0.0, a), (from, a), (to, b), (1.0, b)];
+            // Half way up, `rst` falls through its threshold.
+            let (end, _) = released(ramp(0.0, 1.0), ramp(1.0, 0.0), method, reltol);
+            assert!(
+                (end - 0.5).abs() < 5e-4,
+                "{method:?} {from} {reltol}: {end:.12}"
+            );
+        }
+    }
+}
+
+/// An initial condition that scales another integral up is consistent with
+/// it under `uic`, however small the change of the other one.
+#[test]
+fn uic_settles_an_initial_condition_that_scales_another_integral() {
+    let sources = [dc("vctl", "ctl", 0.0), dc("vrst", "rst", 0.0)];
+    let assembly = guards_circuit(&sources);
+    let block = guards(&[("gain", 1e9)]);
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut tran = Tran::new(20e-6, 1e-3);
+        tran.method = method;
+        tran.uic = true;
+        tran.vntol = 1e-6;
+        let instances: &[usize] = &[0];
+        let mut run = TransientAnalysis::with_blocks(
+            &assembly,
+            tran,
+            &Sources::default(),
+            &InitialConditions::default(),
+            &[(&block, instances)],
+        )
+        .unwrap();
+        let result = run.run().unwrap();
+        let out = result.signal("v(chain)").unwrap();
+        assert!(
+            // The zeros of `uic` stand at time zero.
+            out[1..].iter().all(|v| (v - 1.0).abs() < 1e-9),
+            "{method:?}: {out:?}"
+        );
+    }
+}
+
+/// A tolerance is sampled at the start of an analysis: losing its value
+/// later does not fail the run, and having none at the sample does, though
+/// the expression around the error gives a number.
+#[test]
+fn a_tolerance_counts_only_where_it_is_sampled() {
+    let ramp = Waveform::pwl(vec![(0.0, 0.0), (1e-3, 2.0)]).unwrap();
+    let sources = [
+        Source {
+            wave: Some(ramp),
+            ..dc("vctl", "ctl", 0.0)
+        },
+        dc("vrst", "rst", 0.0),
+    ];
+    let assembly = guards_circuit(&sources);
+    let block = guards(&[]);
+    transient(
+        &assembly,
+        &block,
+        &sources,
+        Method::Trapezoidal,
+        &[0.0, 1e-3],
+        &["tol"],
+        1e-3,
+    );
+
+    // The operating point samples at its initial guess, 0 V, where the
+    // square root of a negative `lim` has none.
+    let block = guards(&[("lim", -1.0)]);
+    let mut point = OperatingPoint::new(&assembly, &Options::default());
+    point.block(&block, &[0]).unwrap();
+    let error = point.solve().unwrap_err().to_string();
+    assert!(error.contains("idt tolerance"), "{error}");
 }

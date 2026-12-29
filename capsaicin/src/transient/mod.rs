@@ -114,11 +114,15 @@ const SHORTEST_RESTART: f64 = 1e-9;
 /// epsilons, within round-off of the time itself.
 const FLOOR: f64 = 10.0 * f64::EPSILON;
 /// The longest step, as a fraction of the ceiling, over which a time
-/// integral's reset may engage or release, when `reltol` does not ask for a
-/// shorter one: the value a released integral keeps is the one of the point
-/// before the switch, so the resolution of the switch is its accuracy. A
-/// longer step that switches one is rejected.
-const RESET_STEP: f64 = 1e-3;
+/// integral's reset may engage or release, at a `reltol` of [`RESET_RELTOL`]
+/// or more; a tighter one shortens it in proportion. The value a released
+/// integral keeps is the one of the point before the switch, so the
+/// resolution of the switch is its accuracy, whatever the ceiling and
+/// however fast the initial condition moves there. A longer step that
+/// switches one is rejected.
+const RESET_STEP: f64 = 1e-9;
+/// The `reltol` at which [`RESET_STEP`] applies as it stands.
+const RESET_RELTOL: f64 = 1e-3;
 
 /// The time-integration method. Both start at order one, with backward
 /// Euler, at time zero and after every breakpoint, and rise to order two
@@ -1189,13 +1193,20 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         // Close in on it by shorter steps, then take it as a breakpoint: the
         // error estimate measures a jump that does not shrink with the step.
         let switched = self.switches();
-        let resolution = self.max_step * RESET_STEP.min(self.newton_options.reltol);
-        if switched && h > resolution && h > FLOOR * t {
+        let accuracy = (self.newton_options.reltol / RESET_RELTOL).min(1.0);
+        let resolution = self.max_step * RESET_STEP * accuracy;
+        // The search also ends when no shorter step reaches an earlier
+        // representable point: the shorter proposal must neither round to
+        // this endpoint again nor land on the same stop.
+        let shorter = (h * SMALLEST_CUT).max(FLOOR * t);
+        let retry = t + shorter;
+        let earlier = retry > t && retry < t_new && retry < stop - stop.abs() * waveform::ROUNDING;
+        if switched && h > resolution && earlier {
             // Locating a switch is not a failure to converge: it does not
             // count towards the rejection limit, and it ends at the
             // resolution.
             self.state.rejected += 1;
-            self.state.step = (h * SMALLEST_CUT).max(FLOOR * t);
+            self.state.step = shorter;
             return Ok(false);
         }
         let (estimate, worst) = if switched {

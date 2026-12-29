@@ -2296,9 +2296,11 @@ The five forms of 4.5.4 (Table 4-18) lower: `idt(x)`, `idt(x, ic)`,
 one it inherits. The `abstol` expression is sampled at the start of each
 analysis and that value is kept (4.5.14): the operating point samples it at
 its initial guess, a transient at its initial point. An active one that is
-not positive and finite is a diagnostic when it reads no input, and otherwise
-fails the analysis (`Reason::InvalidTolerance`). In an untaken arm it is
-ignored, as are errors of the reset there.
+not positive and finite, or has no value, is a diagnostic when it reads no
+input, and otherwise fails the analysis at the sample
+(`Reason::InvalidTolerance`). After the sample the expression is ignored,
+errors included. In an untaken arm it is ignored, as are errors of the reset
+there.
 
 Each occurrence adds an internal terminal to the block, named `idt#0`,
 `idt#1` and so on, whose potential `y` is the integral. A circuit gives it a
@@ -2321,16 +2323,20 @@ parameters, the integral of an untaken arm is zero.
 In a transient:
 
 - A reset that engages or releases in a step longer than the step ceiling
-  times the smaller of `reltol` and one thousandth rejects the step. The step
+  times `1e-9`, times `reltol / 1e-3` where `reltol` is below `1e-3`, rejects
+  the step. The search also ends where no shorter step reaches an earlier
+  representable time. The step
   that switches it is taken without an error estimate and restarts the rule
   at order one, as a breakpoint does. A released integral keeps the value of
-  the point before the switch, so `reltol` sets how closely it is captured.
+  the point before the switch, so that resolution times the slope of `ic`
+  there bounds its error.
 - The integrand's `abstol`, when given, is the tolerance of the equation's
   residual, and times the step that of `y`. Without one the solver's own
   tolerances apply.
 - Under `uic`, `y` starts at `ic`, evaluated at the `.ic` voltages, and at
   zero without one. An `ic` that reads another integral starts from that
-  one's initial value; initial conditions that do not settle fail the run.
+  one's initial value, and the values are passed on until a pass changes
+  none beyond rounding; initial conditions that do not settle so fail the run.
   Each run starts its own history.
 
 Limits:

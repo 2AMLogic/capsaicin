@@ -572,12 +572,12 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                         }
                         let old = self.state.x[node as usize];
                         self.state.x[node as usize] = old - residual;
-                        moved |= !within(
-                            old - residual,
-                            old,
-                            self.newton_options.reltol,
-                            self.newton_options.vntol,
-                        );
+                        // The residuals of this pass read the values before
+                        // it, and another integral may scale a change in one
+                        // without limit: only a pass that changes nothing
+                        // beyond rounding shows them consistent.
+                        let new = old - residual;
+                        moved |= (new - old).abs() > 4.0 * f64::EPSILON * new.abs().max(old.abs());
                     }
                 }
             }

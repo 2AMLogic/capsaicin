@@ -4163,16 +4163,26 @@ impl<'a> Emitter<'a> {
                 Some(reset) => both(Some(nonzero(reset))),
                 None => "false".to_owned(),
             };
-            let tolerance = match (integral.tolerance, &guard) {
-                (Some(node), Some(guard)) => {
-                    // `if` takes the condition without its parentheses.
-                    let condition = &guard[1..guard.len() - 1];
+            // The solver samples the tolerance at the start of an analysis
+            // and ignores it afterwards, so an error in its expression must
+            // not invalidate the lane: it states a value that is not one.
+            let sampled = integral.tolerance.map(|node| {
+                if flags.fallible[node.index()] {
                     format!(
-                        "if {condition} {{ Some({}) }} else {{ None }}",
+                        "if bad_{node} {{ f64::NAN }} else {{ {} }}",
                         Self::var(node)
                     )
+                } else {
+                    Self::var(node)
                 }
-                (Some(node), None) => format!("Some({})", Self::var(node)),
+            });
+            let tolerance = match (sampled, &guard) {
+                (Some(value), Some(guard)) => {
+                    // `if` takes the condition without its parentheses.
+                    let condition = &guard[1..guard.len() - 1];
+                    format!("if {condition} {{ Some({value}) }} else {{ None }}")
+                }
+                (Some(value), None) => format!("Some({value})"),
                 (None, _) => "None".to_owned(),
             };
             units.push(vec![
@@ -4182,15 +4192,14 @@ impl<'a> Emitter<'a> {
                 format!("                tolerance: {tolerance},"),
                 "            });".to_owned(),
             ]);
-            // An error of a reset or a tolerance counts only where its
-            // statement runs; the guard's own error counts everywhere. The
-            // solver checks the value of the tolerance when it samples it.
+            // An error of a reset counts only where its statement runs; the
+            // guard's own error counts everywhere.
             if let Some(root) = integral.guard {
                 if flags.fallible[root.index()] {
                     invalid.push(format!("bad_{root}"));
                 }
             }
-            for root in [integral.reset, integral.tolerance].into_iter().flatten() {
+            if let Some(root) = integral.reset {
                 if flags.fallible[root.index()] {
                     invalid.push(both(Some(format!("bad_{root}"))));
                 }

@@ -132,6 +132,14 @@ fn a_tolerance_that_reads_an_input_lowers_and_emits() {
     }
 }
 
+/// A read of a branch flow has its value only once the module is read.
+#[test]
+fn a_tolerance_can_read_a_branch_flow() {
+    let mut lowered =
+        model("branch (p, n) s; analog begin I(s) <+ 1p; V(p) <+ idt(0, 1, 0, I(s)); end");
+    capsaicin_verilog_a::emit(&mut lowered, "m.va").unwrap();
+}
+
 #[test]
 fn wrong_arguments_and_places_are_diagnosed() {
     let contribution = |call: &str| format!("analog I(p, n) <+ {call};");
@@ -141,6 +149,7 @@ fn wrong_arguments_and_places_are_diagnosed() {
             contribution("idt(1, 2, 3, 4, 5)"),
             "idt takes 1 to 4 arguments, 5 given",
         ),
+        (contribution("idt(1, 0, 0, sqrt(-1))"), "the abstol of idt"),
         (contribution("idt(\"s\")"), "error"),
         (contribution("idt(1, \"s\")"), "error"),
         (contribution("idt(1, 0, \"s\")"), "error"),
