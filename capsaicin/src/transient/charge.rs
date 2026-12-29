@@ -340,6 +340,15 @@ impl PartialEq for ChargeHistory {
     }
 }
 
+/// Which device equations to use when forming a charge companion.
+pub(super) enum Companion {
+    OperatingPoint,
+    /// Backward Euler from zero bias for physical charges and fluxes. Time
+    /// integrals keep their DC constraints until physical time advances.
+    Startup(f64),
+    Step([f64; 4]),
+}
+
 impl ChargeHistory {
     /// An empty history for the first `lanes` instances of a block with
     /// `terminals` terminals, integrating by `rule`.
@@ -436,7 +445,7 @@ impl ChargeHistory {
             time.is_finite(),
             "a trial at {time} is not at a finite time"
         );
-        let coefficients = self.time[0].map(|last| {
+        let coefficients = self.time[0].map_or(Companion::OperatingPoint, |last| {
             assert!(
                 time > last,
                 "a trial at {time} does not advance past the accepted time {last}"
@@ -448,7 +457,7 @@ impl ChargeHistory {
             );
             // The previous step, which only Gear-2 at order two reads.
             let h1 = self.time[1].map_or(0.0, |before| last - before);
-            companion(self.rule.method(), self.order(), h, h1)
+            Companion::Step(companion(self.rule.method(), self.order(), h, h1))
         });
         self.linearize_with_companion(block, time, v, gmin, coefficients, trial);
     }
@@ -461,7 +470,7 @@ impl ChargeHistory {
         time: f64,
         v: &[f64],
         gmin: f64,
-        coefficients: Option<[f64; 4]>,
+        coefficients: Companion,
         trial: &mut Trial,
     ) {
         trial.state = None;
@@ -479,7 +488,7 @@ impl ChargeHistory {
         // leaves some alone from carrying the last trial's values over.
         trial.linearized.clear();
         trial.charges.clear();
-        if coefficients.is_some() {
+        if matches!(coefficients, Companion::Step(_)) {
             block.evaluate_dynamic(v, gmin, &mut trial.linearized);
         } else {
             block.evaluate(v, gmin, &mut trial.linearized);
@@ -488,23 +497,31 @@ impl ChargeHistory {
         // An evaluator can replace an output buffer. Check its shape before
         // indexing it or publishing a completed trial, even at the initial point.
         self.check_trial(trial);
-        if let Some(coefficients) = coefficients {
-            self.add_companion(trial, coefficients);
-        } else {
-            // The initial point is an operating point: dq/dt is zero.
-            trial.derivative.fill(0.0);
+        match coefficients {
+            Companion::OperatingPoint => trial.derivative.fill(0.0),
+            Companion::Startup(a0) => self.add_companion(trial, [a0, 0.0, 0.0, 0.0], false),
+            Companion::Step(coefficients) => self.add_companion(trial, coefficients, true),
         }
         trial.time = time;
         trial.state = Some(self.state);
     }
 
-    fn add_companion(&self, trial: &mut Trial, [a0, _, a2, kappa]: [f64; 4]) {
+    fn add_companion(
+        &self,
+        trial: &mut Trial,
+        [a0, _, a2, kappa]: [f64; 4],
+        integrate_states: bool,
+    ) {
         // a1 is -(a0 + a2), which the differences below use.
         let lanes = self.lanes;
         for terminal in 0..self.terminals {
             for lane in 0..lanes {
                 let index = terminal * lanes + lane;
-                if is_held(&trial.charges, terminal, lane) {
+                if trial
+                    .charges
+                    .integral(terminal, lane)
+                    .is_some_and(|state| state.held || !integrate_states)
+                {
                     trial.derivative[index] = 0.0;
                     continue;
                 }

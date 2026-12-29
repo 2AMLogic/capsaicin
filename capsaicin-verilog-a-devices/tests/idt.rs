@@ -162,17 +162,16 @@ fn solve<'a>(assembly: &'a Assembly, block: &'a dyn Block) -> OperatingPoint<'a>
 
 /// The complex response of `v(out)` around the operating point, at each
 /// frequency.
-fn response(assembly: &Assembly, block: &dyn Block, frequencies: &[f64]) -> Vec<Complex> {
-    let point = solve(assembly, block);
-    let mut ac = AcAnalysis::around(&point).unwrap();
+fn response(point: &OperatingPoint, frequencies: &[f64]) -> Vec<Complex> {
+    let mut ac = AcAnalysis::around(point).unwrap();
     ac.sweep(frequencies).unwrap().signal("v(out)").unwrap()
 }
 
 /// Holds our response to the deck's, within `1e-5` of its magnitude.
-fn check_ac(name: &str, assembly: &Assembly, block: &dyn Block) {
+fn check_ac(name: &str, point: &OperatingPoint) {
     let rows = expected(name);
     let frequencies: Vec<f64> = rows.iter().map(|row| row[0]).collect();
-    for (row, ours) in rows.iter().zip(response(assembly, block, &frequencies)) {
+    for (row, ours) in rows.iter().zip(response(point, &frequencies)) {
         let oracle = Complex::new(row[1], row[2]);
         let bound = 1e-5 * oracle.magnitude() + 1e-12;
         assert!(
@@ -199,15 +198,12 @@ fn an_initial_condition_gives_the_dc_value_and_not_the_dynamics() {
     // `start + 0.25 V(ctl)`, through the 1 Ohm of the output into 1 MOhm.
     let y = 0.6;
     assert!((point.node_voltage("x").unwrap() - y).abs() < 1e-9);
-    check_ac("integrator_ac", &assembly, &block);
+    check_ac("integrator_ac", &point);
     // jw y = k (in - y0 v(out)), with v(out) = g y.
     let g = 1.0 / (1.0 + 1e-6);
     let y0 = y * g;
     let frequencies = [10.0, 100.0, 1000.0];
-    for (&f, ours) in frequencies
-        .iter()
-        .zip(response(&assembly, &block, &frequencies))
-    {
+    for (&f, ours) in frequencies.iter().zip(response(&point, &frequencies)) {
         let expected = Complex::new(1000.0 * g, 0.0) / Complex::new(1000.0 * y0 * g, TAU * f);
         assert!((ours - expected).magnitude() < 1e-9, "{f}: {ours:?}");
         // The DC constraint as the AC Jacobian would hold y still.
@@ -215,9 +211,24 @@ fn an_initial_condition_gives_the_dc_value_and_not_the_dynamics() {
     }
     check_ac(
         "integrator_control_ac",
-        &integrator_circuit(false, true),
-        &block,
+        &solve(&integrator_circuit(false, true), &block),
     );
+}
+
+/// The AC Jacobian needs both the dynamic integral equation and the
+/// generated block's solved (zero) branch shunt.
+#[test]
+fn a_large_circuit_gmin_preserves_the_integrators_ac_response() {
+    let block = integrator();
+    let assembly = integrator_circuit(true, false);
+    let options = Options {
+        gmin: 1e-2,
+        ..Options::default()
+    };
+    let mut point = OperatingPoint::new(&assembly, &options);
+    point.block(&block, &[0]).unwrap();
+    point.solve().unwrap();
+    check_ac("integrator_ac", &point);
 }
 
 fn equilibrium_circuit(input: Source) -> Assembly {
@@ -232,7 +243,7 @@ fn an_integral_without_an_initial_condition_starts_at_its_equilibrium() {
     // y + y^3 = v(in) with v(out) = g y and g close to 1: v(in) = 10, y = 2.
     assert!((point.node_voltage("out").unwrap() - 2.0).abs() < 1e-9);
     assert!((point.node_voltage("x").unwrap() - 2.000002).abs() < 1e-8);
-    check_ac("equilibrium_ac", &assembly, &block);
+    check_ac("equilibrium_ac", &point);
 }
 
 #[test]
@@ -262,7 +273,7 @@ fn an_active_reset_linearizes_to_the_initial_value() {
     let block = reset();
     let point = solve(&assembly, &block);
     assert!((point.node_voltage("x").unwrap() - 0.4).abs() < 1e-9);
-    check_ac("reset_held_ac", &assembly, &block);
+    check_ac("reset_held_ac", &point);
 }
 
 /// The samples of `v` of each of `nodes` at the times of the deck.
@@ -363,6 +374,46 @@ fn an_integrator_with_an_initial_condition_follows_the_oracle_in_time() {
         &[],
         1e-4,
     );
+}
+
+#[test]
+fn a_floating_capacitor_preserves_the_initial_value_of_an_integral() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("vin", "in", "0", 0.0)
+        .voltage_source("vrst", "rst", "0", 0.0)
+        .capacitor("c1", "in", "mid", 1e-9)
+        .capacitor("c2", "mid", "0", 1e-9)
+        .nonlinear("n1", ["in", "rst", "out", "x"])
+        .resistor("r1", "out", "0", 1e6);
+    let instance = SmokeResetInstance::bind(KELVIN, &[("leak", Argument::from(0.0))]).unwrap();
+    let block = SmokeReset::from_instances(&[instance]).unwrap();
+    let mut input = dc("vin", "in", 0.0);
+    input.wave =
+        Some(Waveform::pwl(vec![(0.0, 0.0), (1e-6, 0.0), (2e-6, 1.0), (160e-6, 1.0)]).unwrap());
+    let rows = expected("reset_floating_start");
+    let times: Vec<_> = rows.iter().map(|row| row[0]).collect();
+    assert_eq!(times.first(), Some(&0.0));
+    assert_eq!(times.last(), Some(&160e-6));
+    let (ours, _, _) = transient(
+        &circuit.assemble().unwrap(),
+        &block,
+        &[input],
+        Method::Trapezoidal,
+        &times,
+        &["out", "mid"],
+        1e-6,
+    );
+    for (row, voltages) in rows.iter().zip(ours) {
+        for (name, (actual, reference)) in ["out", "mid"].iter().zip(voltages.iter().zip(&row[1..]))
+        {
+            assert!(
+                (actual - reference).abs() <= 1e-6,
+                "v({name}) at {} s: {actual} vs {reference}",
+                row[0]
+            );
+        }
+    }
 }
 
 #[test]
@@ -697,10 +748,7 @@ fn an_integral_drives_a_potential_contribution() {
     let assembly = circuit(&["in", "out", "x", "i"], &sources, &["out"]);
     let point = solve(&assembly, &block);
     assert!((point.node_voltage("out").unwrap() - 0.25).abs() < 1e-9);
-    for (&f, ours) in [10.0, 1000.0]
-        .iter()
-        .zip(response(&assembly, &block, &[10.0, 1000.0]))
-    {
+    for (&f, ours) in [10.0, 1000.0].iter().zip(response(&point, &[10.0, 1000.0])) {
         let expected = Complex::new(1000.0, 0.0) / Complex::new(1000.0, TAU * f);
         assert!((ours - expected).magnitude() < 1e-9, "{f}: {ours:?}");
     }
