@@ -8,6 +8,11 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- The SPICE junction diode, `level = 1` and `level = 3`, as
+  `capsaicin::diode`: the first device model that runs as a block in the
+  operating point, AC and transient analyses, checked against ngspice. It
+  comes with `Limiter::Breakdown`, which limits a junction into reverse
+  breakdown ([`docs/diode.md`](docs/diode.md), #585).
 - The BSIM4 DC core reports the source and drain junction currents and
   conductances (`ibs`, `ibd`, `gbs`, `gbd`) for `diomod` 0, 1 and 2,
   including trap-assisted tunnelling, and solves them with the terminal
