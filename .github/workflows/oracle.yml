@@ -13,6 +13,8 @@ name: Oracle
 # source with capsaicin's own compiler, outside the repository, compiles it
 # and holds it to the expected files (the deck's and the matrix's) and to
 # itself. tools/oracle/psp-matrix first holds the oracle to the matrix's.
+# tools/oracle/bsimcmg-device checks the generated BSIM-CMG block at DC
+# against the live oracle for both polarities.
 # tools/oracle/mom-device does the same for the SG13G2 MoM capacitors.
 # tools/oracle/sg13-passives also checks the R3_CMC and MOSVAR blocks against
 # live ngspice and recorded values.
@@ -133,6 +135,9 @@ jobs:
         # The command fetches the PSP source at its pin itself; the compiler
         # and the models are not touched.
         run: tools/oracle/psp-device --check
+
+      - name: Compare the generated BSIM-CMG block with ngspice at DC
+        run: tools/oracle/bsimcmg-device --check
 
       - name: Generate the MoM capacitor blocks and compare them with the oracle
         # DC, AC and transient against the decks' expected files, which the

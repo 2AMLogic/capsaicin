@@ -8,6 +8,9 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- `tools/oracle/bsimcmg-device --check` compares all four terminal currents
+  and the DC conductance matrix of generated n- and p-channel BSIM-CMG
+  devices with pinned ngspice (#601).
 - The Verilog-A time integral `idt`, in all its forms: an initial condition,
   a reset, and an absolute tolerance or a nature. Generated blocks solve it at
   the operating point, linearize it for AC and integrate it in a transient.

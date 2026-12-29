@@ -1,6 +1,6 @@
-// Written in the capsaicin repository (MIT), for tools/oracle/mom-device: it
-// stands where a model source includes the standard "constants.vams", which
-// the pinned PDK does not ship, and holds only the constant those sources
-// use. It is not a copy of the Accellera file (docs/verilog-a.md, "The MoM
-// capacitor blocks").
+// Written in the capsaicin repository (MIT). The generated MoM and
+// BSIM-CMG blocks include the standard "constants.vams". This file
+// provides the constants those models use (docs/verilog-a.md).
 `define M_TWO_PI 6.28318530717958647692528676655900576
+`define M_PI 3.14159265358979323846264338327950288
+`define P_CELSIUS0 273.15

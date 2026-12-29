@@ -3,12 +3,16 @@
 # capacitors, compiled to OSDI for the
 # pinned ngspice (tools/oracle/ngspice), which loads them through pre_osdi.
 #
-# usage: tools/oracle/osdi [--version | --path MODEL | --source | --compiler | --help]
+# usage: tools/oracle/osdi [--version | --path MODEL | --prepare-bsimcmg DIR | --source | --compiler | --help]
 #
 #   --version       install the compiler and the models if needed, then print
 #                   the compiler, the pins, the model versions and the paths
 #   --path MODEL    print the path of the verified OSDI file of MODEL:
 #                   psp103, bsimcmg, cap_cmomi or cap_cmomf
+#   --prepare-bsimcmg DIR
+#                   create a new directory with the verified BSIM-CMG inputs
+#                   in src/ and their OSDI-ready copies in prepared/. Print
+#                   the revision-qualified source URL used by both compilers.
 #   --compiler      print the pinned compiler path, installing it if needed
 #   --source        fetch the PDK's Verilog-A sources at their pin if the checkout is not
 #                   there or differs from the pinned tree, and print the root
@@ -344,15 +348,16 @@ fetch_psp() {
 # digest the pdks commit records; then the copy the pdks commit prepares for
 # the compiler.
 fetch_bsimcmg() {
-  local src=$MODELS_DIR/src sum f
+  local dest=$1 src=$1/src cached sum f
   mkdir -p "$src"
   while read -r sum f; do
+    cached=$MODELS_DIR/src/$f
+    if [ "$src/$f" != "$cached" ] && [ -f "$cached" ]; then cp "$cached" "$src/$f"; fi
     fetch_file "$BSIMCMG_URL_BASE/$f" "$sum" "$src/$f"
   done <"$SUMS_FILE"
   grep -q -- "BSIM-CMG $BSIMCMG_VERSION " "$src/bsimcmg.va" \
     || die "bsimcmg.va from $BSIMCMG_URL_BASE does not say BSIM-CMG $BSIMCMG_VERSION"
-  rm -rf "$MODELS_DIR/prepared"
-  sh "$PREPARE_FILE" "$src" "$MODELS_DIR/prepared" \
+  sh "$PREPARE_FILE" "$src" "$dest/prepared" \
     || die "$(basename "$PREPARE_PATH") of the pdks commit failed on the BSIM-CMG source"
 }
 
@@ -370,7 +375,7 @@ build() {
   # refused before the compiler is downloaded.
   # A checkout that holds is left in place: another run may be reading it.
   ensure_source
-  fetch_bsimcmg
+  fetch_bsimcmg "$MODELS_DIR"
   install_compiler
   # The flag the PDK's own compile script passes.
   compile "$PSP_SRC/$PSP_DIR/psp103.va" "$PSP_OSDI" -D__NGSPICE__
@@ -401,6 +406,14 @@ case ${1:-} in
 esac
 
 resolve_pin
+
+if [ "${1:-}" = --prepare-bsimcmg ]; then
+  [ "$#" -eq 2 ] || die "--prepare-bsimcmg needs a new directory"
+  mkdir -- "$2" || die "$2 must be a new directory"
+  with_lock fetch_bsimcmg "$2"
+  printf '%s\n' "$BSIMCMG_URL_BASE"
+  exit 0
+fi
 
 if [ "${1:-}" = --compiler ]; then
   with_lock install_compiler

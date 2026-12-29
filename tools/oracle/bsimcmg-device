@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Generate the pinned BSIM-CMG 107 block and compare its DC ports with ngspice."""
+
+import argparse
+import itertools
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+DRIVER = ROOT / "capsaicin-verilog-a-devices/tests/bsimcmg_block/compare.rs"
+DECK = HERE / "decks/bsimcmg-device.sp.in"
+PORTS = "dgsb"
+COMMAND = "tools/oracle/bsimcmg-device"
+
+
+def output(*args, **kwargs):
+    return subprocess.check_output(args, text=True, **kwargs).strip()
+
+
+def check_tracking():
+    # Search the index by contents: also catch a renamed or unformatted module.
+    found = subprocess.run(
+        [
+            "git",
+            "grep",
+            "--cached",
+            "-IlE",
+            r"^pub struct Bsimcmg(Instance|Columns)?[[:space:]]*\{|^//! The device `bsimcmg`, generated",
+            "--",
+            ".",
+        ],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if found.returncode == 0:
+        raise ValueError(
+            f"generated BSIM-CMG code is tracked in {found.stdout.strip()}"
+        )
+    if found.returncode != 1:
+        raise ValueError(f"cannot check tracked files: {found.stderr}")
+
+
+def generate(work):
+    source = work / "source"
+    url = output(HERE / "osdi", "--prepare-bsimcmg", source)
+    match = re.fullmatch(
+        r"https://raw\.githubusercontent\.com/([^/]+/[^/]+)/([0-9a-f]{40})/.+", url
+    )
+    if not match:
+        raise ValueError(f"expected a revision-qualified BSIM-CMG source: {url}")
+    repo, revision = match.groups()
+
+    include = source / "include"
+    include.mkdir()
+    shutil.copy(HERE / "include/constants.vams", include)
+    shutil.copy(
+        ROOT / "capsaicin-verilog-a/tests/fixtures/smoke/disciplines.va",
+        include / "disciplines.vams",
+    )
+    pdks = dict(
+        line.split("=", 1)
+        for line in (HERE / "ngspice.lock").read_text().splitlines()
+        if line and not line.startswith("#")
+    )
+    preparation = (
+        f"Prepared by {pdks['PDKS_REPO']} at {pdks['PDKS_REF']} (tools/oracle/osdi)."
+    )
+    (source / "preparation.txt").write_text(preparation + "\n")
+    src = work / "src"
+    src.mkdir()
+    model = src / "bsimcmg.rs"
+    with model.open("w") as rust:
+        subprocess.run(
+            [
+                "cargo",
+                "run",
+                "--quiet",
+                "--locked",
+                "--manifest-path",
+                ROOT / "Cargo.toml",
+                "-p",
+                "capsaicin-verilog-a",
+                "--example",
+                "emit",
+                "--",
+                "-Iinclude",
+                "--repository",
+                repo,
+                "--revision",
+                revision,
+                "--command",
+                COMMAND,
+                "--notice",
+                "preparation.txt",
+                "--module",
+                "bsimcmg",
+                "prepared/bsimcmg.va",
+            ],
+            cwd=source,
+            stdout=rust,
+            check=True,
+        )
+    header = model.read_text().split("#![allow", 1)[0]
+    # The pinned Berkeley source carries its full statement in leading line
+    # comments. Check every line (credits and conditions included).
+    original = (source / "prepared/bsimcmg.va").read_text().splitlines()
+    notice = list(itertools.takewhile(lambda line: line.startswith("//"), original))
+    if not any("Regents of the University of California" in line for line in notice):
+        raise ValueError("missing University of California notice on pinned source")
+    for required in [
+        repo,
+        revision,
+        COMMAND,
+        preparation,
+        *("//! " + line.rstrip() for line in notice),
+    ]:
+        if required not in header:
+            raise ValueError(f"missing generated provenance or notice: {required}")
+
+    shutil.copy(DRIVER, src / "main.rs")
+    shutil.copy(ROOT / "Cargo.lock", work)
+    (work / "Cargo.toml").write_text(
+        '[workspace]\n[package]\nname="bsimcmg-device"\nversion="0.0.0"\nedition="2021"\npublish=false\n'
+        "[dependencies]\n"
+        + "".join(
+            f"{name} = {{ path = {json.dumps(str(ROOT / name))} }}\n"
+            for name in ("capsaicin", "capsaicin-verilog-a-devices")
+        )
+    )
+    # Measure just the clean external crate build, including its dependencies.
+    env = {
+        **os.environ,
+        "CARGO_TARGET_DIR": str(work / "target"),
+        "CARGO_INCREMENTAL": "0",
+        "CARGO_PROFILE_DEV_OPT_LEVEL": "0",
+        "CARGO_PROFILE_DEV_DEBUG": "0",
+        "CARGO_PROFILE_DEV_CODEGEN_UNITS": "1",
+    }
+    start = time.monotonic()
+    with subprocess.Popen(["cargo", "build", "-j1"], cwd=work, env=env) as proc:
+        _, status, usage = os.wait4(proc.pid, 0)
+        proc.returncode = os.waitstatus_to_exitcode(status)
+        if proc.returncode:
+            raise subprocess.CalledProcessError(proc.returncode, proc.args)
+    rss_mib = usage.ru_maxrss / (1024**2 if sys.platform == "darwin" else 1024)
+    print(
+        f"Generated crate build: {time.monotonic() - start:.2f} s, peak RSS {rss_mib:.1f} MiB",
+        flush=True,
+    )
+    return work / "target/debug/bsimcmg-device"
+
+
+# Each wrdata file contains a scale column followed by one measured value.
+SIGNALS = {f"I{row}": f"i_{row}.txt" for row in PORTS}
+SIGNALS.update({f"G{row}{col}": f"g_{row}_{col}.txt" for row in PORTS for col in PORTS})
+
+
+def oracle(ngspice, run, point):
+    proc = subprocess.run(
+        [ngspice, "-n", "-b", "deck.sp"],
+        cwd=run,
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    if proc.returncode or re.search(
+        r"^\s*(error|fatal)\b", proc.stdout, re.IGNORECASE | re.MULTILINE
+    ):
+        raise ValueError(f"{point} ngspice: {proc.stdout}")
+    values = {}
+    for name, filename in SIGNALS.items():
+        path = run / filename
+        if not path.is_file():
+            raise ValueError(f"{point} {name}: missing oracle result")
+        try:
+            scale, current = map(float, path.read_text().split())
+        except ValueError as exc:
+            raise ValueError(f"{point} {name}: malformed oracle row") from exc
+        if not math.isfinite(scale) or not math.isfinite(current):
+            raise ValueError(f"{point} {name}: nonfinite oracle row")
+        values[name] = -current  # Into the device is out of the bias source.
+    return values
+
+
+def compare(point, reference, stdout, worst):
+    seen = set()
+    for line in stdout.splitlines():
+        try:
+            name, text = line.split()
+            got = float(text)
+        except ValueError as exc:
+            raise ValueError(f"{point}: invalid block result {line!r}") from exc
+        if name not in reference or name in seen:
+            raise ValueError(f"{point} {name}: unexpected or duplicate block result")
+        want = reference[name]
+        delta = abs(got - want)
+        # Drain and source probes also carry the 50 ohm access currents.
+        atol = 1e-17 if name[1] in "ds" else 1e-24
+        if not math.isfinite(got) or delta > atol + 1e-7 * abs(want):
+            raise ValueError(f"{point} {name}: got {got:.17e}, oracle {want:.17e}")
+        worst[name[0]] = max(worst[name[0]], delta)
+        seen.add(name)
+    missing = reference.keys() - seen
+    if missing:
+        raise ValueError(f"{point}: missing block results {sorted(missing)}")
+
+
+def check_selectors(point, args):
+    # Each mutation is made to the same card sent through the normal binder.
+    for selector in ("nqsmod", "rgatemod", "shmod"):
+        bad = args.copy()
+        bad[bad.index(f"{selector}=0")] = f"{selector}=1"
+        rejected = subprocess.run(bad, capture_output=True, text=True, check=False)
+        message = f"bsimcmg requires {selector.upper()}=0, card requests 1"
+        if rejected.returncode != 1 or rejected.stderr.strip() != message:
+            raise ValueError(
+                f"{point}: incompatible {selector}=1 did not give {message!r}"
+            )
+
+
+def measure(work, exe):
+    ngspice = output(HERE / "ngspice", "--path")
+    template = DECK.read_text()
+    worst = {"I": 0.0, "G": 0.0}
+    count = 0
+    for devtype, card, sign in [(1, "nch", 1), (0, "pch", -1)]:
+        for d, g in itertools.product((0.05, 0.7), (0.0, 0.35, 0.7)):
+            vd, vg = sign * d, sign * g
+            point = f"{card} Vd={vd:g} Vg={vg:g}"
+            run = work / f"{card}_{vd}_{vg}"
+            run.mkdir()
+            deck = (
+                template.replace("@DEVTYPE@", str(devtype))
+                .replace("@VD@", str(vd))
+                .replace("@VG@", str(vg))
+            )
+            (run / "deck.sp").write_text(deck)
+            reference = oracle(ngspice, run, point)
+
+            # Bind exactly the instance and model assignments in this deck.
+            params = [
+                field
+                for line in deck.splitlines()
+                if line.startswith(("Ndevice ", ".model "))
+                for field in line.split()
+                if "=" in field
+            ]
+            args = [exe, str(vd), str(vg), *params]
+            if d == 0.05 and g == 0:
+                check_selectors(point, args)
+            actual = subprocess.run(args, capture_output=True, text=True, check=False)
+            if actual.returncode:
+                raise ValueError(f"{point} generated block: {actual.stderr}")
+            compare(point, reference, actual.stdout, worst)
+            count += len(reference)
+    print(
+        f"{count} quantities pass; maximum absolute differences {worst['I']:.3g} A, {worst['G']:.3g} S"
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--check", action="store_true", help="also reject tracked generated code"
+    )
+    parser.add_argument(
+        "--keep", action="store_true", help="keep the generated crate and oracle runs"
+    )
+    args = parser.parse_args()
+    if args.check:
+        check_tracking()
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    home = Path(
+        os.environ.get("CAPSAICIN_ORACLE_HOME", cache / "capsaicin/oracle")
+    ).resolve()
+    common = Path(
+        output(
+            "git", "-C", ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir"
+        )
+    )
+    if home.is_relative_to(ROOT) or (
+        common.name == ".git" and home.is_relative_to(common.parent)
+    ):
+        parser.error("set CAPSAICIN_ORACLE_HOME outside the checkout")
+    os.environ["CAPSAICIN_ORACLE_HOME"] = str(home)
+    os.environ["CARGO_TARGET_DIR"] = str(
+        Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+    )
+    home.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="bsimcmg-device.", dir=home))
+    try:
+        (work / "bsimcmg.osdi").symlink_to(output(HERE / "osdi", "--path", "bsimcmg"))
+        measure(work, generate(work))
+    finally:
+        if args.keep:
+            print(f"Kept {work}")
+        else:
+            shutil.rmtree(work)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"bsimcmg-device: {error}")
