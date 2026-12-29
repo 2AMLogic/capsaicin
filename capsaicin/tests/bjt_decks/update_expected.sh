@@ -40,6 +40,19 @@ for deck in *.sp; do
     # Drop the wall-clock date so a rerun is byte-identical.
     LC_ALL=C sed -e '1,/^Binary:/{/^Date:/d;s/^\(Command: ngspice-[^,]*\),.*/\1/;}' \
       "$TMP/$name.raw" >"$name.raw"
+    # A run that stopped early still leaves a readable file, so check that
+    # its last time point is the stop time of the `.tran` card.
+    python3 -I - "$name.raw" "$(awk '$1 == ".tran" { print $3 }' "$deck")" <<'PY'
+import re, struct, sys
+path, stop = sys.argv[1], sys.argv[2]
+assert stop.endswith("n"), f"{path}: give the .tran stop time in ns, not {stop}"
+head, body = open(path, "rb").read().split(b"Binary:\n", 1)
+points = int(re.search(rb"No. Points:\s*(\d+)", head)[1])
+stride = 8 * int(re.search(rb"No. Variables:\s*(\d+)", head)[1])
+assert points > 0 and len(body) == stride * points, f"{path}: truncated"
+last = struct.unpack_from("=d", body, stride * (points - 1))[0]
+assert abs(last / (float(stop[:-1]) * 1e-9) - 1) < 1e-9, f"{path}: stopped at {last}"
+PY
     echo "$name.raw"
     continue
   fi
