@@ -190,19 +190,30 @@ fn static_decks_match_the_oracle() {
 #[ignore = "needs ngspice; run with CAPSAICIN_NGSPICE set"]
 fn committed_expected_files_match_a_live_ngspice() {
     let work = rederive(&decks_dir(), "capsaicin-diode-decks");
+    let mut checked = 0;
     for path in decks() {
         for extension in ["expected", "raw"] {
             let committed = path.with_extension(extension);
             let live = work.join(committed.file_name().unwrap());
-            if committed.exists() && live.exists() {
-                assert!(
-                    fs::read(&live).unwrap() == fs::read(&committed).unwrap(),
-                    "{}",
-                    committed.display()
-                );
+            // A deck has one of the two, and a PDK deck whose variable is
+            // unset has neither here.
+            if !live.exists() {
+                continue;
             }
+            assert!(
+                committed.exists(),
+                "{} is not committed; run tests/diode_decks/update_expected.sh",
+                committed.display()
+            );
+            assert!(
+                fs::read(&live).unwrap() == fs::read(&committed).unwrap(),
+                "{}",
+                committed.display()
+            );
+            checked += 1;
         }
     }
+    assert!(checked >= 13, "only {checked} references compared");
     let _ = fs::remove_dir_all(&work);
 }
 
@@ -247,7 +258,13 @@ fn transient_decks_match_the_oracle() {
     let mut failed = Vec::new();
     for (name, voltage, current) in TRANSIENT {
         let deck = read(&decks_dir().join(format!("{name}.sp"))).unwrap();
-        let reference = raw::read_file(decks_dir().join(format!("{name}.raw"))).unwrap();
+        let path = decks_dir().join(format!("{name}.raw"));
+        let reference = raw::read_file(&path).unwrap_or_else(|e| {
+            panic!(
+                "{name}: cannot read {}: {e}; run tests/diode_decks/update_expected.sh",
+                path.display()
+            )
+        });
         // Every saved signal but the internal nodes, which the two name
         // differently.
         let signals: Vec<String> = reference.variables[1..]
