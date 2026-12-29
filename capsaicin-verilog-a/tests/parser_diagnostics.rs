@@ -218,11 +218,18 @@ fn a_statement_the_subset_does_not_read_is_diagnosed_and_skipped() {
         24,
         "the 'for' statement is not supported",
     );
-    unsupported(
-        "@(initial_step) x = 1;",
-        24,
-        "an analog event control statement is not supported",
-    );
+    for event in [
+        "@(final_step) x = 1;",
+        "@(initial_model) x = 1;",
+        "@(initial_step(\"dc\")) x = 1;",
+        "@(initial_step or final_step) x = 1;",
+    ] {
+        unsupported(
+            event,
+            24,
+            "an analog event control statement is not supported",
+        );
+    }
     unsupported(
         "@clk x = 1;",
         24,

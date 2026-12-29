@@ -361,6 +361,10 @@ fn a_configured_define_that_is_not_well_formed_is_reported() {
         diagnostics.to_string(),
         "<define if>:1:1: error[malformed_macro_definition]: a predefined macro must be named by an identifier, found the keyword 'if'"
     );
+    // The one reserved name a caller may select, besides `__VAMS_ENABLE__`.
+    let compact = Config::default().with_define(Define::flag("__VAMS_COMPACT_MODELING__"));
+    let source = "`ifdef __VAMS_COMPACT_MODELING__ yes `endif";
+    assert_eq!(spelling_with(compact, &[], source), "yes");
     let config = Config::default().with_define(Define::flag("__VAMS_X"));
     let diagnostics = run_with(config, &[], "").unwrap_err();
     assert_eq!(

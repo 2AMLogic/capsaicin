@@ -39,7 +39,7 @@ def output(*cmd, **kwargs):
     return subprocess.check_output(cmd, text=True, **kwargs).strip()
 
 
-def pin(work, checkout):
+def pin(work, checkout, inputs=INPUTS):
     """Both compilers see only regular files matching blobs in the pinned tree."""
     lock = dict(
         line.split("=", 1)
@@ -59,7 +59,7 @@ def pin(work, checkout):
             "sparse-checkout",
             "set",
             "--no-cone",
-            *("/" + str(p) for p in INPUTS),
+            *("/" + str(p) for p in inputs),
         )
         output(
             "git",
@@ -78,7 +78,7 @@ def pin(work, checkout):
     if actual != rev:
         raise ValueError(f"{checkout} is at {actual}, expected {rev}")
     source = work / "source"
-    for line in output(*git, "ls-tree", "-r", rev, "--", *INPUTS).splitlines():
+    for line in output(*git, "ls-tree", "-r", rev, "--", *inputs).splitlines():
         meta, name = line.split("\t")
         mode, kind, digest = meta.split()
         src, dest = checkout / name, source / name
@@ -322,15 +322,15 @@ TOL = {
 }
 
 
-def compare(reference, results, title):
+def compare(reference, results, title, tol=None):
     if reference.keys() != results.keys():
         raise ValueError(
             f"{title}: missing or unexpected bias, temperature, frequency or time"
         )
     worst = {}
     for key, want in reference.items():
-        kind = key[3]
-        atol, rtol = TOL[kind]
+        kind = key[3] if tol is None else key[-1]
+        atol, rtol = (tol or TOL)[kind]
         got = results[key]
         if not math.isfinite(got) or not math.isfinite(want):
             raise ValueError(f"{key}: non-finite value")
@@ -427,6 +427,11 @@ def main():
         help="refresh expected results after both engines agree",
     )
     args = parser.parse_args()
+    run(parser, args, "sg13-passives", measure)
+
+
+def run(parser, args, name, measure):
+    """Run `measure` in a new directory outside the repository."""
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
     home = Path(
         os.environ.get("CAPSAICIN_ORACLE_HOME", cache / "capsaicin/oracle")
@@ -441,7 +446,7 @@ def main():
     ):
         parser.error("set CAPSAICIN_ORACLE_HOME outside the repository")
     home.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix="sg13-passives.", dir=home))
+    work = Path(tempfile.mkdtemp(prefix=name + ".", dir=home))
     os.environ.setdefault("CARGO_TARGET_DIR", str(ROOT / "target"))
     os.environ["CARGO_TARGET_DIR"] = str(Path(os.environ["CARGO_TARGET_DIR"]).resolve())
     try:

@@ -1548,6 +1548,9 @@ struct ModelRun<'a, 'b> {
     /// How many conditionals whose condition can change during a
     /// simulation enclose what is being lowered (LRM 4.5.15).
     conditionals: usize,
+    /// Set while the statement of an `@(initial_step)` event is lowered,
+    /// which must depend on nothing that changes during a simulation.
+    initial_step: bool,
     /// The `while` loops that enclose what is being lowered, innermost
     /// last (LRM 5.9). Empty outside every loop.
     loop_runs: Vec<LoopRun>,
@@ -1702,6 +1705,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             carried_reads: HashSet::new(),
             analog_operators: 0,
             constant: None,
+            initial_step: false,
             temperature: None,
             mfactor: None,
             pending_aliases: Vec::new(),
@@ -1974,7 +1978,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     self.sources_in(body);
                 }
             }
-            StatementKind::While { body, .. } => self.sources_in(body),
+            StatementKind::While { body, .. } | StatementKind::InitialStep(body) => {
+                self.sources_in(body)
+            }
             _ => {}
         }
     }
@@ -3120,7 +3126,42 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             StatementKind::SystemTask { name, arguments } => {
                 self.system_task(name, arguments, &statement.site)
             }
+            StatementKind::InitialStep(body) => self.initial_step(body, &statement.site),
             StatementKind::Empty => {}
+        }
+    }
+
+    /// Lowers `@(initial_step) s` as `s`, run at every evaluation. The block
+    /// keeps no variables between evaluations, so this gives what the event
+    /// gives only if `s` computes the same values each time: it may read no
+    /// signal and no value that can change during a simulation, hold no
+    /// contribution or analog operator, and stand under no condition that
+    /// can change.
+    fn initial_step(&mut self, body: &Statement, site: &Site) {
+        let restriction = if !self.calls.is_empty() {
+            Some("an analog event control statement cannot stand in an analog function (LRM 4.7.1)")
+        } else if self.in_loop() || self.conditionals > 0 {
+            Some("'@(initial_step)' is not supported in a loop or in a conditional statement whose condition can change during the simulation")
+        } else {
+            None
+        };
+        if let Some(message) = restriction {
+            self.report(DiagnosticKind::UnsupportedOperation, site, message);
+        }
+        let enclosing = std::mem::replace(&mut self.initial_step, true);
+        self.statement(body);
+        self.initial_step = enclosing;
+    }
+
+    /// Reports, inside `@(initial_step)`, what would give another value at a
+    /// later evaluation than at the first.
+    fn refuse_in_initial_step(&mut self, what: &str, site: &Site) {
+        if self.initial_step {
+            self.report(
+                DiagnosticKind::UnsupportedOperation,
+                site,
+                format!("{what} is not supported under '@(initial_step)'"),
+            );
         }
     }
 
@@ -3150,7 +3191,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     self.declare_block_names(body);
                 }
             }
-            StatementKind::While { body, .. } => self.declare_block_names(body),
+            StatementKind::While { body, .. } | StatementKind::InitialStep(body) => {
+                self.declare_block_names(body)
+            }
             _ => {}
         }
     }
@@ -3281,6 +3324,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             self.resolve(value, None);
             return;
         }
+        self.refuse_in_initial_step("a contribution", site);
         let access = self.contribution_target(target, site);
         let value_is_zero = is_zero_literal(value);
         let node = self.expression_for(value, Some(Type::Real));
@@ -4766,6 +4810,13 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                         .unassigned_reads
                         .push((site.clone(), unassigned));
                 }
+                if !value.number.constant {
+                    let what = format!(
+                        "reading '{}', whose value can change during the simulation,",
+                        name.text
+                    );
+                    self.refuse_in_initial_step(&what, site);
+                }
                 Some(value.number)
             }
             Some(Binding::Parameter(index)) => {
@@ -4962,6 +5013,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
             return None;
         }
+        self.refuse_in_initial_step("reading a signal", site);
         match access.aspect {
             Aspect::Potential => {
                 let (node, plus, minus) = {
@@ -5078,7 +5130,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
             return None;
         }
-        let restriction = if self.in_loop() {
+        let restriction = if self.initial_step {
+            Some("ddt is not supported under '@(initial_step)'")
+        } else if self.in_loop() {
             Some("ddt cannot stand in a 'while' loop (LRM 4.5.15, 5.9)")
         } else if self.conditionals > 0 {
             Some("ddt cannot stand in a conditional statement whose condition can change during the simulation (LRM 4.5.15, 5.8.1)")
@@ -5123,7 +5177,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
             return None;
         }
-        let restriction = if self.in_loop() {
+        let restriction = if self.initial_step {
+            Some("idt is not supported under '@(initial_step)'")
+        } else if self.in_loop() {
             Some("idt cannot stand in a 'while' loop (LRM 4.5.15, 5.9)")
         } else if self.conditionals > 0 {
             Some("idt cannot stand in a conditional statement whose condition can change during the simulation (LRM 4.5.15, 5.8.1)")
@@ -6495,7 +6551,9 @@ fn assigned_names(statement: &Statement) -> HashSet<String> {
                     walk(body, names);
                 }
             }
-            StatementKind::While { body, .. } => walk(body, names),
+            StatementKind::While { body, .. } | StatementKind::InitialStep(body) => {
+                walk(body, names)
+            }
             StatementKind::Contribution { .. }
             | StatementKind::SystemTask { .. }
             | StatementKind::Empty => {}
