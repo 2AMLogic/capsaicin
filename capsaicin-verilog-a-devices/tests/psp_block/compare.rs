@@ -21,8 +21,9 @@
 //!   model places it itself: `$simparam("gmin", 0.0)` feeds conductances
 //!   inside the device, and the oracle's compiled model receives `gmin` that
 //!   way and no other, since a compiled model's branches are the model's
-//!   own. So the block's `simparams` carry `gmin` and the circuit's own gmin
-//!   is zero: the model's conductance and nothing else is added, and the
+//!   own. So the block's `simparams` carry `gmin`. The circuit's own gmin
+//!   reaches a generated block only while gmin stepping raises it, so the
+//!   model's conductance and nothing else is in the solution, and the
 //!   currents are the oracle's within the expected file's tolerance.
 //! - **`$vt` constants.** The oracle's compiled model agrees with `$vt` from
 //!   the CODATA 2014 `k` and `q`, as its built-in diode does, so the block
@@ -130,9 +131,9 @@ fn expected() -> Vec<Expected> {
         .collect()
 }
 
-/// The absolute allowance, in amperes, of the comparison that places the
-/// circuit's own gmin, for the term of the order of `gmin * V` that the
-/// oracle's model does not have.
+/// The absolute allowance, in amperes, of the comparison without the `gmin`
+/// simulation parameter, for the term of the order of `gmin * V` that the
+/// model then lacks.
 const GMIN_ALLOWANCE: f64 = 1e-11;
 
 /// The oracle's rule, as `compare` of `tools/oracle/test-osdi.sh` applies
@@ -371,15 +372,15 @@ fn a_current_off_by_a_tenth_is_refused() {
     compare(&points, oracle_share);
 }
 
-/// The circuit's own gmin, which the block places as `Block::evaluate`
-/// promises while the model's own stays at its fallback of zero, meets
-/// branches the oracle's compiled model does not: the currents differ from
-/// the oracle's by a term of the order of `gmin * V`. They are held to the
-/// expected file's relative tolerance plus `GMIN_ALLOWANCE`, an absolute
-/// allowance above that term and not the oracle's rule: a difference in the
-/// model itself fails only where it exceeds the allowance.
+/// Without the simulation parameter the model's own gmin stays at its
+/// fallback of zero, and the circuit's gmin does not stand in for it: the
+/// currents differ from the oracle's by the model's term, of the order of
+/// `gmin * V`. They are held to the expected file's relative tolerance plus
+/// `GMIN_ALLOWANCE`, an absolute allowance above that term and not the
+/// oracle's rule: a difference in the model itself fails only where it
+/// exceeds the allowance.
 #[test]
-fn the_placed_gmin_meets_the_oracle_within_its_term() {
+fn without_the_simparam_the_currents_differ_by_the_models_gmin_term() {
     compare(&sweep(true, GMIN, false), |got, want, reltol, _| {
         (got - want).abs() / (reltol * want.abs() + GMIN_ALLOWANCE)
     });

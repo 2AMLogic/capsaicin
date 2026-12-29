@@ -3963,10 +3963,19 @@ impl<'a> Emitter<'a> {
             lines.push("    }".to_owned());
             lines.push(String::new());
         }
-        self.resistive_body(&mut lines, &mut parts, &kept, false)?;
+        let gmin = self.gmin_branches();
+        if !gmin.is_empty() {
+            lines
+                .push("    /// The oracle adds no gmin to a compiled model's branches.".to_owned());
+            lines.push("    fn gmin_only_while_stepping(&self) -> bool {".to_owned());
+            lines.push("        true".to_owned());
+            lines.push("    }".to_owned());
+            lines.push(String::new());
+        }
+        self.resistive_body(&mut lines, &mut parts, &kept, &gmin, false)?;
         if !self.model.integrals.is_empty() {
             lines.push(String::new());
-            self.resistive_body(&mut lines, &mut parts, &kept, true)?;
+            self.resistive_body(&mut lines, &mut parts, &kept, &gmin, true)?;
         }
         if let Some(kept_charge) = kept_charge {
             lines.push(String::new());
@@ -3992,10 +4001,10 @@ impl<'a> Emitter<'a> {
         lines: &mut Vec<String>,
         parts: &mut Vec<String>,
         kept: &[Vec<bool>],
+        gmin: &[GminBranch],
         dynamic: bool,
     ) -> Result<(), EmitError> {
         let terminals = &self.terminals;
-        let gmin = self.gmin_branches();
         // The block is as many instances as the multiplier says, and each
         // carries its gmin shunt.
         let mfactor = self
@@ -4028,7 +4037,7 @@ impl<'a> Emitter<'a> {
                 }
             };
             let mut current = vec![root.map(Self::var).unwrap_or_else(|| "0.0".to_owned())];
-            for &(plus, minus, node, reversed, off) in &gmin {
+            for &(plus, minus, node, reversed, off) in gmin {
                 let side = i32::from(plus == net) - i32::from(minus == Some(net));
                 if side == 0 {
                     continue;
@@ -4052,7 +4061,7 @@ impl<'a> Emitter<'a> {
                         .then(|| format!("d{other_net}_{}", Self::var(root)))
                 });
                 let mut conductance = vec![slope.unwrap_or_else(|| "0.0".to_owned())];
-                for &(plus, minus, _, _, off) in &gmin {
+                for &(plus, minus, _, _, off) in gmin {
                     let side = i32::from(plus == net) - i32::from(minus == Some(net));
                     let other_side =
                         i32::from(plus == other_net) - i32::from(minus == Some(other_net));
