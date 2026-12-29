@@ -1,0 +1,27 @@
+// Parameter defaults that read `$simparam` (LRM 9.15), as R3_CMC writes
+// them: alone, inside an expression with constants and earlier parameters,
+// without a fallback, and in one arm of a
+// conditional. ngspice supplies "gmin" and "tnom" and no "absent", so one
+// deck reaches both a supplied value and a fallback.
+`include "disciplines.va"
+
+module simparam_defaults(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real a = $simparam("gmin", 2.0e-6) * 1.0e3 from (0:1);
+  parameter real c = $simparam("absent", 3.0e-3) from (0:1);
+  parameter real d = 2.0 * c + a;
+  parameter real e = $simparam("tnom", 50.0) * 1.0e-4;
+  localparam real l = $simparam("gmin", 4.0e-6) * 2.0e3;
+  localparam real m = l + c;
+  analog I(p, n) <+ (a + d + e + l + m) * V(p, n) + 1.0e-3 * $param_given(a);
+endmodule
+
+module simparam_required(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter integer reads = 0;
+  parameter real r = $simparam("gmin") * 1.0e3;
+  parameter real t = reads != 0 ? $simparam("nowhere") : 1.0e-3;
+  analog I(p, n) <+ (r + t) * V(p, n);
+endmodule

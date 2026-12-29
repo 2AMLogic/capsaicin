@@ -12,6 +12,8 @@ changed, and why it matters. The format is set out in
   of the current through such a branch, a short included. The generated
   block states the currents the circuit solves for (`Block::flows`). This is
   what the SG13G2 varactor and resistor models needed (#563).
+- Verilog-A parameter defaults may read `$simparam`, resolved when the model
+  is bound, as the R3_CMC resistor model needs (#564).
 - Verilog-A user-defined analog functions with `input` arguments, which
   compact models such as BSIM-CMG call throughout (#548).
 - The Verilog-A front end reads and lowers `case` statements, with the

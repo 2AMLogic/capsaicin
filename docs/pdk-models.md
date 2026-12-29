@@ -394,7 +394,7 @@ pattern in `scripts/va-feature-inventory.py`, so this survey makes no
 claim about whether any model uses them. Adding a pattern for each and
 regenerating the table is the way to turn them into counts.
 
-### What capsaicin's front end still refuses in R3_CMC and MOSVAR
+### R3_CMC and MOSVAR in capsaicin's front end
 
 Read with `capsaicin-verilog-a`'s `resolve` example on 2026-12-29 (#563),
 at `IHP-GmbH/IHP-Open-PDK` `e73adb4045731ddec21634146d536380057f6a26`,
@@ -411,18 +411,25 @@ cargo run -p capsaicin-verilog-a --example emit -- \
 
 | File | Diagnostics | What | Kind |
 |---|---|---|---|
-| `r3_cmc/r3_cmc.va` | 4 | `$simparam` in a parameter default, through the `SIMPAR*` macros at lines 127 to 132 (`r3_cmc_macros.include:189` to `192`): the default binds before the simulator's parameters are known | `invalid_declaration` |
+| `r3_cmc/r3_cmc.va` | 0 | the module emits; the two branches whose potential a contribution fixes are unknowns of the block, `flow(b_re1)` and `flow(b_re2)` | none |
 | `mosvar/mosvar.va` | 0 | the module emits; its flow read at line 860 is an unknown of the block, `flow(s_rgs)` | none |
 
-The two contributions that fix a branch potential in R3_CMC, at lines 753
-and 758, lower since #563, as potential sources that a parameter switches
-(`V(b_re1)`, `V(b_re2)`). R3_CMC therefore stops at the lowering for one
-construct, `$simparam` in a parameter default. With those four defaults
-replaced by their fallbacks in a scratch copy, the module emits with the
-two flows as unknowns, and its block's operating points at 1 V agree with
-the pinned ngspice running openvaf-r's build of the same copy to 5 parts in
-1e9, in both modes of the end resistances. That check is not committed, as
-the sources are not.
+Before #549 the same command reported 25 diagnostics on R3_CMC and 2 on
+MOSVAR; the 19 and the 1 it no longer reports were the simulation control
+tasks and `$port_connected`, and no diagnostic took their place. Since #564
+`$simparam` in a parameter default lowers too, resolved when the model is
+bound, which removed the four `invalid_declaration` diagnostics of R3_CMC
+(the `SIMPAR*` macros, `r3_cmc_macros.include:189` to `192`). Since #563 the
+two contributions that fix a branch potential in R3_CMC, at lines 753 and
+758, lower as potential sources that a parameter switches (`V(b_re1)`,
+`V(b_re2)`), and MOSVAR's flow read lowers. With both changes, the `emit`
+example reports no diagnostic for either file at the same revision.
+
+With R3_CMC's four `$simparam` defaults replaced by their fallbacks in a
+scratch copy, its block's operating points at 1 V agreed with the pinned
+ngspice running openvaf-r's build of the same copy to 5 parts in 1e9, in
+both modes of the end resistances. That comparison was made before #564 was
+merged, and it is not committed, as the sources are not.
 
 ## 7. Deck-level features
 

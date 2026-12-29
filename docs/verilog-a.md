@@ -876,7 +876,28 @@ Environment functions
 such as `$temperature` and `$vt` are diagnosed in constant expressions,
 including `$vt(t)` with an explicit temperature, and so are the instance
 inputs `$mfactor`, `$simparam`, `$param_given` and `$port_connected`: a
-constant expression holds constant numbers and parameters only (3.4). `Model::parameter_values`
+constant expression holds constant numbers and parameters only (3.4).
+
+The one exception is `$simparam` in a parameter or `localparam` default, as
+R3_CMC writes it, alone or inside an expression with constants and earlier
+parameters. The default is resolved when the model is bound, from the
+simulation parameters given there: `Model::parameter_values_with` in the
+graph and `bind_with` in a generated block; `parameter_values` and `bind`
+give none. A supplied value wins and an absent one takes the fallback. A
+call with no fallback whose name is absent is an error only when its default
+is used (not when the parameter is overridden or the arm is not taken):
+`ParameterError::MissingSimparam` and `BindError::MissingSimparam` name the
+parameter and the simulation parameter. A card value wins over the default,
+the ranges apply to the resolved value and `$param_given` stays false for a
+default. A range bound and a variable initialiser still refuse `$simparam`,
+and the name and fallback refuse what any default refuses.
+
+A bound value is fixed: it does not follow a later change of the simulation
+parameters, such as a `gmin` step. To keep binding and evaluation
+consistent, give evaluation the same ones, in `Inputs::simparams` or the
+block's `simparams`.
+
+`Model::parameter_values`
 evaluates defaults in declaration order using the final values of earlier
 parameters. An override reaches every default that reads it, including
 string defaults. Binding reads only the requested defaults and range bounds. A value must belong to at least one `from`
@@ -974,12 +995,14 @@ What each construct does:
 | `$strobe`, `$warning`, `$error` | system tasks | no effect on the graph or on any value or derivative. The first argument of `$strobe` is a format string literal, and the other arguments are lowered for the names they use; `$warning` and `$error` take the same form, or no argument at all (9.7.3). Nothing is printed: the block has no output channel |
 | `$finish [ (n) ]`, `$stop [ (n) ]` | system tasks | at most one argument, a number, lowered for the names it uses (9.7.1, 9.7.2). The statement records a check that carries the task: a reached one ends the evaluation with `EvalError::Control`, which names `$finish` or `$stop` and the statement, and a reached `$stop` is the same result with the task named, as the simulator has no interactive mode to resume from |
 | `$fatal [ (n [, message...]) ]` | a system task | no argument, a number, or a number then a message in the form of `$strobe` (9.7.3). Like `$finish`, and it ends the simulation as an implicit `$finish` does |
-| `$mfactor`, `$simparam`, `$param_given`, `$port_connected` in a parameter default, a range bound or an initialiser | as above | `invalid_declaration`: a constant expression holds constant numbers and parameters only (3.4), and these read the instance or the simulator. The value keeps its type as a deferred one, so the uses that follow still check |
+| `$simparam` in a parameter default | resolved at binding from the simulation parameters given there, else the fallback | lowers; a call with no fallback and no supplied name is a bind error |
+| `$mfactor`, `$param_given`, `$port_connected` in a parameter default, a range bound or an initialiser, and `$simparam` in a range bound or an initialiser | as above | `invalid_declaration`: a constant expression holds constant numbers and parameters only (3.4), and these read the instance or the simulator. The value keeps its type as a deferred one, so the uses that follow still check |
 | `V(a, b) <+ x` | a contribution | the branch is a potential source whose flow the circuit solves for ("Branches, voltages and contributions"). `V(a, b) <+ 0.0` whose flow nothing reads is a collapse instead. The emitter binds the final source type per instance ("The interface" below). A source type switched under a condition that can change, and an unread zero to ground, are `implicit_equation` |
 | `I(NOII)` in an expression | a signal access | the retained flow of the branch, zero here because its noise contribution is zero outside noise analysis. A probe, a flow of a branch with no contribution, is `implicit_equation` ("Branches, voltages and contributions") |
 
-In a parameter default the four are refused, as `$temperature` is, and
-the PSP uses each of them in the analog block alone.
+In a parameter default `$mfactor`, `$param_given` and `$port_connected`
+are refused, as `$temperature` is. The PSP uses each of the four in the
+analog block alone.
 
 **The instance inputs and the noise functions (#522).** `Inputs` carries
 what an instance adds to the voltages and the parameters: `given`, whether
@@ -1136,15 +1159,37 @@ The model's three zero potential contributions
 `` `ifdef __NQSMOD1__ ``, `__NQSMOD2__` and `__RGATEMOD__`, which this
 command does not define, so this run says nothing about them.
 
-#### What R3_CMC and MOSVAR are still refused for
+#### R3_CMC and MOSVAR
 
-**Status, 2026-12-29 (#563).** The same front end reads `r3_cmc.va` and
+**Status, 2026-12-29 (#563, #564).** The same front end reads `r3_cmc.va`
+and `mosvar.va` of the same revision, at
+`ihp-sg13g2/libs.tech/verilog-a/r3_cmc/` and `mosvar/`. Neither gives a
+diagnostic, and both emit. [`pdk-models.md`](pdk-models.md) section 6 has
+the commands. The files are not committed, so CI cannot check this.
+
+**Status, 2026-12-28 (#549).** The same front end reads `r3_cmc.va` and
 `mosvar.va` of the same revision, at
-`ihp-sg13g2/libs.tech/verilog-a/r3_cmc/` and `mosvar/`. MOSVAR leaves no
-diagnostic and emits. R3_CMC leaves one kind, `$simparam` in a parameter
-default (`invalid_declaration`, four of them), which
-[`pdk-models.md`](pdk-models.md) section 6 lists with the commands. The
-files are not committed, so CI cannot check this.
+`ihp-sg13g2/libs.tech/verilog-a/r3_cmc/` and `mosvar/`. The simulation
+control tasks and `$port_connected` lower (#549): of the 25 diagnostics
+`r3_cmc.va` gave at `2fc1b5a`, the 19 that were `$warning` (11), `$error`
+(7), `$port_connected` (1) and of the 2 of `mosvar.va` the one that was
+`$finish` are gone, and no diagnostic took their place. What remained,
+out of that issue's scope, was `$simparam` in a parameter default
+(`invalid_declaration`, four in R3_CMC, accepted since #564) and
+contributions that fix a branch potential or the flow read of such a branch
+(`implicit_equation`: two in R3_CMC, one in MOSVAR);
+the status above says what is left now. The commands that resolve the two
+files, from a checkout of that revision, are
+
+```sh
+cargo run -p capsaicin-verilog-a --example resolve -- \
+  -I<IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/r3_cmc \
+  -I<IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/mosvar \
+  <IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/r3_cmc/r3_cmc.va
+cargo run -p capsaicin-verilog-a --example resolve -- \
+  -I<IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/mosvar \
+  <IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/mosvar/mosvar.va
+```
 
 #### Branches, voltages and contributions
 
@@ -1575,7 +1620,7 @@ below.
 |---|---|---|
 | `unknown_symbol` | a name no declaration binds; a variable, net or branch of the module named in an analog function; a call of an undeclared function; a name that is neither an access function of the discipline nor a supported function; an undeclared discipline or nature | `'x' is not declared`; `'Q' is neither an access function of the discipline 'electrical' (V for the potential and I for the flow) nor a supported function` |
 | `duplicate_symbol` | a name declared twice in one scope; a nature or a discipline declared twice; a net with two disciplines | `'x' is declared twice in one scope` |
-| `invalid_declaration` | a nonconstant parameter default, range bound or variable initialiser, `$temperature`, `$vt`, `$mfactor`, `$simparam`, `$param_given` and `$port_connected` in one included; numeric range syntax on a string parameter; a derived nature that declares `access` or `units`; a discipline that binds one nature to both aspects or overrides an unbound one; an `abstol` that is not a numeric constant or cannot be evaluated, or a `ddt_nature` or `idt_nature` that is not a name; a nature that derives from itself | `a parameter default must be a constant expression: 'v' is a variable (LRM 3.4)` |
+| `invalid_declaration` | a nonconstant parameter default, range bound or variable initialiser, `$temperature`, `$vt`, `$mfactor`, `$param_given` and `$port_connected` in one included, and `$simparam` in a range bound or variable initialiser; numeric range syntax on a string parameter; a derived nature that declares `access` or `units`; a discipline that binds one nature to both aspects or overrides an unbound one; an `abstol` that is not a numeric constant or cannot be evaluated, or a `ddt_nature` or `idt_nature` that is not a name; a nature that derives from itself | `a parameter default must be a constant expression: 'v' is a variable (LRM 3.4)` |
 | `invalid_branch` | a terminal or a branch reference that names no branch; terminals of incompatible disciplines; a net with no discipline; a generic access to an absent aspect; a contribution touching an `input` port | `'x' is not a net or a branch` |
 | `invalid_type` | a string in arithmetic or as the default of a numeric parameter; a bitwise operator over a real; a parameter that is assigned; a wrong number of arguments, or a wrong argument form: a `$strobe`, `$warning`, `$error` or `$fatal` message that does not start with a string literal, a string where `$finish`, `$stop` or `$fatal` take their number, or a name that is not a port in `$port_connected`; a based constant with an unknown digit or an unsupported width or signedness | `the operator '&' needs integer operands (LRM Table 4-2)` |
 | `unsupported_operation` | an analog operator other than `ddt` and `ddx` (`limexp`, `transition`, `idt`); a noise function other than `white_noise` and `flicker_noise` (`noise_table`, `noise_table_log`); a system task other than `$strobe`, `$warning`, `$error`, `$fatal`, `$finish` and `$stop` (`$display`, `$info`); a system function other than `$temperature`, `$vt`, `$mfactor`, `$simparam`, `$param_given` and `$port_connected`; a reduction operator, an arithmetic shift or a case equality in an analog expression; a `time` or `realtime` parameter; `ddt` in a conditional whose condition can change; a `ddx` with respect to a branch flow, or of a real remainder; a net of a discrete discipline | `'limexp' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt`; `ddx with respect to the branch flow I(a, b) is not supported: a flow is not an input of the graph, so there is no derivative with respect to one; differentiate with respect to the potential of a net, as V(a) (LRM 4.5.6)` |
@@ -1635,7 +1680,8 @@ One module gives three types, named after it in upper camel case
   instances the block holds a column for. Its `constants` field is public:
   the `k` and `q` of `$vt`, the LRM's selection by default. Its `simparams`
   field is public too: the simulation parameters `$simparam` reads (9.15),
-  as `Vec<Simparam>`, empty until the circuit supplies them.
+  as `Vec<Simparam>`, empty until the circuit supplies them. Parameters
+  bound earlier keep their values when it changes.
 - **The columns**, `SmokeDiodeColumns`: the per-instance data as a struct
   of arrays, one public `Vec` per overridable numeric parameter, one for
   temperature and one for the multiplier, with one entry per lane, a
@@ -1653,6 +1699,13 @@ One module gives three types, named after it in upper camel case
   &[(name, value)])` evaluates the defaults in declaration order with the
   overrides applied by name, checks every value and gives the instance;
   `SmokeDiode::from_instances(&[instance])` gives a block of a list of them.
+  A module with `$simparam` in a default also has
+  `bind_with(temperature, &[(name, value)], &simparams)`; `bind` is it with
+  none. The columns carry every overridable value, so only a `localparam`
+  derived from `$simparam` needs them there: an instance keeps what it was
+  bound with, from which `from_instances` derives the `localparam` again
+  from the current public values, and `new_with(columns, simparams)`
+  computes it from the given ones and sets them on the block.
   `bind` counts every port connected, as a terminal of a block always
   connects to a node of the circuit; a caller that instantiates the model
   with a port left open sets the instance's flag to `false` before
