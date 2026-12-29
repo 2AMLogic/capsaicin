@@ -62,11 +62,11 @@ d23 a23 0 mh pj=2
 v24 a24 0 dc 0.6 ac 1
 d24 a24 0 mh pj=2
 v25 a25 0 dc -1 ac 1
-d25 a25 0 mi pj=2
+d25 a25 0 mi pj=2 temp=-40
 v26 a26 0 dc 0.3 ac 1
-d26 a26 0 mi pj=2
+d26 a26 0 mi pj=2 temp=-40
 v27 a27 0 dc 0.6 ac 1
-d27 a27 0 mi pj=2
+d27 a27 0 mi pj=2 temp=-40
 v28 a28 0 dc -1 ac 1
 d28 a28 0 mj pj=2
 v29 a29 0 dc 0.3 ac 1
