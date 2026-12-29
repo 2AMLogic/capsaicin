@@ -4505,6 +4505,58 @@ fn steep_dibl_keeps_the_threshold_and_guards_current() {
     }
 }
 
+/// `refused/threshold_degenerate_slope.sp`: the oracle's own `id` about
+/// `Vds = 0` on the cards of `refused/threshold_degenerate.sp`. At zero
+/// drain bias the four cards print one operating point, and the two
+/// degenerate cards a `gds` that differs from the control's by `2.56e-4`.
+/// That value is the slope of no current: at 0.1 µV the degenerate cards
+/// print a threshold of `-3.35e6 V` and `1.1e-14 A`, a tenth of a
+/// thousandth of the control's current, since the DIBL shift at the floor
+/// is `3.35e13 V` per volt of drain bias. The control's printed `gds` is
+/// the slope of its own current, which approaches it as the bias shrinks.
+#[test]
+fn the_printed_conductance_at_the_dibl_floor_is_not_the_slope_of_the_current() {
+    let deck = "threshold_degenerate_slope.sp";
+    let path = decks_dir().join("refused").join(deck);
+    let circuit = parse(&path);
+    let reference = path.with_extension("expected");
+    let text = expected_text(&reference);
+    let rows = expected(&text);
+    let value = oracle_values(&rows, deck);
+    let rtol = tolerance(&reference, &text);
+    assert_eq!(circuit.devices.len(), 20);
+    let number = |name: &str| name[1..].parse::<usize>().unwrap();
+    let id = |name: &str| value(name, "id");
+    for (centre, degenerate) in [("m3", true), ("m8", true), ("m13", false), ("m18", false)] {
+        // One operating point at zero drain bias.
+        for field in ["vth", "vgsteff", "vdsat"] {
+            assert!((value(centre, field) / value("m18", field) - 1.0).abs() < 1e-12);
+        }
+        let gds = value(centre, "gds");
+        let n = number(centre);
+        let at = |bias: f64| {
+            let step = if bias <= 1e-7 { 1 } else { 2 };
+            id(&format!("m{}", n + step)) / bias
+        };
+        if degenerate {
+            // Off the tolerance, and within a thousandth, of the control.
+            let ratio = gds / value("m18", "gds") - 1.0;
+            assert!(ratio.abs() > rtol && ratio.abs() < 1e-3, "{centre}");
+            // The current collapses away from zero bias.
+            for step in [1, 2] {
+                let probe = format!("m{}", n + step);
+                assert!(value(&probe, "vth") < -1e6, "{probe}");
+                assert!(id(&probe) < 1e-4 * id(&format!("m{}", number("m18") + step)));
+            }
+        } else {
+            // id(Vds) / Vds approaches the printed gds as Vds shrinks.
+            let near = (at(1e-7) / gds - 1.0).abs();
+            let far = (at(1e-6) / gds - 1.0).abs();
+            assert!(near < rtol && near < far, "{centre}");
+        }
+    }
+}
+
 /// Large `ud` takes the current and conductances below the usual floors.
 /// The oracle still resolves them on these two decks.
 #[test]
@@ -4676,6 +4728,76 @@ fn ill_conditioned_internal_resistances_keep_only_the_threshold() {
     }
 }
 
+/// `refused/resistance_cancellation_slope.sp`: the oracle's own `id` at
+/// 1 mV and 10 mV either side of `Vgs = 1.5 V` on the cards of
+/// `refused/resistance_cancellation.sp`. At the cancellation the printed
+/// `gm` is not the centred slope of that current. The slope is the
+/// control's printed `gm`, and the printed value departs from its own
+/// slope by more than the tolerance: by `7.7e-2` on c1, `8.5e-4` on c2
+/// and `1.4e-3` on c5. The two controls print their own slopes. With the
+/// guard lifted, the core's `gm` on the three cards is that slope, to
+/// `1e-8`; it refuses them because the reference has no conductance there.
+/// c4, which the core holds against the printed value, prints a `gm` that
+/// departs from its own slope too (`1.46e-3`): its total resistance is
+/// negative, and the printed conductances of a negative resistance follow
+/// the oracle's small-signal rule and not the slope (`docs/bsim4.md`).
+#[test]
+fn the_printed_conductance_at_the_cancellation_is_not_the_slope_of_the_current() {
+    let deck = "resistance_cancellation_slope.sp";
+    let path = decks_dir().join("refused").join(deck);
+    let circuit = parse(&path);
+    let reference = path.with_extension("expected");
+    let text = expected_text(&reference);
+    let rows = expected(&text);
+    let value = oracle_values(&rows, deck);
+    let rtol = tolerance(&reference, &text);
+    assert_eq!(circuit.devices.len(), 30);
+    // The instance at 1.5 V of each card, the control its current takes,
+    // and whether the card is cancelled.
+    let cards = [
+        ("m3", "m13", true),
+        ("m8", "m13", true),
+        ("m13", "m13", false),
+        ("m23", "m28", true),
+        ("m28", "m28", false),
+    ];
+    let number = |name: &str| name[1..].parse::<usize>().unwrap();
+    let id = |name: &str| value(name, "id");
+    for (centre, control, cancelled) in cards {
+        let n = number(centre);
+        // The centred slope over the instances `step` either side of the
+        // centre: 1 mV at `step` 1 and 10 mV at 2.
+        let slope = |step: usize| {
+            let far = if step == 1 { 1e-3 } else { 1e-2 };
+            (id(&format!("m{}", n + step)) - id(&format!("m{}", n - step))) / (2.0 * far)
+        };
+        let printed = value(centre, "gm");
+        let departure = |step: usize| (slope(step) / printed - 1.0).abs();
+        // The current at the centre is its control's.
+        assert!((id(centre) / id(control) - 1.0).abs() < rtol, "{centre}");
+        if cancelled {
+            assert!(departure(1) > rtol && departure(2) > rtol, "{centre}");
+            // The slope is the control's printed conductance.
+            for step in [1, 2] {
+                assert!(
+                    (slope(step) / value(control, "gm") - 1.0).abs() < rtol,
+                    "{centre}"
+                );
+            }
+        } else {
+            assert!(departure(1) < rtol && departure(2) < rtol, "{centre}");
+        }
+    }
+    // c4 prints a `gm` that departs from its own slope, which is the
+    // control's, by more than the tolerance at both steps.
+    for step in [1, 2] {
+        let far = if step == 1 { 1e-3 } else { 1e-2 };
+        let slope = (id(&format!("m{}", 18 + step)) - id(&format!("m{}", 18 - step))) / (2.0 * far);
+        assert!((slope / value("m18", "gm") - 1.0).abs() > rtol);
+        assert!((slope / value("m13", "gm") - 1.0).abs() < rtol);
+    }
+}
+
 /// `resistance_negative_check.sp` and its 125 °C and −40 °C copies: an
 /// internal resistance written negative, or made so by `prt`, on a checked
 /// card the deck sets up at two geometries. The oracle's parameter check
@@ -4712,7 +4834,9 @@ fn a_negative_resistance_on_a_checked_card_is_clamped_at_the_geometry_set_up_las
             ]),
             "{deck}"
         );
-        let rows = expected(&path.with_extension("expected"));
+        let reference = path.with_extension("expected");
+        let text = expected_text(&reference);
+        let rows = expected(&text);
         let value = |instance: &str, parameter: &str| {
             let (_, got, want) = rows
                 .iter()
