@@ -66,6 +66,7 @@ use crate::graph::{
 };
 use crate::lexer::{self, Base};
 use crate::preprocess::{Invocation, MAX_DIAGNOSTICS};
+use crate::retention::{Conditions, Formula};
 
 /// Resolves the names of a [`SyntaxTree`] and lowers its modules.
 ///
@@ -665,8 +666,8 @@ struct VariableValue {
     /// Most recent write reaching this binding, including in either arm
     /// of a merge. Two deferred values have no graph IDs to compare.
     last_write: usize,
-    /// Every path to this point has assigned the variable in this evaluation.
-    assigned: bool,
+    /// When this evaluation has assigned the variable by this point.
+    assigned: Formula,
 }
 
 /// The most function calls one inside another that are expanded.
@@ -749,8 +750,10 @@ impl Number {
 struct VariableUsage {
     name: String,
     writes: usize,
-    /// The first use that might see the value from before this evaluation.
-    read_before_write: Option<Site>,
+    /// When some other evaluation of the instance assigns it.
+    assigned_elsewhere: Formula,
+    /// The reads that some path reaches before an assignment, with when.
+    unassigned_reads: Vec<(Site, Formula)>,
 }
 
 /// A module after name resolution and lowering.
@@ -1363,6 +1366,10 @@ struct ModelRun<'a, 'b> {
     deferred: Vec<(NodeId, Access)>,
     /// The conditions that must hold to execute the current statement.
     guard: Option<NodeId>,
+    /// The same, as far as it decides what a read can see.
+    path: Formula,
+    /// The formulas of the conditions met so far.
+    reach: Conditions,
     variables: Vec<VariableUsage>,
     /// How many conditionals whose condition can change during a
     /// simulation enclose what is being lowered (LRM 4.5.15).
@@ -1441,6 +1448,8 @@ struct Pending {
     /// The writes the body starts from: it assigns the variable when the
     /// count has grown.
     writes: usize,
+    /// Reads recorded for this variable during the recurring test.
+    test_reads: std::ops::Range<usize>,
 }
 
 /// What lowering an expression changes, for [`ModelRun::discard_to`].
@@ -1502,6 +1511,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             sources: Vec::new(),
             deferred: Vec::new(),
             guard: None,
+            path: Formula::TRUE,
+            reach: Conditions::default(),
             variables: Vec::new(),
             conditionals: 0,
             loop_runs: Vec::new(),
@@ -1614,6 +1625,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     Err(_) => Some(()),
                 }
             });
+            self.reach.truncate(graph.len());
             self.model.graph = graph;
             self.temperature = temperature;
             self.model.branches.truncate(branches);
@@ -2797,6 +2809,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     .input(Input::Parameter(index), ty, site.clone())
             });
             let ranges = self.ranges(ty, &assignment.ranges);
+            if let Some(input) = input.filter(|_| ty == Type::Integer && !ranges.is_empty()) {
+                self.reach.integer_ranges(&self.model.graph, input, &ranges);
+            }
             self.model.parameters.push(Parameter {
                 name: assignment.name.text.clone(),
                 site: site.clone(),
@@ -3249,6 +3264,26 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         };
     }
 
+    /// Narrows the path to where `node` is `when`, for an operand evaluated
+    /// only then; returns the path to restore.
+    fn narrow(&mut self, node: Option<NodeId>, when: bool) -> Formula {
+        let enclosing = self.path;
+        let mut formula = self.formula(node);
+        if !when {
+            formula = self.reach.not(formula);
+        }
+        self.path = self.reach.and(enclosing, formula);
+        enclosing
+    }
+
+    /// When the condition `node` holds; `None` for one with no graph node.
+    fn formula(&mut self, node: Option<NodeId>) -> Formula {
+        match node {
+            Some(node) => self.reach.truth(&self.model.graph, node),
+            None => self.reach.unknown_condition(),
+        }
+    }
+
     /// Conjoin a test with the enclosing path. The logical operator skips
     /// the test when the enclosing path is inactive.
     fn extend_guard(&mut self, parent: Option<NodeId>, test: NodeId, site: &Site) -> NodeId {
@@ -3434,10 +3469,12 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         for value in values {
             // What a function called in a later value executes is checked
             // only if no earlier value matched.
+            let path = test.map(|test| self.narrow(test.node, false));
             let number = match test.and_then(|test| test.node) {
                 Some(node) if self.calls_function(value) => self.resolve_when(node, false, value),
                 _ => self.resolve(value, None),
             };
+            self.path = path.unwrap_or(self.path);
             let equal = number
                 .and_then(|number| self.equality(written, selector, value, number, &value.site));
             test = match (test, equal) {
@@ -3514,6 +3551,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             .collect::<Vec<_>>();
         let depth = self.conditionals;
         let enclosing_guard = self.guard;
+        let enclosing_path = self.path;
         // Like variables, each arm starts with the incoming flows. Keep
         // the running sum in statement order within the arm, then select
         // the complete result. Guards still control the statement checks.
@@ -3533,6 +3571,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             // the condition itself has no graph node yet.
             self.conditionals += usize::from(!condition.constant);
             let before_test = self.guard;
+            let path_before_test = self.path;
+            let formula = self.formula(condition.node);
+            self.path = self.reach.and(path_before_test, formula);
             if let Some(node) = condition.node {
                 self.check_statement(node);
                 self.guard = Some(self.extend_guard(before_test, node, test_site));
@@ -3547,6 +3588,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 );
                 self.guard = Some(self.extend_guard(before_test, failed, test_site));
             }
+            let fails = self.reach.not(formula);
+            self.path = self.reach.and(path_before_test, fails);
             let contributions = self.frames.pop().expect("the arm's frame");
             // Save variable values only. Nets, branches and parameters
             // do not change, and every arm starts with the same scope.
@@ -3559,7 +3602,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 bindings.push((index, std::mem::replace(value, previous)));
             }
             let sources = std::mem::replace(&mut self.sources, incoming_sources.clone());
-            arms.push((condition, bindings, contributions, sources));
+            arms.push((condition, formula, bindings, contributions, sources));
         }
         self.frames.push(Vec::new());
         if let Some(otherwise) = otherwise {
@@ -3568,9 +3611,13 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         self.names.truncate(scope);
         self.conditionals = depth;
         self.guard = enclosing_guard;
-        for (condition, then_bindings, then_contributions, then_sources) in arms.into_iter().rev() {
+        self.path = enclosing_path;
+        for (condition, formula, then_bindings, then_contributions, then_sources) in
+            arms.into_iter().rev()
+        {
             self.merge_arm(
                 condition,
+                formula,
                 &then_bindings,
                 &then_contributions,
                 &then_sources,
@@ -3587,12 +3634,12 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     fn merge_arm(
         &mut self,
         condition: Number,
+        formula: Formula,
         then_bindings: &[(usize, VariableValue)],
         then_contributions: &[Contribution],
         then_sources: &[BranchState],
         site: &Site,
     ) {
-        let literal = condition.literal_condition(&self.model.graph);
         for &(index, then) in then_bindings {
             let Binding::Variable { value, .. } = &mut self.names[index].1 else {
                 unreachable!("an arm can assign only a variable");
@@ -3603,11 +3650,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     condition.select(&mut self.model.graph, then.number, value.number, site);
             }
             value.last_write = value.last_write.max(then.last_write);
-            value.assigned = match literal {
-                Some(true) => then.assigned,
-                Some(false) => value.assigned,
-                None => then.assigned && value.assigned,
-            };
+            value.assigned = self.reach.choose(formula, then.assigned, value.assigned);
         }
         let else_contributions = std::mem::take(self.frames.last_mut().expect("the merged frame"));
         // Without a lowered condition there is no selected flow to publish.
@@ -3773,9 +3816,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// value after the last iteration at every later test, and after the
     /// loop the variable is the loop's result. A contribution in the body
     /// and `ddt` in the test or the body are diagnosed where they stand
-    /// (5.9, 4.5.15). A variable the body assigns is definitely assigned
-    /// after the loop only if it was assigned on entry, or the first test
-    /// is a literal true and every path through the body assigns it.
+    /// (5.9, 4.5.15). A variable the body assigns is assigned after the
+    /// loop when it was on entry, or the first test holds and the body
+    /// assigns it (see the `retention` module).
     fn while_statement(&mut self, condition: &Expr, body: &Statement, site: &Site) {
         let saved = self.checkpoint();
         // Resolve the first test before introducing the placeholders. Its
@@ -3788,6 +3831,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         let entry_test = self.resolve(condition, None);
         self.loop_runs.pop();
         let first_test = entry_test.and_then(|test| test.literal_condition(&self.model.graph));
+        // The body runs, and assigns, only when the first test holds.
+        let entered = self.formula(entry_test.and_then(|test| test.node));
+        let enclosing_path = self.path;
         let assigned = assigned_names(body);
         let first = self.model.graph.len();
         let mut run = LoopRun {
@@ -3809,14 +3855,18 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             if !assigned.contains(name) {
                 continue;
             }
+            let usage = &self.variables[index];
+            let start = usage.unassigned_reads.len();
+            let mut pending = Pending {
+                variable: index,
+                position,
+                placeholder: None,
+                entry: value,
+                writes: usage.writes,
+                test_reads: start..start,
+            };
             if value.number.node.is_none() {
-                deferred.push(Pending {
-                    variable: index,
-                    position,
-                    placeholder: None,
-                    entry: value,
-                    writes: self.variables[index].writes,
-                });
+                deferred.push(pending);
                 continue;
             }
             let placeholder = self.model.graph.carried(
@@ -3832,20 +3882,23 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     ..value
                 },
             };
-            run.carried.push(Pending {
-                variable: index,
-                position,
-                placeholder: Some(placeholder),
-                entry: value,
-                writes: self.variables[index].writes,
-            });
+            pending.placeholder = Some(placeholder);
+            run.carried.push(pending);
         }
+        // The entry predicate already recorded reads before the first body.
+        // Later tests run only after entry, with any assignments made by the
+        // body. Keep their reads separate until those assignments are known.
+        self.path = self.reach.and(enclosing_path, entered);
         self.loop_runs.push(run);
         let test = self.resolve(condition, None);
         // What the predicate's function calls execute runs at every test.
         let run = self.loop_runs.last_mut().expect("the loop being lowered");
         let test_checks = std::mem::take(&mut run.checks);
+        for pending in run.carried.iter_mut().chain(&mut deferred) {
+            pending.test_reads.end = self.variables[pending.variable].unassigned_reads.len();
+        }
         self.statement(body);
+        self.path = enclosing_path;
         let run = self.loop_runs.pop().expect("the loop being lowered");
         // What the body did to each variable it was to carry: its binding
         // after the body, when the body assigned it.
@@ -3854,12 +3907,18 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             let after = match &self.names[pending.position].1 {
                 Binding::Variable { index, value } if *index == pending.variable => Some(value),
                 _ => None,
-            };
-            updated.push(
-                after
-                    .filter(|_| self.variables[pending.variable].writes != pending.writes)
-                    .cloned(),
-            );
+            }
+            .filter(|_| self.variables[pending.variable].writes != pending.writes)
+            .copied();
+            if let Some(after) = after.filter(|_| !pending.test_reads.is_empty()) {
+                let missing = self.reach.not(after.assigned);
+                let missing = self.reach.in_previous_iteration(missing);
+                let reads = &mut self.variables[pending.variable].unassigned_reads;
+                for (_, path) in &mut reads[pending.test_reads.clone()] {
+                    *path = self.reach.and(*path, missing);
+                }
+            }
+            updated.push(after);
         }
         let Some(condition) = test.as_ref().and_then(|test| test.node) else {
             // The loop has no test to run on. Its names were resolved; its
@@ -3970,7 +4029,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             *value = VariableValue {
                 number,
                 last_write: after.last_write,
-                assigned: pending.entry.assigned || (first_test == Some(true) && after.assigned),
+                assigned: self
+                    .reach
+                    .choose(entered, after.assigned, pending.entry.assigned),
             };
         }
         self.check_statement(node);
@@ -4093,17 +4154,17 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             ExprKind::Binary(op, left, right) => {
                 let mixed =
                     matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) && mixes_truth(left, right);
-                let guarded = matches!(op, BinaryOp::LogicalAnd | BinaryOp::LogicalOr)
-                    && self.calls_function(right)
+                let lazy = matches!(op, BinaryOp::LogicalAnd | BinaryOp::LogicalOr)
                     && !has_analog_operator(expr);
+                let guarded = lazy && self.calls_function(right);
                 let left = self.resolve(left, None);
+                let when = *op == BinaryOp::LogicalAnd;
+                let path = lazy.then(|| self.narrow(left.and_then(|left| left.node), when));
                 let right = match left.and_then(|left| left.node).filter(|_| guarded) {
-                    Some(test) => {
-                        let when = *op == BinaryOp::LogicalAnd;
-                        self.resolve_when(test, when, right)
-                    }
+                    Some(test) => self.resolve_when(test, when, right),
                     None => self.resolve(right, None),
                 };
+                self.path = path.unwrap_or(self.path);
                 let (left, right) = (left?, right?);
                 if mixed && self.refuses_truth_mix(*op, left, right, site) {
                     return None;
@@ -4114,20 +4175,34 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 let condition = self.resolve(condition, None);
                 let nonconstant = condition.is_none_or(|c| !c.constant);
                 self.conditionals += usize::from(nonconstant);
-                let test = condition.and_then(|condition| condition.node).filter(|_| {
-                    (self.calls_function(then_arm) || self.calls_function(otherwise_arm))
-                        && !has_analog_operator(expr)
+                let node = condition.and_then(|condition| condition.node);
+                let lazy = !has_analog_operator(expr);
+                let test = node.filter(|_| {
+                    lazy && (self.calls_function(then_arm) || self.calls_function(otherwise_arm))
                 });
-                let (then, otherwise) = match test {
-                    Some(test) => (
-                        self.resolve_when(test, true, then_arm),
-                        self.resolve_when(test, false, otherwise_arm),
-                    ),
-                    None => (
-                        self.resolve(then_arm, None),
-                        self.resolve(otherwise_arm, None),
-                    ),
+                // One condition for both arms, also when it has no node.
+                let enclosing = self.path;
+                let formula = if lazy {
+                    self.formula(node)
+                } else {
+                    Formula::TRUE
                 };
+                let [then, otherwise] =
+                    [(then_arm, true), (otherwise_arm, false)].map(|(arm, when)| {
+                        if lazy {
+                            let holds = if when {
+                                formula
+                            } else {
+                                self.reach.not(formula)
+                            };
+                            self.path = self.reach.and(enclosing, holds);
+                        }
+                        match test {
+                            Some(test) => self.resolve_when(test, when, arm),
+                            None => self.resolve(arm, None),
+                        }
+                    });
+                self.path = enclosing;
                 self.conditionals -= usize::from(nonconstant);
                 let (condition, then, otherwise) = (condition?, then?, otherwise?);
                 let integers = then.ty == Type::Integer && otherwise.ty == Type::Integer;
@@ -4422,7 +4497,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         self.variables.push(VariableUsage {
             name: name.text.clone(),
             writes: 0,
-            read_before_write: None,
+            assigned_elsewhere: Formula::FALSE,
+            unassigned_reads: Vec::new(),
         });
         let position = self.names.len();
         self.declare_name(
@@ -4433,7 +4509,11 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     number,
                     last_write: 0,
                     // A function starts again at every call.
-                    assigned: !self.calls.is_empty(),
+                    assigned: if self.calls.is_empty() {
+                        Formula::FALSE
+                    } else {
+                        Formula::TRUE
+                    },
                 },
             },
         );
@@ -4443,12 +4523,15 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// Writes `number` to the variable whose binding stands at `position`.
     fn assign(&mut self, position: usize, index: usize, number: Number) {
         self.variables[index].writes += 1;
+        let here = self.reach.elsewhere(self.path);
+        let elsewhere = self.variables[index].assigned_elsewhere;
+        self.variables[index].assigned_elsewhere = self.reach.or(elsewhere, here);
         self.names[position].1 = Binding::Variable {
             index,
             value: VariableValue {
                 number,
                 last_write: self.variables[index].writes,
-                assigned: true,
+                assigned: Formula::TRUE,
             },
         };
     }
@@ -4470,10 +4553,12 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     );
                     return None;
                 }
-                if !value.assigned {
+                let missing = self.reach.not(value.assigned);
+                let unassigned = self.reach.and(self.path, missing);
+                if unassigned != Formula::FALSE {
                     self.variables[index]
-                        .read_before_write
-                        .get_or_insert_with(|| site.clone());
+                        .unassigned_reads
+                        .push((site.clone(), unassigned));
                 }
                 Some(value.number)
             }
@@ -4877,6 +4962,10 @@ impl<'a, 'b> ModelRun<'a, 'b> {
 
     fn defer(&mut self, value: Access, site: &Site) -> Number {
         let node = self.model.graph.unresolved_real(site);
+        let branch = &self.model.branches[value.branch];
+        let reversed = (branch.plus, branch.minus) != (value.plus, value.minus);
+        self.reach
+            .flow_read(&self.model.graph, node, value.branch, reversed);
         self.deferred.push((node, value));
         Number::from_node(&self.model.graph, node)
     }
@@ -4952,6 +5041,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// of its own. The single input nodes it created go with it.
     fn discard_to(&mut self, mark: ExpressionMark) {
         self.model.graph.truncate(mark.len);
+        self.reach.truncate(mark.len);
         self.temperature = mark.temperature;
         self.mfactor = mark.mfactor;
         self.analog_operators = mark.operators;
@@ -5636,7 +5726,14 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// flows into the current out of each net (LRM 5.6.1.1, 5.6.1.2).
     fn finish(&mut self) {
         for variable in std::mem::take(&mut self.variables) {
-            if let Some(site) = variable.read_before_write.filter(|_| variable.writes != 0) {
+            // The first read that one evaluation can reach unassigned while
+            // another evaluation of the same instance assigns.
+            let elsewhere = variable.assigned_elsewhere;
+            let retained = variable.unassigned_reads.into_iter().find(|&(_, here)| {
+                let both = self.reach.and(here, elsewhere);
+                self.reach.satisfiable(both)
+            });
+            if let Some((site, _)) = retained {
                 self.report(
                     DiagnosticKind::UnsupportedOperation,
                     &site,
