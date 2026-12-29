@@ -180,6 +180,20 @@ use crate::mna::{Assembly, Matrix, NO_SLOT};
 use super::limiting::{apply_limiters, breakdown_junction, fet, junction};
 use super::operating_point::SetupError;
 
+/// A voltage-controlled branch current whose small-signal gain acquires a
+/// phase lag. The real conductance matrix already contains its DC gain.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DelayedGain {
+    /// Positive and negative terminals of the output current.
+    pub output: [usize; 2],
+    /// Positive and negative terminals of the controlling voltage.
+    pub input: [usize; 2],
+    /// Small-signal gain in siemens.
+    pub gain: f64,
+    /// Delay in seconds.
+    pub delay: f64,
+}
+
 /// The linearised device of every instance of a block, as the evaluator
 /// writes it: the currents into each terminal, and the conductances
 /// `g_ij = dI_i / dV_j`.
@@ -635,6 +649,35 @@ pub trait Block {
     /// [`IntegralState`]. The default is `evaluate`.
     fn evaluate_dynamic(&self, v: &[f64], gmin: f64, out: &mut Linearized) {
         self.evaluate(v, gmin, out);
+    }
+
+    /// The component of the operating-point gain of `lane` to multiply by
+    /// `exp(-j omega delay)` in AC. Sampled once for the entire sweep.
+    fn delayed_gain(&self, _lane: usize, _linearized: &Linearized) -> Option<DelayedGain> {
+        None
+    }
+
+    /// Number of additional transient state variables per lane. The history
+    /// owns their accepted values, and each trial has its own output buffer.
+    /// The states are currents in amperes, and the step error estimate
+    /// weighs them: the first field of a lane sets the scale of the others.
+    fn transient_states(&self) -> usize {
+        0
+    }
+
+    /// Writes the trial state and adds its current and tangent to `out`.
+    /// State buffers use the same `[field][lane]` layout as the voltages.
+    /// `previous` gives the physical step in seconds and the last accepted
+    /// state. At initialization, including every iteration of a charge-based
+    /// startup, it is `None`: seed the state at steady bias.
+    /// At a zero-time redistribution the step is zero.
+    fn update_transient(
+        &self,
+        _v: &[f64],
+        _previous: Option<(f64, &[f64])>,
+        _state: &mut [f64],
+        _out: &mut Linearized,
+    ) {
     }
 
     /// Whether the instances carry a charge, which

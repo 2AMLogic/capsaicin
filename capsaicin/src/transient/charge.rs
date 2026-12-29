@@ -143,11 +143,13 @@ impl HistoryStateId {
 /// One time point of a block, as [`ChargeHistory::linearize`] writes it:
 /// the linearised device, the charge and the time derivative of the charge.
 ///
-/// A caller allocates one and lends it to every trial, so a run allocates
-/// nothing per point.
+/// A caller lends the same buffers to every trial. A block with additional
+/// transient states sizes its scratch space on first use.
 #[derive(Debug, Clone)]
 pub struct Trial {
     time: f64,
+    /// Additional device states at this trial, in `[field][lane]` order.
+    device_state: Vec<f64>,
     /// The accepted snapshot used by a completed linearization.
     state: Option<HistoryStateId>,
     /// The device at the trial point: the resistive currents and
@@ -170,6 +172,7 @@ impl PartialEq for Trial {
         // checks the source snapshot separately.
         self.time == other.time
             && self.state.is_some() == other.state.is_some()
+            && self.device_state == other.device_state
             && self.linearized == other.linearized
             && self.charges == other.charges
             && self.derivative == other.derivative
@@ -183,6 +186,7 @@ impl Trial {
         Self {
             time: 0.0,
             state: None,
+            device_state: Vec::new(),
             linearized: Linearized::new(terminals, lanes),
             charges: Charges::new(terminals, lanes),
             derivative: vec![0.0; terminals * lanes],
@@ -193,6 +197,11 @@ impl Trial {
     /// first.
     pub fn time(&self) -> f64 {
         self.time
+    }
+
+    /// The additional device states at this trial.
+    pub(super) fn device_state(&self) -> &[f64] {
+        &self.device_state
     }
 
     /// The device currents and conductances, including the charge companion.
@@ -241,11 +250,15 @@ impl Trial {
     }
 
     /// `true` after a completed linearization when every current,
-    /// conductance, charge, capacitance and `dq/dt` of instance `lane`
+    /// conductance, charge, capacitance, `dq/dt` and device state of instance `lane`
     /// is finite.
     pub fn is_finite(&self, lane: usize) -> bool {
         self.state.is_some()
             && self.linearized.is_finite(lane)
+            && self
+                .device_state
+                .chunks_exact(self.lanes())
+                .all(|field| field[lane].is_finite())
             && self.charges.is_finite(lane)
             && self.derivative[lane..]
                 .iter()
@@ -281,6 +294,10 @@ pub struct ChargeHistory {
     lanes: usize,
     rule: Rule,
     state: HistoryStateId,
+    /// Additional state of the device at the last accepted time.
+    device_state: Vec<f64>,
+    /// The additional states at the accepted point before that one.
+    device_state_before: Vec<f64>,
     /// The accepted steps since the initial point or the last restart.
     steps: usize,
     /// The time of the last accepted point and of the one before it.
@@ -302,6 +319,8 @@ impl Clone for ChargeHistory {
             lanes: self.lanes,
             rule: self.rule,
             state: self.state,
+            device_state: self.device_state.clone(),
+            device_state_before: self.device_state_before.clone(),
             steps: self.steps,
             time: self.time,
             charge: self.charge.clone(),
@@ -317,6 +336,9 @@ impl Clone for ChargeHistory {
         self.lanes = source.lanes;
         self.rule = source.rule;
         self.state = source.state;
+        self.device_state.clone_from(&source.device_state);
+        self.device_state_before
+            .clone_from(&source.device_state_before);
         self.steps = source.steps;
         self.time = source.time;
         self.charge.clone_from(&source.charge);
@@ -334,6 +356,8 @@ impl PartialEq for ChargeHistory {
             && self.rule == other.rule
             && self.steps == other.steps
             && self.time == other.time
+            && self.device_state == other.device_state
+            && self.device_state_before == other.device_state_before
             && self.charge == other.charge
             && self.derivative == other.derivative
             && self.held == other.held
@@ -359,12 +383,27 @@ impl ChargeHistory {
             lanes,
             rule,
             state: HistoryStateId::fresh(),
+            device_state: Vec::new(),
+            device_state_before: Vec::new(),
             steps: 0,
             time: [None, None],
             charge: vec![0.0; 2 * points],
             derivative: vec![0.0; points],
             held: vec![false; points],
         }
+    }
+
+    /// Size the circuit's history and trial together at placement, before
+    /// cloning either for step halving and zero-time redistribution.
+    pub(super) fn for_block(block: &dyn Block, lanes: usize, rule: Rule) -> (Self, Trial) {
+        let mut trial = Trial::new(block.terminals(), lanes);
+        trial
+            .device_state
+            .resize(block.transient_states() * lanes, 0.0);
+        let mut history = Self::new(block.terminals(), lanes, rule);
+        history.device_state.clone_from(&trial.device_state);
+        history.device_state_before.clone_from(&trial.device_state);
+        (history, trial)
     }
 
     /// The rule the history integrates by.
@@ -391,6 +430,16 @@ impl ChargeHistory {
     /// The number of instances.
     pub fn lanes(&self) -> usize {
         self.lanes
+    }
+
+    /// The additional device states at the last accepted point.
+    pub(super) fn device_state(&self) -> &[f64] {
+        &self.device_state
+    }
+
+    /// The additional device states at the accepted point before the last.
+    pub(super) fn device_state_before(&self) -> &[f64] {
+        &self.device_state_before
     }
 
     /// The time of the last accepted point, `None` before the first.
@@ -493,6 +542,20 @@ impl ChargeHistory {
         } else {
             block.evaluate(v, gmin, &mut trial.linearized);
         }
+        trial
+            .device_state
+            .resize(self.lanes * block.transient_states(), 0.0);
+        if !trial.device_state.is_empty() {
+            // A startup companion solves for the steady state. Its zero-bias
+            // history is provisional and must not hold the device there.
+            let previous = match coefficients {
+                Companion::Step(_) => {
+                    self.time[0].map(|last| (time - last, self.device_state.as_slice()))
+                }
+                Companion::OperatingPoint | Companion::Startup(_) => None,
+            };
+            block.update_transient(v, previous, &mut trial.device_state, &mut trial.linearized);
+        }
         block.evaluate_charge(v, &mut trial.charges);
         // An evaluator can replace an output buffer. Check its shape before
         // indexing it or publishing a completed trial, even at the initial point.
@@ -587,6 +650,8 @@ impl ChargeHistory {
             }
         }
         self.derivative.copy_from_slice(&trial.derivative);
+        self.device_state_before.clone_from(&self.device_state);
+        self.device_state.clone_from(&trial.device_state);
         self.time = [Some(trial.time), self.time[0]];
         // The first point is the initial point, not a step.
         // A reset that engaged or released since the point before leaves no

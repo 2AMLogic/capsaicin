@@ -19,6 +19,7 @@
 //! | AC current, each of real and imaginary part against the magnitude | `1e-5` | `1e-14` A |
 //! | `tran_switch` node voltages | `1e-3` | `5e-3` V |
 //! | `tran_switch` source currents | `1e-3` | `2e-5` A |
+//! | `tran_phase` source currents | `1e-3` | `1e-6` A |
 //!
 //! The current floor is the round-off of a current that is a difference of
 //! two node voltages over a series resistance, in either simulator.
@@ -30,9 +31,11 @@
 use std::fs;
 use std::path::PathBuf;
 
-use capsaicin::ac::AcAnalysis;
-use capsaicin::newton::{Block, OperatingPoint, Options};
-use capsaicin::transient::{Method, TranResult, TransientAnalysis};
+use capsaicin::ac::{AcAnalysis, AcError};
+use capsaicin::bjt::{BjtBlock, Environment, Instance, Model, Polarity};
+use capsaicin::mna::Circuit;
+use capsaicin::newton::{Block, Charges, DelayedGain, Linearized, OperatingPoint, Options};
+use capsaicin::transient::{Method, Sources, Tran, TranResult, TransientAnalysis};
 use capsaicin_diff::compare::{compare, CompareOptions, Tolerance};
 use capsaicin_diff::raw::{self, Data, Plot, Variable};
 
@@ -49,6 +52,7 @@ const ATOL: f64 = 1e-14;
 /// for source currents, peaks of 5 mA.
 const TRANSIENT_VOLTAGE: Tolerance = Tolerance::new(5e-3, 1e-3);
 const TRANSIENT_CURRENT: Tolerance = Tolerance::new(2e-5, 1e-3);
+const PHASE_CURRENT: Tolerance = Tolerance::new(1e-6, 1e-3);
 
 fn exact() -> Options {
     Options {
@@ -129,6 +133,7 @@ fn compare_static(name: &str, deck: &Deck, expected: &str) -> Vec<String> {
 fn static_decks_match_the_oracle() {
     let mut failures = Vec::new();
     let mut compared = 0;
+    let mut sky130_npns = 0;
     for path in decks() {
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
         let deck = match read(&path) {
@@ -153,6 +158,13 @@ fn static_decks_match_the_oracle() {
             failures.extend(found.into_iter().take(200));
         }
         compared += 1;
+        if name.starts_with("pdk_sky130_npn_") {
+            sky130_npns += 1;
+            eprintln!("{name}: compared DC and AC");
+        }
+    }
+    if std::env::var_os("CAPSAICIN_PDK_SKY130").is_some() {
+        assert_eq!(sky130_npns, 3, "expected all three pinned SKY130 NPN cards");
     }
     assert!(compared >= 24, "only {compared} decks compared");
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
@@ -267,4 +279,301 @@ fn the_switching_transient_matches_the_oracle() {
         }
         assert!(comparison.passed(), "{name} {method:?}");
     }
+}
+
+/// Compare the lagged and control collector currents, and their common
+/// base drive, throughout both edges and the intervening settled bias.
+#[test]
+fn excess_phase_transient_matches_the_oracle() {
+    let deck = read(&decks_dir().join("tran_phase.sp")).unwrap();
+    let reference = raw::read_file(decks_dir().join("tran_phase.raw")).unwrap();
+    let lagged = reference.signal("i(vc)").unwrap();
+    let control = reference.signal("i(vc0)").unwrap();
+    assert_eq!(lagged.get(0), control.get(0));
+    // The difference the phase makes must be resolved by the comparison.
+    assert!((0..reference.n_points).any(|i| {
+        let value = lagged.get(i).re;
+        (value - control.get(i).re).abs()
+            > 50.0 * (PHASE_CURRENT.atol + PHASE_CURRENT.rtol * value.abs())
+    }));
+    let options = CompareOptions {
+        signals: Some(["i(vc)", "i(vc0)", "i(vb)"].map(str::to_owned).to_vec()),
+        default: PHASE_CURRENT,
+        ..Default::default()
+    };
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let actual = run(&deck, method);
+        let stop = reference.scale().get(reference.n_points - 1).re;
+        assert!((actual.times().last().unwrap() / stop - 1.0).abs() < 1e-12);
+        let comparison = compare(&reference, &plot(&actual), &options).unwrap();
+        assert!(comparison.passed(), "{method:?}: {comparison:#?}");
+    }
+}
+
+/// A capacitor whose block asks for gmin only while stepping, as a compiled
+/// model does. Between a node and an otherwise floating one, it makes the
+/// DC system singular and starts the run through the charge-based fallback.
+struct FloatingCapacitor(f64);
+
+impl Block for FloatingCapacitor {
+    fn terminals(&self) -> usize {
+        2
+    }
+
+    fn evaluate(&self, _v: &[f64], _gmin: f64, out: &mut Linearized) {
+        out.clear();
+    }
+
+    fn gmin_only_while_stepping(&self) -> bool {
+        true
+    }
+
+    fn has_charge(&self) -> bool {
+        true
+    }
+
+    fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {
+        let charge = self.0 * (v[0] - v[1]);
+        for (row, sign) in [(0, 1.0), (1, -1.0)] {
+            out.set_charge(row, 0, sign * charge);
+            out.set_capacitance(row, 0, 0, sign * self.0);
+            out.set_capacitance(row, 1, 0, -sign * self.0);
+        }
+    }
+}
+
+/// The charge-based startup of a singular DC circuit solves for the steady
+/// state: excess phase must not hold its provisional zero-bias current.
+#[test]
+fn excess_phase_follows_the_bias_through_a_charge_based_startup() {
+    let solve = |ptf: f64, method: Method| {
+        let model = Model::new(
+            Polarity::Npn,
+            [("is", 1e-15), ("bf", 100.0), ("tf", 1e-9), ("ptf", ptf)],
+        )
+        .unwrap();
+        let bjt = BjtBlock::new(&[(&model, &Instance::default())], Environment::default()).unwrap();
+        let capacitor = FloatingCapacitor(1e-12);
+        let mut circuit = Circuit::new();
+        circuit.voltage_source("vb", "b", "0", 0.7);
+        circuit.voltage_source("vcc", "cc", "0", 1.0);
+        circuit.resistor("rc", "cc", "c", 1e3);
+        circuit.nonlinear(
+            "q",
+            bjt.connections(0, ["c", "b", "0", "0"], ["q#c", "q#b", "q#e"]),
+        );
+        circuit.nonlinear("cf", ["c", "float"]);
+        let assembly = circuit.assemble().unwrap();
+        let q = [assembly.nonlinear.find("q").unwrap()];
+        let cf = [assembly.nonlinear.find("cf").unwrap()];
+        let blocks: [(&dyn Block, &[usize]); 2] = [(&bjt, &q), (&capacitor, &cf)];
+        let mut tran = Tran::new(1e-10, 1e-9);
+        tran.method = method;
+        let result = TransientAnalysis::with_blocks(
+            &assembly,
+            tran,
+            &Sources::default(),
+            &Default::default(),
+            &blocks,
+        )
+        .unwrap()
+        .run()
+        .unwrap();
+        [
+            result.signal("v(c)").unwrap(),
+            result.signal("i(vcc)").unwrap(),
+        ]
+    };
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let [voltage, current] = solve(0.0, method);
+        let [lagged_voltage, lagged_current] = solve(20.0, method);
+        // Forward active, well away from the supply.
+        assert!(voltage[0] < 0.5, "{}", voltage[0]);
+        for (control, lagged, tolerance) in [
+            (&voltage, &lagged_voltage, 1e-6),
+            (&current, &lagged_current, 1e-9),
+        ] {
+            // The bias is constant, so both cards hold their first value.
+            for &value in control.iter().chain(lagged) {
+                assert!(
+                    (value - control[0]).abs() < tolerance,
+                    "{method:?}: {value:e} against {:e}",
+                    control[0]
+                );
+            }
+        }
+    }
+}
+
+/// With every terminal voltage prescribed, the terminal charges are the same
+/// after one step and after two halves. Only the excess-phase state shows
+/// that the first step is too long.
+#[test]
+fn the_first_step_error_weighs_the_excess_phase_state() {
+    let deck = bjt_support::read_text(
+        "excess phase first step",
+        "\
+.model q npn (is=1e-15 bf=100 tf=28.6478897565p ptf=20)
+vc c 0 dc 1
+vb b 0 pulse(0.65 0.95 0 1n 1n 5n 10n)
+q1 c b 0 0 q
+.options reltol=1e-6
+.tran 1n 2n 0 1n
+",
+    )
+    .unwrap();
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let result = run(&deck, method);
+        let first = result.times()[1];
+        assert!(
+            first < 9e-12,
+            "{method:?} accepted a first step of {first:e}"
+        );
+    }
+}
+
+/// After the first step the circuit unknowns have a second-order predictor,
+/// while the excess-phase states stay first order. The controller must hold
+/// their own error to the tolerance while the delayed current settles.
+#[test]
+fn ordinary_steps_weigh_the_excess_phase_state_through_settling() {
+    let current = |ceiling: &str, method: Method| {
+        let deck = bjt_support::read_text(
+            "excess phase settling",
+            &format!(
+                "\
+.model q npn (is=1e-15 bf=100 tf=1n ptf=20)
+vc c 0 dc 1
+vb b 0 pulse(0.65 0.75 0 1n 1n 5n 10n)
+q1 c b 0 0 q
+.options reltol=1e-5 vntol=1e-8 abstol=1e-13
+.tran 1n 3n 0 {ceiling}
+"
+            ),
+        )
+        .unwrap();
+        let result = run(&deck, method);
+        let (times, values) = (result.times().to_vec(), result.signal("i(vc)").unwrap());
+        (times, values.to_vec())
+    };
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let (times, values) = current("1n", method);
+        let (fine_times, fine) = current("0.2p", method);
+        let mut worst = 0.0_f64;
+        for (&t, &i) in times.iter().zip(&values) {
+            let after = fine_times
+                .partition_point(|&at| at < t)
+                .clamp(1, fine_times.len() - 1);
+            let (t0, t1) = (fine_times[after - 1], fine_times[after]);
+            let weight = (t - t0) / (t1 - t0);
+            let reference = fine[after - 1] + weight * (fine[after] - fine[after - 1]);
+            worst = worst.max((i - reference).abs());
+        }
+        assert!(worst < 8e-6, "{method:?}: i(vc) is off by {worst:e} A");
+    }
+}
+
+/// A block of no instances has no states to weigh.
+#[test]
+fn an_empty_bjt_block_takes_the_first_step() {
+    let block = BjtBlock::new(&[], Environment::default()).unwrap();
+    let mut circuit = Circuit::new();
+    circuit.voltage_source("v", "a", "0", 1.0);
+    circuit.resistor("r", "a", "0", 1e3);
+    let assembly = circuit.assemble().unwrap();
+    let result = TransientAnalysis::with_blocks(
+        &assembly,
+        Tran::new(1e-9, 1e-8),
+        &Sources::default(),
+        &Default::default(),
+        &[(&block as &dyn Block, &[][..])],
+    )
+    .unwrap()
+    .run()
+    .unwrap();
+    let current = result.signal("i(v)").unwrap();
+    assert!(current.iter().all(|i| (i + 1e-3).abs() < 1e-12));
+}
+
+/// Conductances of 1 mS whose delayed gain the test chooses for each lane.
+struct DelayedConductance([([usize; 2], [usize; 2]); 2]);
+
+impl Block for DelayedConductance {
+    fn terminals(&self) -> usize {
+        2
+    }
+
+    fn evaluate(&self, _v: &[f64], _gmin: f64, out: &mut Linearized) {
+        out.clear();
+        for lane in 0..out.lanes() {
+            for row in 0..2 {
+                for col in 0..2 {
+                    let g = if row == col { 1e-3 } else { -1e-3 };
+                    out.set_conductance(row, col, lane, g);
+                }
+            }
+        }
+    }
+
+    fn delayed_gain(&self, lane: usize, _linearized: &Linearized) -> Option<DelayedGain> {
+        let (output, input) = self.0[lane];
+        Some(DelayedGain {
+            output,
+            input,
+            gain: 1e-3,
+            delay: 0.5e-9,
+        })
+    }
+}
+
+/// A terminal past the instance would index the next instance's matrix slots.
+#[test]
+fn ac_setup_rejects_a_delayed_gain_on_a_missing_terminal() {
+    let mut circuit = Circuit::new();
+    for (source, node, resistor, device) in [("v0", "a0", "r0", "x0"), ("v1", "a1", "r1", "x1")] {
+        let inner = format!("{node}i");
+        circuit.voltage_source(source, node, "0", 1.0);
+        circuit.resistor(resistor, node, inner.as_str(), 1e3);
+        circuit.nonlinear(device, [inner.as_str(), "0"]);
+    }
+    let assembly = circuit.assemble().unwrap();
+    let instances = ["x0", "x1"].map(|name| assembly.nonlinear.find(name).unwrap());
+    let valid = ([0, 1], [0, 1]);
+    for (lane, name) in ["x0", "x1"].into_iter().enumerate() {
+        for position in 0..4 {
+            let mut terminals = [0, 1, 0, 1];
+            terminals[position] = 2;
+            let [p, n, a, b] = terminals;
+            let mut stamps = [valid; 2];
+            stamps[lane] = ([p, n], [a, b]);
+            let block = DelayedConductance(stamps);
+            let options = exact();
+            let mut op = OperatingPoint::new(&assembly, &options);
+            op.block(&block, &instances).unwrap();
+            op.solve().unwrap();
+            let error = AcAnalysis::around(&op).err();
+            assert_eq!(
+                error,
+                Some(AcError::DelayedTerminal {
+                    instance: name.to_string(),
+                    terminal: 2,
+                })
+            );
+        }
+    }
+}
+
+/// The trait call with the buffer a BJT without excess phase asks for.
+#[test]
+fn a_bjt_without_excess_phase_accepts_an_empty_state_buffer() {
+    let model = Model::new(Polarity::Npn, [("is", 1e-15)]).unwrap();
+    let block = BjtBlock::new(&[(&model, &Instance::default())], Environment::default()).unwrap();
+    assert_eq!(block.transient_states(), 0);
+    let voltages = vec![0.0; block.terminals()];
+    let mut out = Linearized::new(block.terminals(), 1);
+    block.evaluate(&voltages, 0.0, &mut out);
+    let evaluated = out.clone();
+    block.update_transient(&voltages, None, &mut [], &mut out);
+    block.update_transient(&voltages, Some((1e-12, &[])), &mut [], &mut out);
+    assert_eq!(out, evaluated);
 }

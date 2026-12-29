@@ -269,6 +269,19 @@ fn build(
 /// the environment does not set.
 pub fn read(path: &Path) -> Result<Deck, String> {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    // The 11 V wrapper contains other devices. Probe its NPN in isolation.
+    let text = if let Some(line) = text.lines().find(|line| line.starts_with("* npn-card: ")) {
+        let card = pdk_path(line.trim_start_matches("* npn-card: "))?;
+        let result = std::process::Command::new("bash")
+            .arg(decks_dir().join("npn_card.sh"))
+            .arg(card)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{line}: expected one NPN card");
+        text.replace(line, &String::from_utf8(result.stdout).unwrap())
+    } else {
+        text
+    };
     read_text(&path.display().to_string(), &text)
 }
 
@@ -352,9 +365,8 @@ pub fn read_text(path: &str, text: &str) -> Result<Deck, String> {
     for line in &lines {
         let words = fields(line);
         let name = words[0].to_ascii_lowercase();
-        let empty = HashMap::new();
         let top = Names {
-            local: &empty,
+            local: &deck_params,
             library: library.as_ref(),
         };
         match name.chars().next().unwrap() {

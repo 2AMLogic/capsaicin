@@ -14,9 +14,10 @@
 //! ([`AcAnalysis::around`]): every block is evaluated once, at the
 //! solution voltages and with the options' gmin, into the conductances
 //! `dI_i/dV_j` and the capacitances `dQ_i/dV_j` of its instances, and each
-//! frequency stamps those as `G + j omega C` on top of the linear stamps,
-//! the way the Newton iteration stamps `G`. Without an operating point a
-//! nonlinear circuit is refused.
+//! frequency stamps those as `G + j omega C` on top of the linear stamps.
+//! A block can also identify a component of `G` with a transport delay,
+//! which the sweep rotates by its phase at each frequency. A nonlinear
+//! circuit requires an operating point.
 //!
 //! ```
 //! use capsaicin::ac::{AcAnalysis, FrequencyGrid, Spacing};
@@ -164,21 +165,22 @@ impl<'a, S: SparseLu<Value = Complex>> AcAnalysis<'a, S> {
     /// small-signal model of its nonlinear instances: every block is
     /// evaluated once, at the solution voltages and with the options' gmin,
     /// into the conductances and the capacitances each frequency then stamps
-    /// as `G + j omega C` beside the linear stamps. A linear circuit's
+    /// as `G + j omega C`, with a phase rotation for any delayed gain.
+    /// A linear circuit's
     /// operating point is accepted too, and adds nothing.
     ///
     /// # Errors
     ///
     /// [`AcError::NotConverged`] unless the operating point
     /// [converged](OperatingPoint::is_converged) at the options' gmin with
-    /// unscaled sources; [`AcError::Structure`] as for
+    /// unscaled sources; [`AcError::DelayedTerminal`] for a block whose
+    /// [delayed gain](crate::newton::Block::delayed_gain) names a missing
+    /// terminal; [`AcError::Structure`] as for
     /// [`AcAnalysis::with_solver`].
     pub fn around_with_solver<N: LinearSolver>(
         operating_point: &'a OperatingPoint<'a, N>,
     ) -> Result<Self, AcError> {
-        let small_signal = operating_point
-            .small_signal()
-            .ok_or(AcError::NotConverged)?;
+        let small_signal = operating_point.small_signal()?;
         Self::analysed(operating_point.assembly(), small_signal)
     }
 
@@ -331,6 +333,13 @@ pub enum AcError {
     /// The operating point given did not converge at the options' gmin
     /// with unscaled sources.
     NotConverged,
+    /// A block's delayed gain names a terminal outside the instance.
+    DelayedTerminal {
+        /// The instance, by name.
+        instance: String,
+        /// The out-of-range terminal.
+        terminal: usize,
+    },
     /// The pattern of the matrix is structurally singular.
     Structure {
         /// The unknown at which the structural rank fell short.
@@ -358,6 +367,10 @@ impl fmt::Display for AcError {
                 "the circuit has nonlinear instances: analyse it around its operating point"
             ),
             Self::NotConverged => write!(f, "the operating point has not converged"),
+            Self::DelayedTerminal { instance, terminal } => write!(
+                f,
+                "the delayed gain of nonlinear instance {instance} names missing terminal {terminal}"
+            ),
             Self::Structure { unknown } => {
                 write!(f, "the circuit is structurally singular at {unknown}")
             }

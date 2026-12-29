@@ -43,6 +43,7 @@
 
 use std::fmt;
 
+use crate::ac::AcError;
 use crate::mna::{Assembly, Complex, Matrix, GROUND, NO_SLOT};
 
 use super::block::{gather, predict_currents, rounding_floor, Block, Charges, Linearized, Placed};
@@ -420,11 +421,20 @@ pub(crate) struct SmallSignal {
     slots: Vec<u32>,
     conductance: Vec<f64>,
     capacitance: Vec<f64>,
+    delayed: Vec<DelayedStamp>,
+}
+
+/// The four slots of a controlled-current stamp, in ++, +-, -+, -- order.
+#[derive(Debug, PartialEq)]
+struct DelayedStamp {
+    slots: [u32; 4],
+    gain: f64,
+    delay: f64,
 }
 
 impl SmallSignal {
-    /// Stamps every instance as `G + j omega C` into the slots assembly
-    /// reserved, on top of what the matrix holds. Allocates nothing.
+    /// Stamps `G + j omega C` and the phase correction for any delayed
+    /// gain into the slots assembly reserved. Allocates nothing.
     pub(crate) fn stamp_ac(&self, omega: f64, m: &mut Matrix<Complex>) {
         for ((&slot, &g), &c) in self
             .slots
@@ -433,6 +443,15 @@ impl SmallSignal {
             .zip(&self.capacitance)
         {
             m.add(slot, Complex::new(g, omega * c));
+        }
+        for stamp in &self.delayed {
+            let (sin, cos) = (omega * stamp.delay).sin_cos();
+            let correction = Complex::new(cos - 1.0, -sin) * stamp.gain;
+            let [pp, pn, np, nn] = stamp.slots;
+            m.add(pp, correction);
+            m.add(pn, -correction);
+            m.add(np, -correction);
+            m.add(nn, correction);
         }
     }
 }
@@ -883,11 +902,16 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
     /// evaluated once more at the solution voltages, its time-dependent
     /// resistive part ([`Block::evaluate_dynamic`]) with its solved branch shunt
     /// and its charge, into the conductances and
-    /// capacitances of its instances. `None` unless the solution
-    /// converged.
-    pub(crate) fn small_signal(&self) -> Option<SmallSignal> {
+    /// capacitances of its instances.
+    ///
+    /// # Errors
+    ///
+    /// [`AcError::NotConverged`] unless the solution converged, and
+    /// [`AcError::DelayedTerminal`] for a delayed gain that names a
+    /// terminal its block does not have.
+    pub(crate) fn small_signal(&self) -> Result<SmallSignal, AcError> {
         if !self.converged {
-            return None;
+            return Err(AcError::NotConverged);
         }
         let mut small_signal = SmallSignal::default();
         for group in &self.groups {
@@ -903,6 +927,26 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                 .slots
                 .extend(group.placed.slots.iter().copied());
             for lane in 0..lanes {
+                if let Some(branch) = group.placed.block.delayed_gain(lane, &output) {
+                    let slot =
+                        |row, col| group.placed.slots[(lane * terminals + row) * terminals + col];
+                    let [p, n] = branch.output;
+                    let [a, b] = branch.input;
+                    // An out-of-range terminal would index another
+                    // instance's slots.
+                    if let Some(terminal) = [p, n, a, b].into_iter().find(|&t| t >= terminals) {
+                        let instance = group.placed.instances[lane];
+                        return Err(AcError::DelayedTerminal {
+                            instance: self.assembly.nonlinear.names[instance].clone(),
+                            terminal,
+                        });
+                    }
+                    small_signal.delayed.push(DelayedStamp {
+                        slots: [slot(p, a), slot(p, b), slot(n, a), slot(n, b)],
+                        gain: branch.gain,
+                        delay: branch.delay,
+                    });
+                }
                 for row in 0..terminals {
                     for col in 0..terminals {
                         small_signal
@@ -920,7 +964,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                 }
             }
         }
-        Some(small_signal)
+        Ok(small_signal)
     }
 
     /// Drops the sampled tolerances of the time integrals, so the next
