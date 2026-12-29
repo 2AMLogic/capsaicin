@@ -20,7 +20,8 @@
 //! The chain rule resolves the drain slope and weak body slopes. Finite
 //! differences handle the gate and ordinary body slopes.
 
-use super::params::{given, Instance, Params, Polarity, Release};
+use super::junction::Diode;
+use super::params::{Instance, Params, Polarity, Release};
 use super::tangent::Tangent;
 
 /// Celsius to kelvin.
@@ -101,6 +102,20 @@ pub struct OperatingPoint {
     pub igidl: f64,
     /// Gate-induced source leakage, the same at the physical source.
     pub igisl: f64,
+    /// The source-body junction current (10.1) into the source terminal
+    /// from the body, in amperes, positive when the junction is forward
+    /// biased on either polarity, as the oracle's `@m[ibs]`: it includes
+    /// trap-assisted tunnelling and `gmin`. It stays with the physical
+    /// source in reverse operation, and [`OperatingPoint::id`] does not
+    /// include it.
+    pub ibs: f64,
+    /// The drain-body junction current, the same at the physical drain.
+    pub ibd: f64,
+    /// The conductance of the source junction, `ibs` differentiated in the
+    /// voltage across the junction, in siemens.
+    pub gbs: f64,
+    /// The conductance of the drain junction.
+    pub gbd: f64,
     /// The derivatives of [`OperatingPoint::igidl`].
     pub gidl: LeakageConductances,
     /// The derivatives of [`OperatingPoint::igisl`].
@@ -198,112 +213,28 @@ const DERIVED_VBX_DEPLETION: f64 = 1.00022952483786;
 /// The floor the oracle gives each resistance of the substrate network, in
 /// ohms; a zero or negative value takes it too.
 const MIN_SUBSTRATE_RESISTANCE: f64 = 1.0e-3;
-/// The saturation current of the zero-area body junctions in the oracle's
-/// 4.5.0 path, in amperes per device and whatever the card's `jss` and
-/// `jsd`: their current is this times `exp(V / (n Vt))` with the emission
-/// coefficient `njs` or `njd` (`docs/bsim4.md`, the substrate-resistance
-/// network). The DC core does not model it.
-const ZERO_AREA_JUNCTION_CURRENT: f64 = 1.0e-14;
-/// Junction shunt conductance in siemens with the oracle's default gmin.
-const JUNCTION_GMIN: f64 = 1.0e-12;
-/// Upper limit in volts for treating a body-junction drop as a small
-/// perturbation of the intrinsic body bias, or of the intrinsic source or
-/// drain behind a terminal resistance.
-const JUNCTION_DISPLACEMENT: f64 = 1.0e-4;
-
 /// The voltages at the internal ends of the source and drain resistances,
-/// relative to the external source of the equivalent n-channel device, and
-/// those resistances there, in ohms.
+/// relative to the external source of the equivalent n-channel device.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct TerminalNodes {
     source: f64,
     drain: f64,
     /// Intrinsic body voltage relative to the solved source.
     vbs: f64,
-    source_ohms: f64,
-    drain_ohms: f64,
+    /// The voltage across the source and the drain junction diode, forward
+    /// positive.
+    junctions: [f64; 2],
 }
 
-impl TerminalNodes {
-    fn intrinsic_biases(&self, gate: f64) -> (f64, f64, f64) {
-        (self.drain - self.source, gate - self.source, self.vbs)
-    }
-
-    /// Unloaded forward biases at the two side junctions, each referred to
-    /// its own intrinsic terminal. The body network divides the external
-    /// bulk and intrinsic body voltages at each side node.
-    fn junction_biases(&self, vbulk: f64, network: Option<SubstrateNetwork>) -> [f64; 2] {
-        let vds = self.drain - self.source;
-        let bulk = vbulk - self.source;
-        let Some(network) = network else {
-            return [bulk, bulk - vds];
-        };
-        let node = |(to_bulk, to_body)| (to_bulk * bulk + to_body * self.vbs) / (to_bulk + to_body);
-        [node(network.source), node(network.drain) - vds]
-    }
-
-    fn junction_drops(&self, [source, drain]: [f64; 2]) -> [f64; 2] {
-        [self.source_ohms * source, self.drain_ohms * drain]
-    }
-}
-
-/// Trial currents for the direct drops and the coupled solve. Independent
-/// bounds span a rectangle. For matched shunts of the same sign, a bound
-/// on |Is - Id| cuts off its single-terminal corners. Test the endpoints
-/// of each remaining edge, retaining the common load even at zero Vds.
-fn terminal_current_trials(bounds: [f64; 2], exact: [bool; 2], difference: f64) -> Vec<[f64; 2]> {
-    let mut trials = Vec::new();
-    let mut add = |pair: [f64; 2]| {
-        if pair != [0.0; 2] && !trials.contains(&pair) {
-            trials.push(pair);
-        }
-    };
-    let [source, drain] = bounds;
-    add(bounds);
-    if difference.is_finite()
-        && (source - drain).abs() <= difference
-        && source.signum() == drain.signum()
-        && exact == [false; 2]
-    {
-        // Clip each single-terminal corner to the two edges that meet it.
-        let residual = |current: f64| difference.min(current.abs()).copysign(current);
-        add([residual(source), 0.0]);
-        add([source, source - residual(source)]);
-        add([0.0, residual(drain)]);
-        add([drain - residual(drain), drain]);
-    } else {
-        // Known shunts stay applied even when the opposite bound is zeroed.
-        let base = std::array::from_fn(|i| if exact[i] { bounds[i] } else { 0.0 });
-        add(base);
-        add([source, base[1]]);
-        add([base[0], drain]);
-    }
-    trials
-}
-
+/// The biases of the intrinsic device in the frame of the equivalent
+/// n-channel device referred to its physical source, and those across its
+/// two junction diodes.
 #[derive(Clone, Copy)]
-enum Junction {
-    Source,
-    Drain,
-}
-
-/// The ordinary diode selected by the effective junction geometry. Where
-/// the layout is unresolved, the current bound covers both possible diodes.
-#[derive(Clone, Copy, PartialEq)]
-enum JunctionSaturation {
-    Known(f64),
-    LayoutDependent { fixed: f64, geometric: f64 },
-    Unbounded,
-}
-
-impl JunctionSaturation {
-    fn upper(self) -> f64 {
-        match self {
-            Self::Known(current) => current,
-            Self::LayoutDependent { fixed, geometric } => fixed.max(geometric),
-            Self::Unbounded => f64::INFINITY,
-        }
-    }
+struct Intrinsic {
+    vds: f64,
+    vgs: f64,
+    vbs: f64,
+    junctions: [f64; 2],
 }
 
 /// The geometry the stress effect of one instance depends on, shared by
@@ -876,7 +807,7 @@ impl Dc {
     /// terms; `dlc` and `dwc` belong to the charge model. None of these
     /// takes the geometry scaling, so they are the same on the card and
     /// on its scaled copy.
-    fn dimensions(&self, inst: &Instance) -> Result<(f64, f64, f64), Unsupported> {
+    pub(super) fn dimensions(&self, inst: &Instance) -> Result<(f64, f64, f64), Unsupported> {
         let p = &self.params;
         let nf = inst.nf.max(1.0);
         let le = inst.l + p.xl;
@@ -1177,8 +1108,8 @@ impl Dc {
         } else {
             self.for_instance(inst)?
         };
-        let (vds, vgs, vbs) = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
-        let (vds, _, vbs) = forward_biases(vds, vgs, vbs);
+        let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
+        let (vds, _, vbs) = forward_biases(at.vds, at.vgs, at.vbs);
         let sized = dc.size(inst)?;
         let body = dc.body::<false>(&sized, vbs.into());
         let swing = dc.swing_factor::<false>(&sized, &body, vds.into());
@@ -1332,6 +1263,7 @@ impl Dc {
         }
     }
 
+    #[cfg(test)]
     /// The resistance the substrate current crosses between the intrinsic
     /// body and the external bulk node of one device, in ohms: three
     /// parallel paths, `rbpb`, `rbsb + rbps` and `rbdb + rbpd` (8.3.2), each
@@ -1345,6 +1277,7 @@ impl Dc {
             .map(SubstrateNetwork::resistance))
     }
 
+    #[cfg(test)]
     /// The body bias the model sees, relative to the operating source, at
     /// the biases `vds`, `vgs`, `vbs` of the equivalent n-channel device
     /// whose body bias is that of the external bulk node: with the
@@ -1353,30 +1286,96 @@ impl Dc {
     /// depends on the bias it moves, so the drop is solved for; without the
     /// network the bias is `vbs` as given.
     fn body_node(&self, inst: &Instance, vds: f64, vgs: f64, vbs: f64) -> Result<f64, Unsupported> {
-        self.loaded_body_node(inst, vds, vgs, vbs, 0.0)
+        let diodes = if self.has_body_network() {
+            Some(self.diodes(inst)?)
+        } else {
+            None
+        };
+        self.loaded_body_node(inst, vds, vgs, vbs, diodes.as_ref())
     }
 
-    /// As in `body_node`, with the voltage contributed by the junction
-    /// currents to the intrinsic body before substrate-current feedback.
+    /// The voltage across the source and the drain junction, forward
+    /// positive, at the drain bias `vds`, the external bulk node `bulk` and
+    /// the intrinsic body `body`, all against the physical source. Without
+    /// the substrate network the bulk node is the body side of both
+    /// junctions. With it each junction has a node of its own, between
+    /// `rbsb` and `rbps` on the source side and `rbdb` and `rbpd` on the
+    /// drain side, whose potential balances the junction current
+    /// (`docs/bsim4.md`, the substrate-resistance network).
+    fn junction_voltages(
+        network: Option<SubstrateNetwork>,
+        diodes: &[Diode; 2],
+        vds: f64,
+        bulk: f64,
+        body: f64,
+    ) -> [f64; 2] {
+        let Some(network) = network else {
+            return [bulk, bulk - vds];
+        };
+        let node = |(to_bulk, to_body): (f64, f64), terminal: f64, diode: &Diode| {
+            let total = to_bulk + to_body;
+            let unloaded = (to_bulk * bulk + to_body * body) / total - terminal;
+            // The junction current has the sign of its voltage and rises
+            // with it: the root lies between zero and the unloaded voltage.
+            let (mut low, mut high) = (unloaded.min(0.0), unloaded.max(0.0));
+            let mut v = unloaded;
+            for _ in 0..200 {
+                let (current, conductance) = diode.current(v);
+                let residual = total * (v - unloaded) + current;
+                if residual == 0.0 {
+                    break;
+                }
+                if residual > 0.0 {
+                    high = v;
+                } else {
+                    low = v;
+                }
+                let mut next = v - residual / (total + conductance);
+                if !(low < next && next < high) {
+                    next = low + 0.5 * (high - low);
+                }
+                if (next - v).abs() <= 2.0 * f64::EPSILON * v.abs() {
+                    return next;
+                }
+                v = next;
+            }
+            v
+        };
+        [
+            node(network.source, 0.0, &diodes[0]),
+            node(network.drain, vds, &diodes[1]),
+        ]
+    }
+
+    /// As in `body_node`, with the junction currents of the substrate
+    /// network drawn from its two junction nodes, which move the intrinsic
+    /// body with the substrate current.
     fn loaded_body_node(
         &self,
         inst: &Instance,
         vds: f64,
         vgs: f64,
         vbs: f64,
-        junction_shift: f64,
+        diodes: Option<&[Diode; 2]>,
     ) -> Result<f64, Unsupported> {
-        let Some(resistance) = self.body_resistance(inst)? else {
+        let Some(network) = self.substrate_network(inst)? else {
             return Ok(vbs);
         };
+        let resistance = network.resistance();
+        let response = network.junction_response();
         let (_, _, b) = forward_biases(vds, vgs, vbs);
-        let shifted = b + junction_shift;
         let residual = |body: f64| -> Result<f64, Unsupported> {
             let current = self.body_current(inst, vds, vgs, body)?;
-            Ok(body - shifted - resistance * current)
+            let drawn = diodes.map_or(0.0, |diodes| {
+                let physical = vbs + body - b;
+                let [source, drain] =
+                    Self::junction_voltages(Some(network), diodes, vds, vbs, physical);
+                response[0] * diodes[0].current(source).0 + response[1] * diodes[1].current(drain).0
+            });
+            Ok(body - b + drawn - resistance * current)
         };
         let settled = |body: f64, r: f64| r.abs() <= 1.0e-13 * (1.0 + body.abs());
-        let (low, r_low) = (shifted, residual(shifted)?);
+        let (low, r_low) = (b, residual(b)?);
         if settled(low, r_low) {
             return Ok(vbs + low - b);
         }
@@ -1390,10 +1389,10 @@ impl Dc {
         // first: probe from the drop the unloaded current would give,
         // doubling the distance until the residual changes sign.
         let toward_root = if r_low < 0.0 { 1.0 } else { -1.0 };
-        let reach = 1.0e3 * (1.0 + shifted.abs());
-        let mut span = r_low.abs().max(1.0e-9 * (1.0 + shifted.abs()));
+        let reach = 1.0e3 * (1.0 + b.abs());
+        let mut span = r_low.abs().max(1.0e-9 * (1.0 + b.abs()));
         let (high, r_high) = loop {
-            let high = shifted + toward_root * span;
+            let high = b + toward_root * span;
             let r_high = residual(high)?;
             if r_high * r_low <= 0.0 {
                 break (high, r_high);
@@ -1485,559 +1484,6 @@ impl Dc {
         Ok(core.isub + gidl.value + gisl.value)
     }
 
-    /// The loop gain of the solve of [`Dc::body_node`] at the intrinsic
-    /// body bias `vbs`: the resistance the substrate current crosses, times
-    /// the slope of that current in the body bias, at the biases `vds`,
-    /// `vgs`, `vbs` of the frame of [`forward_biases`]. A current that
-    /// enters the body node moves it by its drop across the network, times
-    /// `1 / (1 - gain)`: the displaced body moves the substrate current,
-    /// which the solve takes back across the network.
-    fn body_loop_gain(
-        &self,
-        inst: &Instance,
-        vds: f64,
-        vgs: f64,
-        vbs: f64,
-    ) -> Result<f64, Unsupported> {
-        let Some(resistance) = self.body_resistance(inst)? else {
-            return Ok(0.0);
-        };
-        let (_, _, b) = forward_biases(vds, vgs, vbs);
-        let step = 1.0e-7 * (1.0 + b.abs());
-        let current = |body: f64| self.body_current(inst, vds, vgs, body);
-        Ok(resistance * (current(b + step)? - current(b - step)?) / (2.0 * step))
-    }
-
-    /// The lower and upper bounds on the displacement of the intrinsic
-    /// body from the junction currents, in volts before amplification by
-    /// [`Dc::body_loop_gain`]. The oracle puts each junction at a node of
-    /// its own between the external bulk and intrinsic body: `rbsb` and
-    /// `rbps` on the source side and `rbdb` and `rbpd` on the drain side. A
-    /// junction is forward-biased by its node against its intrinsic
-    /// terminal, and not by the intrinsic body (`docs/bsim4.md`, the
-    /// substrate-resistance network). `vds` is the intrinsic drain and
-    /// `vbs` the intrinsic body, both against the intrinsic source;
-    /// `vbulk` is the external bulk node against it. Estimate the current at
-    /// the bias before the junction pulls its node toward the terminal.
-    fn junction_displacement_bounds(
-        &self,
-        inst: &Instance,
-        vds: f64,
-        vbs: f64,
-        vbulk: f64,
-    ) -> [f64; 2] {
-        let Ok(Some(network)) = self.substrate_network(inst) else {
-            return [f64::NEG_INFINITY, f64::INFINITY];
-        };
-        // To the external bulk node, and to the intrinsic body, on a side.
-        let source = network.source;
-        let drain = network.drain;
-        let total = |side: (f64, f64)| side.0 + side.1;
-        // The node of a side divides the bulk and body potentials.
-        let node = |side: (f64, f64)| (side.0 * vbulk + side.1 * vbs) / total(side);
-        let source_current = self.junction_current_bound(inst, node(source), Junction::Source);
-        let drain_current = self.junction_current_bound(inst, node(drain) - vds, Junction::Drain);
-        let [source_response, drain_response] = network.junction_response();
-        let source_drop = source_response * source_current;
-        let drain_drop = drain_response * drain_current;
-        if !source_drop.is_finite() || !drain_drop.is_finite() {
-            return [f64::NEG_INFINITY, f64::INFINITY];
-        }
-        // Each junction can pull its node toward its terminal by a different
-        // amount. Opposing estimates at the unloaded nodes may not cancel
-        // once the junctions conduct, so bound the two directions separately.
-        [
-            source_drop.min(0.0) + drain_drop.min(0.0),
-            source_drop.max(0.0) + drain_drop.max(0.0),
-        ]
-    }
-
-    /// Upper bound on the saturation current at the device temperature. An
-    /// explicit area and perimeter determine it exactly. An omitted layout
-    /// dimension can leave a choice between the fixed and geometric diode.
-    fn junction_saturation(&self, inst: &Instance, side: Junction) -> JunctionSaturation {
-        let p = &self.params;
-        let (
-            area,
-            perimeter,
-            [bottom, sidewall, gate_edge],
-            [jt_bottom, jt_side, jt_gate],
-            emission,
-            xti,
-        ) = match side {
-            Junction::Source => (
-                inst.as_,
-                inst.ps,
-                [p.jss, p.jsws, p.jswgs],
-                [p.jtss, p.jtssws, p.jtsswgs],
-                p.njs,
-                p.xtis,
-            ),
-            Junction::Drain => (
-                inst.ad,
-                inst.pd,
-                p.drain_current_densities(),
-                [
-                    given(p.jtsd).unwrap_or(p.jtss),
-                    given(p.jtsswd).unwrap_or(p.jtssws),
-                    given(p.jtsswgd).unwrap_or(p.jtsswgs),
-                ],
-                p.drain_emission_coefficient(),
-                p.drain_temperature_exponent(),
-            ),
-        };
-        let area = given(area);
-        let perimeter = given(perimeter);
-        let unknown_area = area.is_none() && [p.dmcg, p.dmci, p.dmdg, p.dmcgt] != [0.0; 4];
-        if area.is_some_and(|area| !area.is_finite() || area < 0.0)
-            || perimeter.is_some_and(|length| !length.is_finite() || length < 0.0)
-            || (unknown_area && (bottom > 0.0 || gate_edge > 0.0))
-            || (perimeter.is_none() && sidewall > 0.0)
-        {
-            return JunctionSaturation::Unbounded;
-        }
-        let area = area.unwrap_or(0.0);
-        // On the 4.5 path with permod = 1, the oracle subtracts the
-        // gate width from even a written zero isolation perimeter for
-        // the tunnelling current.
-        let sidewall_possible =
-            perimeter != Some(0.0) || (p.release == Release::Bsim45 && p.permod == 1);
-        if ((unknown_area || area != 0.0) && jt_bottom != 0.0)
-            || (sidewall_possible && jt_side != 0.0)
-            || jt_gate != 0.0
-        {
-            return JunctionSaturation::Unbounded;
-        }
-        let fixed = match p.release {
-            Release::Bsim45 => ZERO_AREA_JUNCTION_CURRENT,
-            Release::Bsim46 => 0.0,
-        };
-        let vt = self.vt();
-        let Ok((_, _, width)) = self.dimensions(inst) else {
-            return JunctionSaturation::Unbounded;
-        };
-        let gate_width = width * inst.nf.max(1.0);
-        let isolation = perimeter.map(|length| {
-            if p.permod == 1 {
-                length - gate_width
-            } else {
-                length
-            }
-        });
-        if area == 0.0 && isolation.is_some_and(|length| length <= 0.0) {
-            // Zero effective geometry selects the release-specific current,
-            // even when the model supplies a gate-edge density.
-            if unknown_area && fixed != 0.0 {
-                // A nonzero layout area selects the geometric diode, whose
-                // active densities here are all zero.
-                JunctionSaturation::LayoutDependent {
-                    fixed,
-                    geometric: 0.0,
-                }
-            } else {
-                JunctionSaturation::Known(fixed)
-            }
-        } else {
-            // With nonzero geometry the 4.5 oracle uses the signed
-            // perimeter after subtracting the gate width. The sidewall
-            // term can offset the bottom current. The 4.6 path clips
-            // the perimeter before forming the sum.
-            let isolation_length = isolation.unwrap_or(0.0);
-            let isolation_length = match p.release {
-                Release::Bsim45 => isolation_length,
-                Release::Bsim46 => isolation_length.max(0.0),
-            };
-            let nominal = area * bottom.max(0.0)
-                + isolation_length * sidewall.max(0.0)
-                + gate_width * gate_edge.max(0.0);
-            let tnom = p.tnom + KELVIN;
-            let vtnom = THERMAL_VOLTAGE_PER_KELVIN * tnom;
-            let log_scale = (silicon_bandgap(tnom) / vtnom - silicon_bandgap(self.temp_k) / vt
-                + xti * (self.temp_k / tnom).ln())
-                / emission;
-            let scaled = nominal * log_scale.exp();
-            if !scaled.is_finite() {
-                return JunctionSaturation::Unbounded;
-            }
-            let scaled = scaled.max(0.0);
-            // With the default layout an odd finger count leaves an outer
-            // diffusion on each side. With even fingers both ends are source.
-            // An outer diffusion contributes at least one junction width to
-            // its perimeter when the layout lengths are nonnegative.
-            let outer_perimeter = p.geomod == 0
-                && inst.nf >= 1.0
-                && inst.nf.fract() == 0.0
-                && (inst.nf % 2.0 == 1.0 || matches!(side, Junction::Source))
-                && p.dmcg >= 0.0
-                && p.dmci >= 0.0
-                && p.dmcgt == 0.0;
-            if area == 0.0 && isolation.is_none() && !outer_perimeter && fixed != scaled {
-                // An omitted perimeter can be zero on a shared diffusion.
-                JunctionSaturation::LayoutDependent {
-                    fixed,
-                    geometric: scaled,
-                }
-            } else {
-                JunctionSaturation::Known(scaled)
-            }
-        }
-    }
-
-    fn breakdown_parameters(&self, side: Junction) -> (f64, f64) {
-        let p = &self.params;
-        match side {
-            Junction::Source => (p.bvs, p.xjbvs),
-            Junction::Drain => (
-                given(p.bvd).unwrap_or(p.bvs),
-                given(p.xjbvd).unwrap_or(p.xjbvs),
-            ),
-        }
-    }
-
-    /// Bound the omitted junction current at its unloaded bias. The bottom,
-    /// isolation-sidewall and gate-sidewall currents share the junction's
-    /// emission coefficient (BSIM4.5 manual, chapters 10–12). The oracle's
-    /// gmin shunts the junction even when its diode is absent. An infinite
-    /// estimate signals a current that the guard cannot bound.
-    fn junction_current_bound(&self, inst: &Instance, forward: f64, side: Junction) -> f64 {
-        // At zero bias the ordinary diode, tunnelling and gmin currents
-        // vanish on diomod 1. On diomod 0 and 2 the clamped breakdown
-        // contribution still needs a bound, even at zero bias.
-        let zero = forward == 0.0;
-        let p = &self.params;
-        if zero && p.diomod == 1 {
-            return 0.0;
-        }
-        let saturation = self.junction_saturation(inst, side).upper();
-        if !saturation.is_finite() {
-            return f64::INFINITY;
-        }
-        let shunt = JUNCTION_GMIN * forward;
-        let emission = match side {
-            Junction::Source => p.njs,
-            Junction::Drain => p.drain_emission_coefficient(),
-        };
-        let vt = self.vt();
-        if saturation == 0.0 {
-            return shunt;
-        }
-        // Ordinary saturation current cannot bound reverse breakdown.
-        if emission <= 0.0 || (forward < 0.0 && p.diomod != 1) {
-            return f64::INFINITY;
-        }
-        let exponent = forward / (emission * vt);
-        if exponent > 40.0 {
-            return f64::INFINITY;
-        }
-        if forward < 0.0 {
-            return saturation * exponent.exp_m1() + shunt;
-        }
-        // The breakdown prefactor contributes at positive bias too on
-        // diomod 0 and 2 (manual, chapter 10.1). Bound it by its full
-        // magnitude, omitting the subtractive exponential. On diomod 0
-        // ngspice-47 floors exp(-BV/NVt) at exp(-34); a 1e15 fitting
-        // coefficient makes this visible even at BV = 10 V.
-        let breakdown = if p.diomod == 1 {
-            0.0
-        } else {
-            let (voltage, factor) = self.breakdown_parameters(side);
-            if !matches!(p.diomod, 0 | 2)
-                || !voltage.is_finite()
-                || voltage <= 0.0
-                || !factor.is_finite()
-                || factor < 0.0
-                || (p.diomod == 2 && factor == 0.0)
-            {
-                return f64::INFINITY;
-            }
-            factor * (-voltage / (emission * vt)).max(-34.0).exp()
-        };
-        if zero {
-            return saturation * breakdown;
-        }
-        saturation * (exponent.exp() + breakdown) + shunt
-    }
-
-    /// Refuse junction currents whose bounded displacement leaves the range
-    /// of the estimate, or whose smaller displacement appreciably changes a
-    /// reported observable. Compare in the operating-source frame so that
-    /// the small intrinsic gds is judged in reverse operation too.
-    fn check_body_junctions(
-        &self,
-        inst: &Instance,
-        vds: f64,
-        vgs: f64,
-        vbs: f64,
-        vbulk: f64,
-    ) -> Result<(), Unsupported> {
-        if !self.has_body_network() {
-            return Ok(());
-        }
-        let drops = self.junction_displacement_bounds(inst, vds, vbs, vbulk);
-        if drops == [0.0; 2] {
-            return Ok(());
-        }
-        let reason = Unsupported(
-            "a body junction behind the substrate-resistance network, whose current is not modelled",
-        );
-        let gain = self.body_loop_gain(inst, vds, vgs, vbs)?;
-        // The displacement estimate applies on the stable side of the fold.
-        if !gain.is_finite() || gain >= 1.0 {
-            return Err(reason);
-        }
-        let displacements = drops.map(|drop| drop / (1.0 - gain));
-        let range = -JUNCTION_DISPLACEMENT..=JUNCTION_DISPLACEMENT;
-        if displacements.iter().any(|drop| !range.contains(drop)) {
-            return Err(reason);
-        }
-
-        let (d, g, b) = forward_biases(vds, vgs, vbs);
-        let shifted = displacements.map(|drop| b - drop);
-        if shifted == [b; 2] {
-            return Ok(());
-        }
-        let nominal = self.biased(inst, d, g, b)?;
-        for body in shifted {
-            if body == b {
-                continue;
-            }
-            let displaced = self.biased(inst, d, g, body)?;
-            if Self::junction_moves_an_observable(vds, &nominal, &displaced) {
-                return Err(reason);
-            }
-        }
-        Ok(())
-    }
-
-    /// Allow half the docs/models.md tolerance for an omitted junction
-    /// current: whether the operating point at the displaced bias differs
-    /// from `nominal` in a reported observable, the displaced point as the
-    /// reference and with the oracle floors. `vds` is the drain bias of the
-    /// applied frame: in reverse operation the applied-terminal drain
-    /// conductance also includes the response to moving the operating
-    /// source, and the small intrinsic gds is judged there too.
-    fn junction_moves_an_observable(
-        vds: f64,
-        nominal: &OperatingPoint,
-        displaced: &OperatingPoint,
-    ) -> bool {
-        let close = |a: f64, b: f64, floor: f64| {
-            a.is_finite()
-                && b.is_finite()
-                && ((a.abs() <= floor && b.abs() <= floor)
-                    || (a - b).abs() <= 5e-4 * b.abs().max(floor))
-        };
-        let reverse_gds = |op: &OperatingPoint| op.gds + op.gm + op.gmb;
-        [
-            (nominal.vth, displaced.vth, 0.0),
-            (nominal.vgsteff, displaced.vgsteff, 0.0),
-            (nominal.vdsat, displaced.vdsat, 0.0),
-            (nominal.vdseff, displaced.vdseff, 0.0),
-            (nominal.id, displaced.id, 1e-12),
-            (nominal.isub, displaced.isub, 1e-12),
-            (nominal.igidl, displaced.igidl, 1e-12),
-            (nominal.igisl, displaced.igisl, 1e-12),
-            (nominal.gm, displaced.gm, 1e-14),
-            (nominal.gds, displaced.gds, 1e-14),
-            (nominal.gmb, displaced.gmb, 1e-14),
-        ]
-        .into_iter()
-        .any(|(a, b, floor)| !close(a, b, floor))
-            || (vds < 0.0 && !close(reverse_gds(nominal), reverse_gds(displaced), 1e-14))
-    }
-
-    /// Equal, bias-independent resistances, including the contact,
-    /// minimum and diffusion terms of either resistance mode.
-    fn equal_fixed_resistances(&self, nodes: &TerminalNodes) -> bool {
-        let p = &self.params;
-        nodes.source_ohms == nodes.drain_ohms
-            && (p.rdsmod == 0 || (p.rsw == 0.0 && p.rdw == 0.0) || (p.prwg == 0.0 && p.prwb == 0.0))
-    }
-
-    /// Identical monotone shunts behind equal fixed resistances oppose the
-    /// intrinsic drain-to-source voltage. With identical body-network arms
-    /// each diode sees the same divider and local series resistance, so a
-    /// difference of at most |Vds| drives the differential current.
-    fn junction_current_difference(
-        &self,
-        inst: &Instance,
-        span: f64,
-        biases: [f64; 2],
-        network: Option<SubstrateNetwork>,
-    ) -> f64 {
-        let p = &self.params;
-        if network.is_some_and(|net| net.source != net.drain) {
-            return f64::INFINITY;
-        }
-        let saturation = self.junction_saturation(inst, Junction::Source);
-        if saturation != self.junction_saturation(inst, Junction::Drain)
-            || saturation == JunctionSaturation::Unbounded
-            || (matches!(saturation, JunctionSaturation::LayoutDependent { .. })
-                && !(p.geomod == 0
-                    && inst.nf % 2.0 == 1.0
-                    && inst.as_ == inst.ad
-                    && inst.ps == inst.pd))
-            || p.drain_emission_coefficient() != p.njs
-            || (p.diomod != 0 && p.ijthdfwd != p.ijthsfwd)
-            || (p.diomod != 1
-                && self.breakdown_parameters(Junction::Source)
-                    != self.breakdown_parameters(Junction::Drain))
-            || (p.diomod == 2 && p.ijthsrev != p.ijthdrev)
-        {
-            return f64::INFINITY;
-        }
-        if span == 0.0 {
-            return 0.0;
-        }
-
-        // Allow the checked motion of the terminal and of the common
-        // body. A local series resistance pulls a reverse bias toward zero
-        // and reduces the slope of a forward-biased diode.
-        let margin = if network.is_some() {
-            2.0 * JUNCTION_DISPLACEMENT
-        } else {
-            JUNCTION_DISPLACEMENT
-        };
-        let high = (biases[0].max(biases[1]) + margin).next_up();
-        let high = if network.is_some() {
-            high.max(0.0)
-        } else {
-            high
-        };
-        let nvt = p.njs * self.vt();
-        if nvt <= 0.0 || high / nvt > 40.0 {
-            return f64::INFINITY;
-        }
-        let breakdown = if p.diomod == 1 {
-            0.0
-        } else {
-            // On the forward branch the breakdown exponential decays,
-            // so its slope is at most the full prefactor divided by nVt.
-            // Keep independent trials if a junction could reach reverse
-            // breakdown, including the drop across its local resistance.
-            let at_zero = self.junction_current_bound(inst, 0.0, Junction::Source);
-            let local_drop = network.map_or(0.0, |net| at_zero / (net.source.0 + net.source.1));
-            if biases[0].min(biases[1]) - margin <= local_drop {
-                return f64::INFINITY;
-            }
-            at_zero * (span / nvt)
-        };
-        // Maximum exponential increment across the span, evaluated
-        // without subtracting two nearly equal forward currents.
-        let ordinary = saturation.upper() * (high / nvt).exp() * -(-span / nvt).exp_m1();
-        (ordinary + breakdown + JUNCTION_GMIN * span).next_up()
-    }
-
-    /// Refuse a body junction whose current, crossing the resistance of
-    /// its terminal, would move the intrinsic source or drain by more than
-    /// [`JUNCTION_DISPLACEMENT`], a current the DC core does not model,
-    /// or whose smaller move appreciably changes a reported observable.
-    fn check_terminal_junctions(
-        &self,
-        inst: &Instance,
-        ports: [f64; 3],
-        nodes: &TerminalNodes,
-    ) -> Result<(), Unsupported> {
-        let network = self.substrate_network(inst)?;
-        let biases = nodes.junction_biases(ports[2], network);
-        let current = |ohms, bias, side| {
-            if ohms == 0.0 && network.is_none() {
-                0.0
-            } else {
-                self.junction_current_bound(inst, bias, side)
-            }
-        };
-        let currents = [
-            current(nodes.source_ohms, biases[0], Junction::Source),
-            current(nodes.drain_ohms, biases[1], Junction::Drain),
-        ];
-        let exact = std::array::from_fn(|i| currents[i] == JUNCTION_GMIN * biases[i]);
-        let response = network.map_or([0.0; 2], SubstrateNetwork::junction_response);
-        let difference = if self.equal_fixed_resistances(nodes) && exact == [false; 2] {
-            self.junction_current_difference(inst, ports[0].abs(), biases, network)
-        } else {
-            f64::INFINITY
-        };
-        let trials = terminal_current_trials(currents, exact, difference);
-        self.check_terminal_loads(
-            inst, ports, nodes, trials, response.map(|ohms| -ohms),
-            Unsupported("a body junction current across the resistance of its terminal, which is not modelled"),
-        )
-    }
-
-    /// Check the trial currents at the physical source and drain,
-    /// both at their direct voltage drops and after solving the coupled nodes.
-    /// The body response converts each injected current to the intrinsic
-    /// body shift before substrate-current feedback.
-    fn check_terminal_loads(
-        &self,
-        inst: &Instance,
-        ports @ [_, gate, bulk]: [f64; 3],
-        nodes: &TerminalNodes,
-        trials: Vec<[f64; 2]>,
-        body_response: [f64; 2],
-        reason: Unsupported,
-    ) -> Result<(), Unsupported> {
-        if trials.is_empty() {
-            return Ok(());
-        }
-        let range = -JUNCTION_DISPLACEMENT..=JUNCTION_DISPLACEMENT;
-        let (d, g, b) = nodes.intrinsic_biases(gate);
-        let nominal = self.biased(inst, d, g, b)?;
-        let nominal_body = b + nodes.source;
-        let check = |source, drain, b| {
-            if self.has_body_network() && !range.contains(&(b + source - nominal_body)) {
-                return Err(reason.clone());
-            }
-            let displaced = self.biased(inst, drain - source, gate - source, b)?;
-            if Self::junction_moves_an_observable(nodes.drain - nodes.source, &nominal, &displaced)
-            {
-                return Err(reason.clone());
-            }
-            Ok(())
-        };
-        for currents in trials {
-            let drops = nodes.junction_drops(currents);
-            if drops.iter().any(|drop| !range.contains(drop)) {
-                return Err(reason);
-            }
-            let body_shift = body_response[0] * currents[0] + body_response[1] * currents[1];
-            if !range.contains(&body_shift) {
-                return Err(reason);
-            }
-            let moved =
-                |source, drain| source != nodes.source || drain != nodes.drain || body_shift != 0.0;
-            let source = nodes.source + drops[0];
-            let drain = nodes.drain + drops[1];
-            if moved(source, drain) {
-                let body = self.loaded_body_node(
-                    inst,
-                    drain - source,
-                    gate - source,
-                    bulk - source,
-                    body_shift,
-                )?;
-                check(source, drain, body)?;
-            }
-            if ports[0] == 0.0 && currents[0] == currents[1] && self.equal_fixed_resistances(nodes)
-            {
-                // The direct common shift is the coupled solution: Vds
-                // stays zero, so neither channel nor substrate current flows.
-                continue;
-            }
-            let loaded = self.external_nodes(inst, ports, Some((nodes, currents, body_shift)))?;
-            if !range.contains(&(loaded.source - nodes.source))
-                || !range.contains(&(loaded.drain - nodes.drain))
-            {
-                return Err(reason);
-            }
-            if moved(loaded.source, loaded.drain) {
-                check(loaded.source, loaded.drain, loaded.vbs)?;
-            }
-        }
-        Ok(())
-    }
-
     /// The biases of the intrinsic device: the terminal voltages of the
     /// equivalent n-channel card referred to the external source, and with
     /// terminal resistances the voltages at their internal ends, which the
@@ -2050,22 +1496,31 @@ impl Dc {
         vds: f64,
         vgs: f64,
         vbs: f64,
-    ) -> Result<(f64, f64, f64), Unsupported> {
+    ) -> Result<Intrinsic, Unsupported> {
         let sign = self.sign();
         let (d, g, b) = (sign * vds, sign * vgs, sign * vbs);
         if self.has_terminal_resistance(inst) {
-            let nodes = self.external_nodes(inst, [d, g, b], None)?;
-            let (vds, vgs, body) = nodes.intrinsic_biases(g);
-            self.check_body_junctions(inst, vds, vgs, body, b - nodes.source)?;
-            self.check_terminal_junctions(inst, [d, g, b], &nodes)?;
-            Ok((vds, vgs, body))
-        } else if self.has_body_network() {
-            let body = self.body_node(inst, d, g, b)?;
-            self.check_body_junctions(inst, d, g, body, b)?;
-            Ok((d, g, body))
-        } else {
-            Ok((d, g, b))
+            let nodes = self.external_nodes(inst, [d, g, b])?;
+            return Ok(Intrinsic {
+                vds: nodes.drain - nodes.source,
+                vgs: g - nodes.source,
+                vbs: nodes.vbs,
+                junctions: nodes.junctions,
+            });
         }
+        let mut intrinsic = Intrinsic {
+            vds: d,
+            vgs: g,
+            vbs: b,
+            junctions: [b, b - d],
+        };
+        if let Some(network) = self.substrate_network(inst)? {
+            let diodes = self.diodes(inst)?;
+            intrinsic.vbs = self.loaded_body_node(inst, d, g, b, Some(&diodes))?;
+            intrinsic.junctions =
+                Self::junction_voltages(Some(network), &diodes, d, b, intrinsic.vbs);
+        }
+        Ok(intrinsic)
     }
 
     /// The voltages at the internal ends of the source and drain
@@ -2078,28 +1533,18 @@ impl Dc {
     /// there is no diffusion one (`docs/bsim4.md`). The channel current
     /// crosses both resistances, and the impact-ionisation current the one
     /// at the operating drain. The junction current of a terminal crosses
-    /// its terminal resistance too. For the guard's loaded solve, inject
-    /// the estimated currents at the two nodes and re-solve both balances.
+    /// its terminal resistance too.
     fn external_nodes(
         &self,
         inst: &Instance,
         [vds, vgs, vbs]: [f64; 3],
-        load: Option<(&TerminalNodes, [f64; 2], f64)>,
     ) -> Result<TerminalNodes, Unsupported> {
-        let (currents, body_shift) =
-            load.map_or(([0.0; 2], 0.0), |(_, currents, shift)| (currents, shift));
         let p = &self.params;
         let external = p.rdsmod == 1;
         let source_diffusion = Self::diffusion_resistance(p.rsh, inst.nrs);
         let drain_diffusion = Self::diffusion_resistance(p.rsh, inst.nrd);
-        // The gate-edge sidewall current flows with no explicit geometry.
-        if ((external || source_diffusion > 0.0) && p.jswgs != 0.0)
-            || ((external || drain_diffusion > 0.0) && p.drain_current_densities()[2] != 0.0)
-        {
-            return Err(Unsupported(
-                "a gate-edge junction current (jswgs, jswgd) behind a terminal resistance",
-            ));
-        }
+        let diodes = self.diodes(inst)?;
+        let network = self.substrate_network(inst)?;
         let width = (1.0e6 * self.size(inst)?.weffcj).powf(p.wr) * inst.nf.max(1.0);
         let flat_band = if p.ngate > 0.0 {
             THERMAL_VOLTAGE_PER_KELVIN * (p.tnom + KELVIN) * (p.ngate / p.nsd).ln()
@@ -2126,14 +1571,22 @@ impl Dc {
             let contact = if diffusion > 0.0 { 0.0 } else { 1.0e-3 };
             contact + (variable + minimum) / width + diffusion
         };
-        let terminal_drops = |x: [f64; 2],
-                              shift: f64,
-                              [source_junction, drain_junction]: [f64; 2]|
-         -> Result<[f64; 2], Unsupported> {
+        let junctions = |x: [f64; 2], body: f64| {
+            Self::junction_voltages(network, &diodes, x[1] - x[0], vbs - x[0], body)
+        };
+        let terminal_drops = |x: [f64; 2]| -> Result<[f64; 2], Unsupported> {
             let (intrinsic_vds, intrinsic_vgs, external_vbs) =
                 (x[1] - x[0], vgs - x[0], vbs - x[0]);
-            let intrinsic_vbs =
-                self.loaded_body_node(inst, intrinsic_vds, intrinsic_vgs, external_vbs, shift)?;
+            let intrinsic_vbs = self.loaded_body_node(
+                inst,
+                intrinsic_vds,
+                intrinsic_vgs,
+                external_vbs,
+                Some(&diodes),
+            )?;
+            let [source_side, drain_side] = junctions(x, intrinsic_vbs);
+            let source_junction = diodes[0].current(source_side).0;
+            let drain_junction = diodes[1].current(drain_side).0;
             let (d, g, b) = forward_biases(intrinsic_vds, intrinsic_vgs, intrinsic_vbs);
             let core = self.core_n::<false>(inst, d.into(), g, b.into(), None)?;
             let (at_source, at_drain) = if intrinsic_vds < 0.0 {
@@ -2155,36 +1608,19 @@ impl Dc {
             ])
         };
         let residual = |x: [f64; 2]| -> Result<[f64; 2], Unsupported> {
-            let [source, drain] = terminal_drops(x, body_shift, currents)?;
+            let [source, drain] = terminal_drops(x)?;
             Ok([x[0] - source, x[1] - vds - drain])
         };
         let norm = |r: [f64; 2]| r[0].abs() + r[1].abs();
         let scale = 1.0 + vds.abs() + vgs.abs() + vbs.abs();
         let step = 1.0e-7 * scale;
         let tolerance = 1.0e-14 * scale;
-        let mut x = load.map_or([0.0, vds], |(nodes, _, _)| [nodes.source, nodes.drain]);
-        // Take the first loaded Newton step even below the stopping
-        // tolerance: coupling to a much larger resistance can amplify a
-        // tiny local drop. With a body shift the channel and external
-        // resistances contribute to that first residual too.
-        let mut added_residual = if let Some((nodes, currents, shift)) = load {
-            let mut change = nodes.junction_drops(currents).map(|drop| -drop);
-            if shift != 0.0 {
-                let unloaded = terminal_drops(x, 0.0, [0.0; 2])?;
-                let shifted = terminal_drops(x, shift, [0.0; 2])?;
-                for i in 0..2 {
-                    change[i] += unloaded[i] - shifted[i];
-                }
-            }
-            Some(change)
-        } else {
-            None
-        };
+        let mut x = [0.0, vds];
         let mut initial = residual(x);
         // Restart a resistive drain at the external source (zero intrinsic
         // Vds). With a fixed drain, move the source toward it only until the
-        // field admits a Newton step. Keep the loaded solve at its own seed.
-        while load.is_none() && matches!(initial, Err(REVERSED_OVERSHOOT_FIELD)) {
+        // field admits a Newton step.
+        while matches!(initial, Err(REVERSED_OVERSHOOT_FIELD)) {
             let next = if external || drain_diffusion > 0.0 {
                 [0.0; 2]
             } else {
@@ -2197,15 +1633,26 @@ impl Dc {
             initial = residual(x);
         }
         let mut r = initial?;
-        for _ in 0..50 {
-            if added_residual.is_none() && norm(r) <= tolerance {
-                let [source, drain] = x;
+        // A conducting junction is an exponential in series with these
+        // resistances: its Newton steps shrink by one thermal voltage each.
+        // Where the drop is large the residual cannot reach the tolerance
+        // through its roundoff, and a step below it closes the solve.
+        let mut converged = false;
+        for _ in 0..200 {
+            if converged || norm(r) <= tolerance {
+                let [source, mut drain] = x;
+                // At zero drain bias equal terminals are one solution of
+                // both balances: drop what the finite differences leave
+                // between them.
+                if vds == 0.0 && (drain - source).abs() <= 1.0e-18 * scale {
+                    drain = source;
+                }
                 let intrinsic_vbs = self.loaded_body_node(
                     inst,
                     drain - source,
                     vgs - source,
                     vbs - source,
-                    body_shift,
+                    Some(&diodes),
                 )?;
                 // A body-dependent contact at a body lifted forward of the
                 // source by more than a volt (the held decks lift it by at
@@ -2224,15 +1671,11 @@ impl Dc {
                         "a body-dependent external contact at a body lifted forward of the source",
                     ));
                 }
-                let body = source + intrinsic_vbs;
-                let source_ohms = resistance(source, body, p.rsw, p.rswmin, source_diffusion);
-                let drain_ohms = resistance(drain, body, p.rdw, p.rdwmin, drain_diffusion);
                 return Ok(TerminalNodes {
                     source,
                     drain,
                     vbs: intrinsic_vbs,
-                    source_ohms,
-                    drain_ohms,
+                    junctions: junctions([source, drain], intrinsic_vbs),
                 });
             }
             let column = |node: usize| -> Result<[f64; 2], Unsupported> {
@@ -2253,11 +1696,15 @@ impl Dc {
             if !det.is_finite() || det == 0.0 {
                 return Err(Unsupported("a singular source/drain resistance"));
             }
-            let [rs, rd] = added_residual.take().unwrap_or(r);
+            let [rs, rd] = r;
             let newton = [
                 (j[1][1] * rs - j[0][1] * rd) / det,
                 (j[0][0] * rd - j[1][0] * rs) / det,
             ];
+            converged = norm(newton) <= tolerance;
+            if converged {
+                continue;
+            }
             // Damped Newton: halve the step until the residual shrinks.
             let mut damping = 1.0;
             (x, r) = loop {
@@ -2570,11 +2017,8 @@ impl Dc {
     /// `id` as the current through them; this evaluates that device at the
     /// voltages its resistances leave it. The channel current crosses both
     /// resistances and the substrate current the one at the operating
-    /// drain. The junction current of a terminal crosses the resistance of
-    /// that terminal too; it is not modelled, and a current that would move
-    /// the intrinsic terminal appreciably is refused
-    /// ([`Dc::check_terminal_junctions`]). The internal-node solve requires
-    /// a positive finite `m`.
+    /// drain, as does the junction current of each terminal. The
+    /// internal-node solve requires a positive finite `m`.
     ///
     /// With the substrate-resistance network (`rbodymod` 1 or 2, 8.3.2)
     /// the substrate current of one device lifts the intrinsic body by its
@@ -2586,11 +2030,10 @@ impl Dc {
     /// effective dimensions of the instance. A `rbodymod` the oracle has no
     /// network for is its 0, no network, as on a card; the network needs a
     /// finite resistance and a non-negative `gbmin`.
-    /// Junction current crosses the body network and the resistance of its
-    /// terminal. The DC core omits that current from the solve and returns
-    /// `Unsupported` if it cannot bound the current, if the estimated drop
-    /// exceeds `1e-4 V`, or if a smaller drop changes an observable more
-    /// than half its relative tolerance.
+    /// The junction currents `ibs` and `ibd` are solved for with the
+    /// voltages: each crosses the resistance of its terminal and, on the
+    /// substrate network, leaves from its own node between the bulk node and
+    /// the intrinsic body.
     pub fn evaluate(
         &self,
         inst: &Instance,
@@ -2599,8 +2042,14 @@ impl Dc {
         vbs: f64,
     ) -> Result<OperatingPoint, Unsupported> {
         let dc = self.for_current(inst)?;
-        let (d, g, b) = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
-        dc.biased(inst, d, g, b)
+        let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
+        let mut point = dc.biased(inst, at.vds, at.vgs, at.vbs)?;
+        let diodes = dc.diodes(inst)?;
+        let (ibs, gbs) = diodes[0].current(at.junctions[0]);
+        let (ibd, gbd) = diodes[1].current(at.junctions[1]);
+        (point.ibs, point.gbs) = (inst.m * ibs, inst.m * gbs);
+        (point.ibd, point.gbd) = (inst.m * ibd, inst.m * gbd);
+        Ok(point)
     }
 
     /// [`Dc::evaluate`] on the equivalent n-channel device at the biases
@@ -2724,6 +2173,10 @@ impl Dc {
         Ok(OperatingPoint {
             igidl: inst.m * by_vds[0].value,
             igisl: inst.m * by_vds[1].value,
+            ibs: 0.0,
+            ibd: 0.0,
+            gbs: 0.0,
+            gbd: 0.0,
             gidl: conductances(0),
             gisl: conductances(1),
             vth: core.vth,
@@ -2752,8 +2205,8 @@ impl Dc {
         vbs: f64,
     ) -> Result<f64, Unsupported> {
         let dc = self.for_current(inst)?;
-        let (d, g, b) = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
-        Ok(inst.m * dc.signed_biased(inst, d, g, b, None)?)
+        let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
+        Ok(inst.m * dc.signed_biased(inst, at.vds, at.vgs, at.vbs, None)?)
     }
 
     /// The channel current into the drain side of the equivalent n-channel
@@ -3525,7 +2978,7 @@ fn dibl_body_scale<const TRACK: bool>(t: Tangent<TRACK>) -> Tangent<TRACK> {
 }
 
 /// Silicon bandgap in eV at `t` kelvin (12.7.4).
-fn silicon_bandgap(t: f64) -> f64 {
+pub(super) fn silicon_bandgap(t: f64) -> f64 {
     1.16 - 7.02e-4 * t.powi(2) / (t + 1108.0)
 }
 
@@ -6578,100 +6031,6 @@ mod tests {
         };
         dc.temp_k = cold.temp + KELVIN;
         assert_eq!(dc.evaluate(&cold, 0.5, 1.5, 0.5), Err(reason));
-    }
-
-    /// With equal 10 ohm resistances the direct source drop closely tracks
-    /// the oracle's change in the observables at these three biases. The
-    /// rise of the intrinsic source reduces the junction's forward bias. The probes are the intrinsic card
-    /// with `rsh = 10`, at 125 C with 10 um² on each junction and at 27 C
-    /// with the areas and perimeters written as zero, which select the
-    /// oracle's `1e-14 A` diode in its 4.5.0 path; without the geometry the
-    /// oracle prints the digits the core gives.
-    #[test]
-    fn the_terminal_junction_estimate_is_the_oracle_s_displacement() {
-        let geometry = [
-            (
-                125.0,
-                10.0e-12,
-                (0.5, 1.5, 0.5),
-                [
-                    9.78066719503817e-4,
-                    1.777214311659651e-1,
-                    1.309275307226978e+00,
-                ],
-            ),
-            (
-                125.0,
-                10.0e-12,
-                (0.5, 0.5, 0.5),
-                [
-                    9.491819261099134e-5,
-                    1.758889399845528e-1,
-                    3.03281325856024e-1,
-                ],
-            ),
-            (
-                27.0,
-                0.0,
-                (0.5, 1.5, 0.5),
-                [
-                    1.528132369961439e-3,
-                    2.106889501909887e-1,
-                    1.274015955175862e+00,
-                ],
-            ),
-        ];
-        for (temp, area, bias @ (vds, vgs, vbs), [oracle_id, oracle_vth, oracle_vgsteff]) in
-            geometry
-        {
-            let inst = Instance {
-                nrs: 1.0,
-                nrd: 1.0,
-                as_: area,
-                ad: area,
-                ps: 0.0,
-                pd: 0.0,
-                temp,
-                ..Instance::default()
-            };
-            let mut card = intrinsic_card();
-            card.params.set("rsh", 10.0);
-            card.temp_k = temp + KELVIN;
-            let dc = card.for_current(&inst).unwrap();
-            let nodes = dc.external_nodes(&inst, [vds, vgs, vbs], None).unwrap();
-            let biases = nodes.junction_biases(vbs, None);
-            let currents = [
-                dc.junction_current_bound(&inst, biases[0], Junction::Source),
-                dc.junction_current_bound(&inst, biases[1], Junction::Drain),
-            ];
-            let [source, drain] = nodes.junction_drops(currents);
-            assert!(
-                source > 0.0 && drain.abs() <= 1.0e-3 * source,
-                "the source moves by {source:e} V and the drain by {drain:e} V"
-            );
-            let intrinsic = |source: f64, drain: f64| -> Result<(f64, f64, f64), Unsupported> {
-                let body = dc.body_node(&inst, drain - source, vgs - source, vbs - source)?;
-                Ok((drain - source, vgs - source, body))
-            };
-            let (d, g, b) = intrinsic(nodes.source, nodes.drain).unwrap();
-            let nominal = dc.biased(&inst, d, g, b).unwrap();
-            let (d, g, b) = intrinsic(nodes.source + source, nodes.drain + drain).unwrap();
-            let moved = dc.biased(&inst, d, g, b).unwrap();
-            for (what, got, without, oracle) in [
-                ("id", moved.id, nominal.id, oracle_id),
-                ("vth", moved.vth, nominal.vth, oracle_vth),
-                ("vgsteff", moved.vgsteff, nominal.vgsteff, oracle_vgsteff),
-            ] {
-                let estimate = (got - without) / without;
-                let measured = (oracle - without) / without;
-                assert!(
-                    estimate * measured > 0.0
-                        && estimate.abs() >= 0.95 * measured.abs()
-                        && (estimate / measured - 1.0).abs() <= 0.25,
-                    "{what} at {temp} C, {bias:?}: the estimate moves it by {estimate:e}, the oracle by {measured:e}"
-                );
-            }
-        }
     }
 
     /// A junction current whose drop across the resistance of its terminal
@@ -10077,32 +9436,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_coupled_trial_returns_its_shifted_source_relative_body_bias() {
-        let inst = wide(1e-6);
-        let dc = network(&[("rdsmod", 1.0), ("rsw", 100.0), ("rdw", 200.0)])
-            .for_current(&inst)
-            .unwrap();
-        let ports = [3.0, 1.5, -0.2];
-        let nominal = dc.external_nodes(&inst, ports, None).unwrap();
-        let shift = 2.0e-5;
-        let trial = dc
-            .external_nodes(&inst, ports, Some((&nominal, [1.0e-9, -2.0e-9], shift)))
-            .unwrap();
-        let body = dc
-            .loaded_body_node(
-                &inst,
-                trial.drain - trial.source,
-                ports[1] - trial.source,
-                ports[2] - trial.source,
-                shift,
-            )
-            .unwrap();
-        assert_ne!(trial.source, nominal.source);
-        assert_ne!(body, nominal.vbs);
-        assert_eq!(trial.vbs, body);
-    }
-
     /// The scalable network of `rbodymod = 2` (8.3.2) as the oracle forms
     /// it: the resistance the substrate current crosses is `@m[vbs]` over
     /// `@m[isub]` of ngspice-47 (`docs/bsim4.md`), at `Vds = 3 V`,
@@ -10403,198 +9736,6 @@ mod tests {
             ("rbsb", value),
             ("rbdb", value),
         ])
-    }
-
-    /// The estimate behind the guard is the oracle's own displacement of
-    /// the intrinsic body. At a forward body bias of 0.5 V each lowered
-    /// resistance moves the junction's node and the share of its current
-    /// that reaches the body, and the node's own current, which the
-    /// estimate leaves out, keeps the estimate above the oracle. Under
-    /// the lift of the substrate current the junction sits at half the
-    /// lift, and the loop gain of the body solve amplifies what it moves:
-    /// by an eighth on the 40 ohm network, where the gain is `0.12`. The
-    /// oracle's digits are `v(#body)` of probes with the junction areas
-    /// written, so that the zero-area diode conducts, and without them
-    /// (`docs/bsim4.md`, the substrate-resistance network).
-    #[test]
-    fn the_junction_estimate_is_the_oracle_s_body_displacement() {
-        let inst = Instance {
-            as_: 0.0,
-            ad: 0.0,
-            ps: 0.0,
-            pd: 0.0,
-            ..wide(1e-6)
-        };
-        for (extra, oracle_body) in [
-            (&[][..], 4.99968355735207e-1),
-            (&[("rbsb", 10.0)][..], 4.99990567866156e-1),
-            (&[("rbps", 10.0)][..], 4.999551318843801e-1),
-            (&[("rbpb", 10.0)][..], 4.999894476200326e-1),
-            (&[("rbpd", 10.0)][..], 4.999725028004488e-1),
-            (&[("rbdb", 10.0)][..], 4.99973245394073e-1),
-        ] {
-            let dc = network(extra);
-            let body = dc.body_node(&inst, 0.1, 0.0, 0.5).unwrap();
-            let gain = dc.body_loop_gain(&inst, 0.1, 0.0, body).unwrap();
-            let [_, drop] = dc.junction_displacement_bounds(&inst, 0.1, body, 0.5);
-            let estimated = drop / (1.0 - gain);
-            let oracle = 0.5 - oracle_body;
-            assert!(
-                (estimated / oracle - 1.0).abs() < 0.005 && estimated > oracle,
-                "{extra:?}: estimated {estimated:e}, the oracle's {oracle:e}"
-            );
-        }
-        // Under the lift: `v(#body)` with the junction areas written and,
-        // on the 40 ohm network, without them, which is the body the core
-        // solves for.
-        let forty = equal_network(40.0);
-        let fifty = equal_network(50.0);
-        for (dc, without_junction, with_junction) in [
-            (&forty, 8.179069745981972e-1, 8.179061408240956e-1),
-            (&fifty, 1.029662134252012e+00, 1.029606902969045e+00),
-        ] {
-            let body = dc.body_node(&inst, 10.0, 5.0, 0.0).unwrap();
-            let gain = dc.body_loop_gain(&inst, 10.0, 5.0, body).unwrap();
-            let [_, unamplified] = dc.junction_displacement_bounds(&inst, 10.0, body, 0.0);
-            let estimated = unamplified / (1.0 - gain);
-            let oracle = without_junction - with_junction;
-            assert!(
-                (estimated / oracle - 1.0).abs() < 0.01,
-                "lift {body:e}: estimated {estimated:e}, the oracle's {oracle:e}"
-            );
-        }
-        // On the 40 ohm network the gain is `0.12`: without it the
-        // estimate is an eighth low.
-        let body = forty.body_node(&inst, 10.0, 5.0, 0.0).unwrap();
-        let gain = forty.body_loop_gain(&inst, 10.0, 5.0, body).unwrap();
-        let [_, unamplified] = forty.junction_displacement_bounds(&inst, 10.0, body, 0.0);
-        let oracle = 8.179069745981972e-1 - 8.179061408240956e-1;
-        assert!(
-            (unamplified / oracle - 1.0).abs() > 0.1 && (0.1..0.15).contains(&gain),
-            "gain {gain:e}: without it {unamplified:e}, the oracle's {oracle:e}"
-        );
-    }
-
-    #[test]
-    fn the_body_current_estimate_uses_geometry_on_the_forward_terminal() {
-        let mut dc = network(&[("jss", 0.1), ("jsws", 1e-7), ("permod", 0.0)]);
-        for release in [Release::Bsim45, Release::Bsim46] {
-            dc.params.release = release;
-            let zero = Instance {
-                as_: 0.0,
-                ad: 0.0,
-                pd: 0.0,
-                ps: 0.0,
-                ..wide(1e-6)
-            };
-            let [_, baseline] = dc.junction_displacement_bounds(&zero, 0.5, 0.5, 0.5);
-            for (field, value, source_side) in [
-                ("as", 1e-11, true),
-                ("ps", 1e-5, true),
-                ("ad", 1e-11, false),
-                ("pd", 1e-5, false),
-            ] {
-                let mut inst = zero.clone();
-                assert!(inst.set(field, value));
-                let [_, source] = dc.junction_displacement_bounds(&inst, 0.5, 0.5, 0.5);
-                let [_, drain] = dc.junction_displacement_bounds(&inst, -0.5, 0.0, 0.0);
-                let (forward, other) = if source_side {
-                    (source, drain)
-                } else {
-                    (drain, source)
-                };
-                assert!(forward > 90.0 * baseline, "{release:?} {field}");
-                assert_eq!(other, baseline);
-            }
-        }
-    }
-
-    /// Set rbodymod=0 on the m3 probe in refused/junction_drain_area.sp
-    /// to measure @m3[ibd] at the applied 0.5 V junction bias.
-    #[test]
-    fn the_drain_area_current_tracks_the_oracle_over_temperature() {
-        let inst = Instance {
-            ad: 1e-11,
-            pd: 0.0,
-            ..wide(1e-6)
-        };
-        let mut dc = network(&[("jsd", 0.1), ("njd", 1.3632)]);
-        for (temp, oracle) in [
-            (-40.0, 3.014594556285146e-9),
-            (27.0, 1.441442023804651e-6),
-            (125.0, 3.653583875850231e-4),
-        ] {
-            dc.temp_k = temp + KELVIN;
-            let current = dc.junction_current_bound(&inst, 0.5, Junction::Drain);
-            // The oracle includes the -1 of the diode equation.
-            assert!(
-                (current / oracle - 1.0).abs() < 2e-4,
-                "{temp} °C: {current:e}"
-            );
-        }
-    }
-
-    /// A card that leaves `njd` unwritten gives its drain junction the
-    /// emission coefficient of its source junction: in the oracle's 4.5.0
-    /// path a zero-area junction carries `1e-14 · exp(V / (njs · Vt))` on
-    /// either terminal, and a written `njd` replaces it on the drain alone
-    /// (`docs/bsim4.md`, the substrate-resistance network). The guard took
-    /// the manual's default of 1 for an unwritten `njd`, and judged a
-    /// forward-biased drain junction on the sky130 cards too strong by
-    /// `exp(V (1 - 1/njs) / Vt)`: 4 times at `njs = 1.0773` and 172 times
-    /// at `njs = 1.3632`, at 0.5 V. It refused the reverse call of a pair
-    /// at a forward body bias that the forward call passes. The currents
-    /// are the oracle's `@m[ibd]` at 0.5 V and 27 °C.
-    #[test]
-    fn an_unwritten_njd_takes_the_emission_coefficient_of_the_source_junction() {
-        let inst = Instance {
-            as_: 0.0,
-            ad: 0.0,
-            ps: 0.0,
-            pd: 0.0,
-            ..wide(1e-6)
-        };
-        let resistances = [
-            ("rbpb", 500.0),
-            ("rbps", 500.0),
-            ("rbpd", 500.0),
-            ("rbsb", 1.0e5),
-            ("rbdb", 1.0e5),
-        ];
-        let mut unwritten = network(&resistances);
-        unwritten.params.set("njs", 1.3632);
-        // The source junction forward by 0.5 V, then the drain junction:
-        // on equal resistances the two nodes respond alike.
-        let [_, source] = unwritten.junction_displacement_bounds(&inst, 0.5, 0.5, 0.5);
-        let [_, drain] = unwritten.junction_displacement_bounds(&inst, -0.5, 0.0, 0.0);
-        assert!(source > 0.0);
-        assert_eq!(drain, source, "the drain junction follows `njs`");
-        let mut written = network(&resistances);
-        written.params.set("njs", 1.3632);
-        written.params.set("njd", 1.0);
-        let [_, stronger] = written.junction_displacement_bounds(&inst, -0.5, 0.0, 0.0);
-        let oracle = 2.486981793e-06 / 1.441491524e-08;
-        assert!(
-            ((stronger / source) / oracle - 1.0).abs() < 1.0e-4,
-            "a written `njd`: {stronger:e} against {source:e}, the oracle's ratio {oracle}"
-        );
-        // The channel is off: the gate sits a volt below the drain terminal,
-        // which conducts in reverse and is the operating source.
-        assert!(unwritten.evaluate(&inst, -0.5, -1.5, 0.0).is_ok());
-        let reason = Unsupported(
-            "a body junction behind the substrate-resistance network, whose current is not modelled",
-        );
-        // At the m2 bias, ngspice-47 gives 0.2085355516 V with njd = 0.9.
-        // The zero-area estimate using njs would accept 0.2070636281 V.
-        for emission in [0.9, 1.0] {
-            let mut field = unwritten.clone();
-            field.params.njd = emission;
-            let mut card = unwritten.clone();
-            card.params.set("njd", emission);
-            for dc in [field, card] {
-                assert_eq!(dc.evaluate(&inst, -0.5, -1.5, 0.0), Err(reason.clone()));
-            }
-        }
     }
 
     /// The oracle's junction of a lifted body sits at the node between the
@@ -11652,16 +10793,10 @@ mod tests {
             ]);
             card(&extra)
         };
-        let saturation = |dc: &Dc| match dc.junction_saturation(&inst, Junction::Drain) {
-            JunctionSaturation::Known(current) => Ok(current),
-            JunctionSaturation::LayoutDependent { fixed, geometric } => Err((fixed, geometric)),
-            JunctionSaturation::Unbounded => panic!("no junction density is written"),
-        };
-        assert_eq!(saturation(&layout(0.0)), Ok(0.0));
-        assert_eq!(saturation(&layout(0.4)), Ok(0.0));
-        let unresolved = Err((1.0e-14, 0.0));
+        assert!(layout(0.0).diodes(&inst).is_ok());
+        assert!(layout(0.4).diodes(&inst).is_ok());
         for value in [1.0, 2.0, 3.0, -1.0, 0.5, 1.4, 1.5, 2.5, -0.6, below_half] {
-            assert_eq!(saturation(&layout(value)), unresolved, "geomod = {value}");
+            assert!(layout(value).diodes(&inst).is_err(), "geomod = {value}");
         }
     }
 }
