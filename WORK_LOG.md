@@ -10,8 +10,65 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-29
+
+- **PR #561**: Write the PSP block's evaluate as several methods, so rustc can build it (#550)
+- **Issue #550** (closed): The generated PSP block neither optimizes nor carries debug information: rustc is killed on it
+
+### 2026-12-28
+
+- **PR #573**: Implement BSIM4 gate-induced drain and source leakage (GIDL/GISL)
+- **PR #571**: chore(loom): resync installed Loom to v0.20.199
+- **PR #554**: feat(verilog-a): lower user-defined analog functions
+- **PR #553**: feat(verilog-a): generate, compile and oracle-check the PSP block
+- **PR #556**: feat(verilog-a): lower the case statement
+- **PR #560**: test(corpus): drive the download retry tests on a controlled clock
+- **PR #559**: feat(verilog-a): accept the simulation control tasks and $port_connected
+- **PR #555**: test: share the checkout-aware repository file reader
+- **PR #552**: test: share one live-ngspice re-derivation helper across the four expected-file tests
+- **PR #546**: feat(transient): run circuits with device blocks through the transient analysis
+- **PR #544**: chore(loom): resync installed Loom to v0.20.196
+- **PR #543**: feat(ac): sweep a nonlinear circuit around its operating point
+- **PR #85**: feat: add the tag-triggered release workflow and the changelog
+- **PR #527**: feat(verilog-a): internal nodes, shorts and flow reads in generated blocks
+- **PR #539**: refactor(verilog-a): share operand reachability and ddt detection
+- **PR #538**: refactor(wasm): share terminal telemetry recording across Newton workbench blocks
+- **PR #537**: test(newton): share the operating-point oracle checks with the generated devices
+- **PR #535**: fix(ci): fail the system ngspice guard on a piped apt install
+- **PR #530**: feat(verilog-a): lower and generate Verilog-A while loops
+- **PR #532**: refactor(verilog-a): track emitted derivative dependencies by node ID
+- **PR #529**: feat(verilog-a): lower the PSP instance inputs and noise functions ($param_given, $mfactor, $simparam, white/flicker noise)
+- **PR #349**: test: read the workflow contract through a YAML parser
+- **PR #528**: feat(verilog-a): lower ddx to a symbolic derivative of the expression graph
+- **PR #521**: feat(verilog-a): parse and resolve the constructs of the quasi-static PSP
+- **Issue #569** (closed): Implement BSIM4 gate-induced drain and source leakage (GIDL/GISL) against the ngspice oracle
+- **Issue #548** (closed): Lower Verilog-A user-defined analog functions, which BSIM-CMG 107.0.0 calls throughout
+- **Issue #283** (closed): Lower quasi-static PSP equations to generated batched Rust
+- **Issue #526** (closed): Generate, compile and oracle-check the quasi-static PSP block
+- **Issue #547** (closed): Lower the Verilog-A case statement, which BSIM-CMG 107.0.0 uses four times
+- **Issue #558** (closed): test flake: capsaicin-corpus fetch::tests::a_stalled_transfer_ends_at_the_budget_before_the_attempts_run_out fails on cargo test (ubuntu-24.04)
+- **Issue #549** (closed): Accept $error, $warning, $finish and $port_connected in Verilog-A models
+- **Issue #551** (closed): Share the checkout-aware repository file reader across the CI, release and architecture tests
+- **Issue #540** (closed): Share one live-ngspice re-derivation helper across the four expected-file tests
+- **Issue #541** (closed): Transient analysis of circuits with nonlinear device blocks
+- **Issue #542** (closed): AC analysis around the operating point of a nonlinear circuit
+- **Issue #81** (closed): [Epic #3] Release workflow and changelog for the first functional crate version
+- **Issue #525** (closed): Support internal nodes, node collapse and the PSP flow read in generated blocks
+- **Issue #533** (closed): Share Verilog-A operand reachability and ddt detection
+- **Issue #536** (closed): Share terminal telemetry recording across Newton workbench device blocks
+- **Issue #534** (closed): Share the operating-point oracle checks between Newton and generated devices
+- **Issue #368** (closed): A system ngspice installed through a pipe passes the workflow guard
+- **Issue #524** (closed): Lower and generate Verilog-A while loops
+- **Issue #531** (closed): Track emitted Verilog-A derivative dependencies by node ID
+- **Issue #522** (closed): Lower PSP instance inputs and noise functions ($param_given, $mfactor, $simparam, white/flicker noise)
+- **Issue #326** (closed): Replace the hand-rolled YAML scanner in ci_workflow.rs with a YAML parser
+- **Issue #523** (closed): Lower and generate the Verilog-A ddx operator
+- **Issue #282** (closed): Extend Verilog-A front end for pinned quasi-static PSP input
+
 ### 2026-12-27
 
+- **PR #520**: feat(verilog-a): emit the capacitor's charge beside its resistive part, with the transient device path
+- **Issue #281** (closed): Lower ddt and validate capacitor charge and transient smoke model
 - **PR #518**: Bump Repo Skills 0.29.29 -> 0.31.2
 - **Issue #280** (closed): Emit batched Rust for resistor and diode compiler smoke models
 - **PR #516**: feat(verilog-a): emit batched Rust for the resistor and diode smoke models

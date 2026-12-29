@@ -8,6 +8,8 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- Verilog-A parameter defaults may read `$simparam`, resolved when the model
+  is bound, as the R3_CMC resistor model needs (#564).
 - Verilog-A user-defined analog functions with `input` arguments, which
   compact models such as BSIM-CMG call throughout (#548).
 - The Verilog-A front end reads and lowers `case` statements, with the

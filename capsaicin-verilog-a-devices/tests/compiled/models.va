@@ -725,3 +725,25 @@ module local_check(p, n);
   endfunction
   analog I(p, n) <+ (V(p, n) < 0) ? apply_scale(V(p, n)) : 42.0;
 endmodule
+`include "simparam_defaults.va"
+
+// A string parameter names the simulation parameter a default reads, which
+// OpenVAF-r does not accept, so no oracle deck holds this one.
+module simparam_named(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter string source = "gmin";
+  parameter real s = $simparam(source, 7.0e-6) * 1.0e3;
+  localparam real l = $simparam(source, 1.0e-3);
+  analog I(p, n) <+ (s + l) * V(p, n);
+endmodule
+
+// A `localparam` derived from a public parameter and a simulation parameter,
+// for instances edited after binding.
+module simparam_edited(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real width = 1.0;
+  localparam real scaled = width * $simparam("mult") from (0:10);
+  analog I(p, n) <+ scaled * V(p, n);
+endmodule
