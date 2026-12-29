@@ -61,6 +61,14 @@ fn execute_freshly_emitted_devices() {
             "retention.expected",
             include_str!("compiled/retention.expected"),
         ),
+        (
+            "simparam_defaults.va",
+            include_str!("compiled/simparam_defaults.va"),
+        ),
+        (
+            "simparam_defaults.expected",
+            include_str!("compiled/simparam_defaults.expected"),
+        ),
     ] {
         fs::write(fixtures.join(name), contents).unwrap();
     }
@@ -164,6 +172,10 @@ fn execute_freshly_emitted_devices() {
         ("connected", "connected"),
         ("controlled", "controlled"),
         ("retention", "retention"),
+        ("simparam_defaults", "simparam_defaults"),
+        ("simparam_required", "simparam_required"),
+        ("simparam_named", "simparam_named"),
+        ("simparam_edited", "simparam_edited"),
         ("box", "boxed"),
     ] {
         let mut command = cargo();

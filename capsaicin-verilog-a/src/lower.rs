@@ -62,7 +62,7 @@ use crate::diagnostic::{Diagnostic, DiagnosticKind, Diagnostics};
 use crate::diff::FlowParts;
 use crate::graph::{
     finite_flow, Carried, Control, ControlTask, EvalError, Evaluation, Function, Graph, Input,
-    Inputs, Loop, NodeId, NodeKind, SimparamName, StatementCheck, Type, Value,
+    Inputs, Loop, NodeId, NodeKind, Simparam, SimparamName, StatementCheck, Type, Value,
 };
 use crate::lexer::{self, Base};
 use crate::preprocess::{Invocation, MAX_DIAGNOSTICS};
@@ -1004,6 +1004,13 @@ pub enum ParameterError {
     InvalidRange {
         parameter: usize,
     },
+    /// The default of this parameter reads the simulation parameter `name`
+    /// with `$simparam`, which is not supplied, and the call has no fallback
+    /// (LRM 9.15).
+    MissingSimparam {
+        parameter: usize,
+        name: String,
+    },
 }
 
 impl From<EvalError> for ParameterError {
@@ -1042,6 +1049,10 @@ impl fmt::Display for ParameterError {
             ParameterError::InvalidRange { parameter } => write!(
                 f,
                 "a range of parameter {parameter} has a lower bound that is not smaller than its upper bound"
+            ),
+            ParameterError::MissingSimparam { parameter, name } => write!(
+                f,
+                "the default of parameter {parameter} reads the simulation parameter '{name}' with $simparam, which is not supplied, and the call has no fallback"
             ),
         }
     }
@@ -1154,10 +1165,27 @@ impl Model {
     /// it at their final values, so an override reaches the defaults that
     /// read it (LRM 3.4). Every value is checked against the ranges of its
     /// parameter (LRM 3.4.2), and a `localparam` cannot be overridden.
+    ///
+    /// No simulation parameter is supplied: a `$simparam` in a default takes
+    /// its fallback, and one without a fallback is an error. See
+    /// [`Model::parameter_values_with`].
     pub fn parameter_values(
         &self,
         temperature: f64,
         overrides: &[Option<Value>],
+    ) -> Result<Vec<Value>, ParameterError> {
+        self.parameter_values_with(temperature, overrides, &[])
+    }
+
+    /// [`Model::parameter_values`], with the simulation parameters that a
+    /// `$simparam` call in a default reads (LRM 9.15). The values returned
+    /// do not change with the `simparams` of a later evaluation: give the
+    /// same ones to [`Inputs`] to keep binding and evaluation consistent.
+    pub fn parameter_values_with(
+        &self,
+        temperature: f64,
+        overrides: &[Option<Value>],
+        simparams: &[Simparam],
     ) -> Result<Vec<Value>, ParameterError> {
         let mut values: Vec<Value> = Vec::with_capacity(self.parameters.len());
         let mut evaluation = self.graph.evaluation();
@@ -1195,7 +1223,19 @@ impl Model {
                     ParameterDefault::Text(text) => Value::String(text.clone()),
                     ParameterDefault::TextParameter(source) => values[*source].clone(),
                     ParameterDefault::Number(node) => {
-                        evaluation.read(*node, &Inputs::new(&[], &values, temperature))?
+                        let mut inputs = Inputs::new(&[], &values, temperature);
+                        inputs.simparams = simparams;
+                        evaluation
+                            .read(*node, &inputs)
+                            .map_err(|error| match error {
+                                EvalError::MissingSimparam { name, .. } => {
+                                    ParameterError::MissingSimparam {
+                                        parameter: index,
+                                        name,
+                                    }
+                                }
+                                error => error.into(),
+                            })?
                     }
                 },
             };
@@ -1305,6 +1345,9 @@ struct BranchState {
 
 /// Why the second argument of a `ddx` is no probe (LRM 4.5.6).
 const DDX_PROBE: &str = "the second argument of ddx must be a scalar node potential or a branch flow, such as V(a) or I(a, b) (LRM 4.5.6)";
+
+/// What [`ModelRun::constant`] names while a parameter default is lowered.
+const PARAMETER_DEFAULT: &str = "a parameter default";
 
 /// One module being lowered.
 struct ModelRun<'a, 'b> {
@@ -2744,7 +2787,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     );
                     None
                 } else {
-                    self.in_constant("a parameter default", |this| {
+                    self.in_constant(PARAMETER_DEFAULT, |this| {
                         this.resolve(&assignment.value, declared)
                     })
                 };
@@ -5088,7 +5131,10 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             name,
             "$temperature" | "$vt" | "$mfactor" | "$simparam" | "$param_given" | "$port_connected"
         ) {
-            if let Some(what) = self.constant {
+            // A parameter default is resolved when the model is bound, so it
+            // can read the simulation parameters given there.
+            let bound_late = name == "$simparam" && self.constant == Some(PARAMETER_DEFAULT);
+            if let Some(what) = self.constant.filter(|_| !bound_late) {
                 self.report(
                     DiagnosticKind::InvalidDeclaration,
                     site,
