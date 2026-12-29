@@ -4502,14 +4502,7 @@ fn a_negative_resistance_on_a_checked_card_is_clamped_at_the_geometry_set_up_las
             "{deck}"
         );
         let rows = expected(&expected_text(&path.with_extension("expected")));
-        let value = |instance: &str, parameter: &str| {
-            let (_, got, want) = rows
-                .iter()
-                .find(|(owner, name, _)| owner == instance && name == parameter)
-                .unwrap_or_else(|| panic!("{deck}: no @{instance}[{parameter}]"));
-            assert_eq!(got, parameter);
-            want
-        };
+        let value = oracle_values(&rows, deck);
         for parameter in ["vdsat", "id", "gm", "gds", "gmbs"] {
             // The written negative resistance stays on the first device of
             // the checked card, and leaves the second.
