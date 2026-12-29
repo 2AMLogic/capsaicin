@@ -26,5 +26,8 @@ against closed forms in AC.
 `tools/oracle/psp-device` copies the comparisons in `tests/psp_block/`
 beside the block it generates from the pinned PSP source, then compiles and
 runs them outside the repository.
+`tools/oracle/mom-device` does the same with `tests/mom_block/compare.rs`,
+beside the two MoM capacitor blocks.
+
 `docs/verilog-a.md` in the repository describes the emitted interface and
 its conventions.

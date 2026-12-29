@@ -1756,6 +1756,19 @@ fn psp_and_bsimcmg_decks_run_under_the_pinned_oracle_and_its_models() {
 }
 
 #[test]
+fn the_mom_blocks_are_compared_after_the_decks_are_confirmed() {
+    let Some(workflow) = repo_workflow(ORACLE_WORKFLOW) else {
+        return;
+    };
+    let steps = job_steps(field(workflow, &["jobs", MODELS_JOB]).expect("no models job"));
+    let run = first_run_match(&steps, &[ORACLE_MODELS_TEST]).expect("no deck tests");
+    let toolchain = first_run_match(&steps, &[INSTALL_TOOLCHAIN]).expect("no toolchain");
+    let blocks = first_run_match(&steps, &["tools/oracle/mom-device --check"])
+        .expect("the MoM capacitor blocks are not compared with the oracle");
+    assert!(run < blocks && toolchain < blocks);
+}
+
+#[test]
 fn sg13_passives_run_in_the_models_job_with_its_toolchain() {
     let Some(workflow) = repo_workflow(ORACLE_WORKFLOW) else {
         return;
