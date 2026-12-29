@@ -377,7 +377,8 @@ staged histories. A failed pass leaves the accepted solution and histories
 available for a retry. The staging buffers are allocated once per run.
 
 **Error control.** With a predictor, the controller weighs the correction
-of every unknown, including each block node. At startup and after a
+of every unknown, including each block node, and separately the first-order
+error of the [excess-phase states](bjt.md#excess-phase). At startup and after a
 restart it compares a backward Euler step with two half steps. The norm
 includes the built-in capacitor voltages and inductor currents, the
 terminal charges that enter the circuit equations and the

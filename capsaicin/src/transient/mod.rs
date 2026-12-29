@@ -1248,12 +1248,30 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 }
             }
         };
-        let ratio = if estimate.is_finite() {
-            (SAFETY * (1.0 / estimate).powf(1.0 / (order + 1) as f64)).min(self.tran.max_growth)
+        // The halving check weighs the device states itself.
+        let (state_estimate, state_worst) = if predicted && !switched {
+            self.state_error(h)
         } else {
-            0.0
+            (0.0, None)
         };
-        if !estimate.is_finite() || estimate > 1.0 {
+        let growth = |estimate: f64, order: usize| {
+            if estimate.is_finite() {
+                SAFETY * (1.0 / estimate).powf(1.0 / (order + 1) as f64)
+            } else {
+                0.0
+            }
+        };
+        // Device states are first order whatever the rule of the circuit.
+        let ratio = growth(estimate, order)
+            .min(growth(state_estimate, 1))
+            .min(self.tran.max_growth);
+        let fits = |estimate: f64| estimate.is_finite() && estimate <= 1.0;
+        if !fits(estimate) || !fits(state_estimate) {
+            let worst = if state_estimate > estimate {
+                state_worst
+            } else {
+                worst
+            };
             return self.reject(t, proposal, h, ratio, Failure::Error(worst));
         }
         if !predicted {
@@ -1634,10 +1652,6 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 Some(i),
             )
         });
-        let mut sum = 0.0;
-        let mut count = 0;
-        let mut largest = 0.0;
-        let mut worst = None;
         let charges = self
             .groups
             .iter()
@@ -1654,12 +1668,41 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         let states = self
             .groups
             .iter()
-            .flat_map(|g| g.device_states(self.tran.reltol, self.tran.abstol));
+            .flat_map(|g| g.halved_states(self.tran.reltol, self.tran.abstol));
         let all = capacitors.chain(inductors).chain(charges).chain(states);
-        for (old, whole, halves, absolute, unknown) in all {
+        self.weighted_difference(2.0, all)
+    }
+
+    /// The error of the device states in an ordinary step of length `h`,
+    /// whose circuit unknowns [`Self::error`] weighs. Their backward
+    /// differences leave an error of `h / (2 h + h1)` of the distance from
+    /// the line through the two accepted points before, `h1` apart.
+    fn state_error(&self, h: f64) -> (f64, Option<usize>) {
+        let h1 = self.state.time - self.state.time_prev;
+        let states = self
+            .groups
+            .iter()
+            .flat_map(|g| g.predicted_states(h / h1, self.tran.reltol, self.tran.abstol));
+        self.weighted_difference(h / (2.0 * h + h1), states)
+    }
+
+    /// The weighted RMS norm of `factor` times the difference between the
+    /// two solutions of each state in `all`, given as `(old, new, other,
+    /// absolute tolerance, unknown)`, and the unknown with the largest
+    /// share.
+    fn weighted_difference(
+        &self,
+        factor: f64,
+        all: impl Iterator<Item = (f64, f64, f64, f64, Option<usize>)>,
+    ) -> (f64, Option<usize>) {
+        let mut sum = 0.0;
+        let mut count = 0;
+        let mut largest = 0.0;
+        let mut worst = None;
+        for (old, new, other, absolute, unknown) in all {
             // A state that starts at zero is weighed by where it arrives.
-            let weight = self.tran.reltol * old.abs().max(whole.abs()) + absolute;
-            let scaled = (2.0 * (whole - halves) / weight).abs();
+            let weight = self.tran.reltol * old.abs().max(new.abs()) + absolute;
+            let scaled = (factor * (new - other) / weight).abs();
             if !scaled.is_finite() {
                 return (f64::INFINITY, unknown);
             }

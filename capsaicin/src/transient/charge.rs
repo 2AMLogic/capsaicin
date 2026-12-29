@@ -296,6 +296,8 @@ pub struct ChargeHistory {
     state: HistoryStateId,
     /// Additional state of the device at the last accepted time.
     device_state: Vec<f64>,
+    /// The additional states at the accepted point before that one.
+    device_state_before: Vec<f64>,
     /// The accepted steps since the initial point or the last restart.
     steps: usize,
     /// The time of the last accepted point and of the one before it.
@@ -318,6 +320,7 @@ impl Clone for ChargeHistory {
             rule: self.rule,
             state: self.state,
             device_state: self.device_state.clone(),
+            device_state_before: self.device_state_before.clone(),
             steps: self.steps,
             time: self.time,
             charge: self.charge.clone(),
@@ -334,6 +337,8 @@ impl Clone for ChargeHistory {
         self.rule = source.rule;
         self.state = source.state;
         self.device_state.clone_from(&source.device_state);
+        self.device_state_before
+            .clone_from(&source.device_state_before);
         self.steps = source.steps;
         self.time = source.time;
         self.charge.clone_from(&source.charge);
@@ -352,6 +357,7 @@ impl PartialEq for ChargeHistory {
             && self.steps == other.steps
             && self.time == other.time
             && self.device_state == other.device_state
+            && self.device_state_before == other.device_state_before
             && self.charge == other.charge
             && self.derivative == other.derivative
             && self.held == other.held
@@ -378,6 +384,7 @@ impl ChargeHistory {
             rule,
             state: HistoryStateId::fresh(),
             device_state: Vec::new(),
+            device_state_before: Vec::new(),
             steps: 0,
             time: [None, None],
             charge: vec![0.0; 2 * points],
@@ -395,6 +402,7 @@ impl ChargeHistory {
             .resize(block.transient_states() * lanes, 0.0);
         let mut history = Self::new(block.terminals(), lanes, rule);
         history.device_state.clone_from(&trial.device_state);
+        history.device_state_before.clone_from(&trial.device_state);
         (history, trial)
     }
 
@@ -427,6 +435,11 @@ impl ChargeHistory {
     /// The additional device states at the last accepted point.
     pub(super) fn device_state(&self) -> &[f64] {
         &self.device_state
+    }
+
+    /// The additional device states at the accepted point before the last.
+    pub(super) fn device_state_before(&self) -> &[f64] {
+        &self.device_state_before
     }
 
     /// The time of the last accepted point, `None` before the first.
@@ -637,6 +650,7 @@ impl ChargeHistory {
             }
         }
         self.derivative.copy_from_slice(&trial.derivative);
+        self.device_state_before.clone_from(&self.device_state);
         self.device_state.clone_from(&trial.device_state);
         self.time = [Some(trial.time), self.time[0]];
         // The first point is the initial point, not a step.

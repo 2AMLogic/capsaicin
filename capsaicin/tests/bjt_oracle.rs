@@ -431,3 +431,66 @@ q1 c b 0 0 q
         );
     }
 }
+
+/// After the first step the circuit unknowns have a second-order predictor,
+/// while the excess-phase states stay first order. The controller must hold
+/// their own error to the tolerance while the delayed current settles.
+#[test]
+fn ordinary_steps_weigh_the_excess_phase_state_through_settling() {
+    let current = |ceiling: &str, method: Method| {
+        let deck = bjt_support::read_text(
+            "excess phase settling",
+            &format!(
+                "\
+.model q npn (is=1e-15 bf=100 tf=1n ptf=20)
+vc c 0 dc 1
+vb b 0 pulse(0.65 0.75 0 1n 1n 5n 10n)
+q1 c b 0 0 q
+.options reltol=1e-5 vntol=1e-8 abstol=1e-13
+.tran 1n 3n 0 {ceiling}
+"
+            ),
+        )
+        .unwrap();
+        let result = run(&deck, method);
+        let (times, values) = (result.times().to_vec(), result.signal("i(vc)").unwrap());
+        (times, values.to_vec())
+    };
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let (times, values) = current("1n", method);
+        let (fine_times, fine) = current("0.2p", method);
+        let mut worst = 0.0_f64;
+        for (&t, &i) in times.iter().zip(&values) {
+            let after = fine_times
+                .partition_point(|&at| at < t)
+                .clamp(1, fine_times.len() - 1);
+            let (t0, t1) = (fine_times[after - 1], fine_times[after]);
+            let weight = (t - t0) / (t1 - t0);
+            let reference = fine[after - 1] + weight * (fine[after] - fine[after - 1]);
+            worst = worst.max((i - reference).abs());
+        }
+        assert!(worst < 8e-6, "{method:?}: i(vc) is off by {worst:e} A");
+    }
+}
+
+/// A block of no instances has no states to weigh.
+#[test]
+fn an_empty_bjt_block_takes_the_first_step() {
+    let block = BjtBlock::new(&[], Environment::default()).unwrap();
+    let mut circuit = Circuit::new();
+    circuit.voltage_source("v", "a", "0", 1.0);
+    circuit.resistor("r", "a", "0", 1e3);
+    let assembly = circuit.assemble().unwrap();
+    let result = TransientAnalysis::with_blocks(
+        &assembly,
+        Tran::new(1e-9, 1e-8),
+        &Sources::default(),
+        &Default::default(),
+        &[(&block as &dyn Block, &[][..])],
+    )
+    .unwrap()
+    .run()
+    .unwrap();
+    let current = result.signal("i(v)").unwrap();
+    assert!(current.iter().all(|i| (i + 1e-3).abs() < 1e-12));
+}

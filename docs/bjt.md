@@ -87,6 +87,13 @@ tolerance `abstol`; `w` adds `reltol` times the magnitude of `y`. The
 terminal charges alone do not show the delay when sources prescribe every
 voltage.
 
+Later steps have a second-order predictor for the circuit unknowns, but the
+two states stay first order, so the controller estimates their error
+separately. For a step `h` after one of `h1`, it is `h / (2h + h1)` times the
+distance of each state from the line through the two accepted points before,
+with the same weights. That estimate must be at most one as well, and it
+limits the next step by the first-order ratio `0.9 E^(-1/2)`.
+
 The transient deck drives a 350 ps ramp through 10 Ω into matched devices
 with 349 ps and zero delay. It resolves the response with a maximum step
 of 4 ps. The collector currents differ by 225 µA at 3.758 ns during the

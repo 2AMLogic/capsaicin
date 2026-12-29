@@ -177,19 +177,48 @@ impl<'a> Group<'a> {
 
     /// The additional device states of each lane for the step error, as
     /// `(accepted, whole step, half steps, absolute tolerance, unknown)`.
-    /// The states are currents, and the first field of a lane sets the
-    /// scale its other fields are weighed by. A lane whose states are all
-    /// zero has none to weigh.
-    pub(super) fn device_states<'s>(
+    pub(super) fn halved_states<'s>(
         &'s self,
         reltol: f64,
         abstol: f64,
     ) -> impl Iterator<Item = (f64, f64, f64, f64, Option<usize>)> + 's {
-        let accepted = self.history.device_state();
-        let whole = self.whole_trial.device_state();
         let halves = self.trial.device_state();
+        let whole = self.whole_trial.device_state();
+        self.device_states(whole, move |at| halves[at], reltol, abstol)
+    }
+
+    /// The additional device states of each lane for the error of an
+    /// ordinary step, as `(accepted, trial, predicted, absolute tolerance,
+    /// unknown)`. The prediction is the line through the last two accepted
+    /// points, `slope` being the step over the one before it.
+    pub(super) fn predicted_states<'s>(
+        &'s self,
+        slope: f64,
+        reltol: f64,
+        abstol: f64,
+    ) -> impl Iterator<Item = (f64, f64, f64, f64, Option<usize>)> + 's {
+        let accepted = self.history.device_state();
+        let before = self.history.device_state_before();
+        let predicted = move |at: usize| accepted[at] + slope * (accepted[at] - before[at]);
+        self.device_states(self.trial.device_state(), predicted, reltol, abstol)
+    }
+
+    /// Pairs the states `new` at the end of a step with the `other`
+    /// solution of them that the step's error is measured against. The
+    /// states are currents, and the first field of a lane sets the scale
+    /// its other fields are weighed by. A lane whose states are all zero
+    /// has none to weigh.
+    fn device_states<'s>(
+        &'s self,
+        new: &'s [f64],
+        other: impl Fn(usize) -> f64 + Copy + 's,
+        reltol: f64,
+        abstol: f64,
+    ) -> impl Iterator<Item = (f64, f64, f64, f64, Option<usize>)> + 's {
+        let accepted = self.history.device_state();
         let lanes = self.placed.lanes;
-        let fields = whole.len() / lanes;
+        // A group of no instances has no states.
+        let fields = new.len().checked_div(lanes).unwrap_or(0);
         (0..lanes).flat_map(move |lane| {
             let unknown = (0..self.placed.terminals)
                 .map(|terminal| self.placed.node(lane, terminal))
@@ -197,16 +226,16 @@ impl<'a> Group<'a> {
                 .map(|node| node as usize);
             (0..fields).filter_map(move |field| {
                 let at = field * lanes + lane;
-                let (old, new, half) = (accepted[at], whole[at], halves[at]);
-                if old == 0.0 && new == 0.0 && half == 0.0 {
+                let (old, new_value, other) = (accepted[at], new[at], other(at));
+                if old == 0.0 && new_value == 0.0 && other == 0.0 {
                     return None;
                 }
                 let scale = if field == 0 {
                     0.0
                 } else {
-                    accepted[lane].abs().max(whole[lane].abs())
+                    accepted[lane].abs().max(new[lane].abs())
                 };
-                Some((old, new, half, abstol + reltol * scale, unknown))
+                Some((old, new_value, other, abstol + reltol * scale, unknown))
             })
         })
     }
