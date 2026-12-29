@@ -1799,19 +1799,20 @@ fn bsimcmg_block_is_compared_with_the_pinned_models() {
 }
 
 #[test]
-fn sg13_passives_run_in_the_models_job_with_its_toolchain() {
+fn sg13_blocks_run_in_the_models_job_with_its_toolchain() {
     let Some(workflow) = repo_workflow(ORACLE_WORKFLOW) else {
         return;
     };
     let job = field(workflow, &["jobs", MODELS_JOB]).expect("no models job");
     let steps = job_steps(job);
     let install = first_run_match(&steps, &[INSTALL_TOOLCHAIN]).expect("no Rust toolchain");
-    let compare = first_run_match(&steps, &["tools/oracle/sg13-passives"])
-        .expect("no SG13G2 resistor and varactor comparison");
-    assert!(
-        install < compare,
-        "install the toolchain before emitting the blocks"
-    );
+    for command in ["tools/oracle/sg13-passives", "tools/oracle/sg13-hbt"] {
+        let compare = first_run_match(&steps, &[command]).expect("no SG13G2 comparison");
+        assert!(
+            install < compare,
+            "install the toolchain before emitting the blocks"
+        );
+    }
 }
 
 const MODELS_HEADER: &str = "    needs: oracle\n    runs-on: ubuntu-24.04\n";

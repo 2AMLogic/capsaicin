@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Compare the generated SG13G2 VBIC 1.3 block with its OpenVAF build.
+
+Both builds read the same pinned source with the same macros, those openvaf-r
+predefines, and one model card written here. The card is not the PDK's: it
+gives nonzero values to the DC effects the comparison is meant to reach.
+The comparison is DC at 27 C, with self-heating off. The generated Rust is
+derived from the source and is written outside the repository.
+"""
+
+import argparse
+import importlib.machinery
+import importlib.util
+import itertools
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def load(name):
+    """The pinned-source, deck and tolerance helpers of a sibling command."""
+    loader = importlib.machinery.SourceFileLoader(name, str(HERE / name))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    sys.dont_write_bytecode = True
+    loader.exec_module(module)
+    return module
+
+
+passives = load("sg13-passives")
+ROOT, VA, output = passives.ROOT, passives.VA, passives.output
+
+MODULE = "vbic13_4t"
+SOURCE = VA / "vbic_1p3/vbic_1p3.va"
+LICENSE = VA / "vbic_1p3/LICENSE.txt"
+DISCIPLINE = VA / "mosvar/discipline.h"
+INPUTS = [VA / "vbic_1p3", DISCIPLINE]
+# openvaf-r predefines these; the source selects text by both.
+MACROS = ("__OPENVAF__", "__VAMS_COMPACT_MODELING__")
+# At the start of each oracle operating point, gmin is set by the deck
+# and the other three parameters take the model's fallbacks.
+INITIAL_SIMPARAMS = {"scale": 1.0, "shrink": 0.0, "gmin": 1e-12, "pnjmaxi": 1.0}
+COMPARE = ROOT / "capsaicin-verilog-a-devices/tests/sg13_hbt/compare.rs"
+
+CARD = dict(
+    sw_et=0,
+    # Series resistances, so every internal node carries current.
+    rcx=10, rci=20, rbx=10, rbi=50, re=2, rs=50, rbp=30,
+    # Quasi-saturation.
+    vo=0.5, gamm=1e-11, hrcf=1,
+    # Transport, Early effect and high injection.
+    **{"is": 4e-17}, nf=1.01, nr=1.02, vef=60, ver=3, ikf=0.02, ikr=0.005,
+    cje=8e-15, pe=0.8, cjc=2e-15, pc=0.7,
+    # Base-emitter and base-collector diodes.
+    ibei=2e-19, wbe=0.9, nei=1.02, iben=1e-15, nen=2,
+    ibci=5e-18, nci=1.03, ibcn=1e-15, ncn=2,
+    # The parasitic substrate transistor.
+    isp=1e-18, wsp=0.8, ikp=0.001, ibeip=1e-19, ibenp=1e-17, ibcip=1e-17, ibcnp=1e-16,
+    # Avalanche.
+    avc1=1.5, avc2=15, avcx1=0.1, avcx2=15,
+)
+# Magnitudes; a pnp is biased with both signs reversed.
+VBE = (-0.5, 0, 0.5, 0.65, 0.75, 0.85, 0.95)
+VCE = (0, 0.2, 0.5, 1.0, 1.5)
+TYPES = (1, -1)
+# Terminal currents, in the column order the deck writes them.
+CURRENTS = ("Ic", "Ib", "Ie", "Is")
+# Absolute floor in A and relative tolerance, for every terminal current.
+TOL = dict.fromkeys(CURRENTS, (1e-15, 1e-9))
+
+
+def generate(work, source, repo, rev):
+    compiler = output(HERE / "osdi", "--compiler")
+    include = work / "include"
+    include.mkdir()
+    shutil.copyfile(source / DISCIPLINE, include / "disciplines.vams")
+    crate = work / "block"
+    src = crate / "src"
+    src.mkdir(parents=True)
+    deps = ("capsaicin", "capsaicin-verilog-a-devices")
+    (crate / "Cargo.toml").write_text(
+        '[workspace]\n[package]\nname="sg13-hbt"\nversion="0.0.0"\nedition="2021"\n'
+        "publish=false\n[dependencies]\n"
+        + "".join(f'{d} = {{ path = "{ROOT / d}" }}\n' for d in deps)
+    )
+    shutil.copyfile(ROOT / "Cargo.lock", crate / "Cargo.lock")
+    shutil.copyfile(COMPARE, src / "main.rs")
+    (crate / "rustfmt.toml").touch()
+    subprocess.run(
+        [compiler, "--target_cpu", "generic", "-I", include, "-o",
+         work / (MODULE + ".osdi"), SOURCE],
+        cwd=source,
+        check=True,
+    )  # fmt: skip
+    dest = src / (MODULE + ".rs")
+    # The include path is relative, so the header names no run's directory.
+    shutil.copytree(include, source / "include")
+    initial = []
+    for name, value in INITIAL_SIMPARAMS.items():
+        initial.extend(("--initial-simparam", f"{name}={value}"))
+    with dest.open("w") as rust:
+        emit = subprocess.run(
+            ["cargo", "run", "-q", "--manifest-path", ROOT / "Cargo.toml",
+             "-p", "capsaicin-verilog-a", "--example", "emit", "--",
+             *("-D" + m for m in MACROS), "-Iinclude", *initial,
+             "--repository", repo, "--revision", rev,
+             "--command", "tools/oracle/sg13-hbt",
+             "--notice", LICENSE, "--module", MODULE, SOURCE],
+            cwd=source,
+            stdout=rust,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )  # fmt: skip
+    if emit.returncode or emit.stderr:
+        raise ValueError(f"the emitter reported: {emit.stderr}")
+    subprocess.run(
+        ["rustfmt", "--edition", "2021", "--config-path", crate / "rustfmt.toml", dest],
+        check=True,
+    )
+    header = dest.read_text().split("#![allow", 1)[0]
+    for notice in (rev, repo, "Educational Community License", "Accellera Systems Initiative"):
+        if notice not in header:
+            raise ValueError(f"missing notice or provenance: {notice}")
+    subprocess.run(
+        ["cargo", "build", "-q", "--manifest-path", crate / "Cargo.toml"],
+        check=True,
+        env={
+            **os.environ,
+            "CARGO_PROFILE_DEV_DEBUG": "0",
+            "CARGO_TARGET_DIR": str(crate / "target"),
+        },
+    )
+    return crate / "target/debug/sg13-hbt"
+
+
+def measure(work, args):
+    source, repo, rev = passives.pin(work, args.pdk, INPUTS)
+    exe = generate(work, source, repo, rev)
+    ngspice = output(HERE / "ngspice", "--path")
+    (work / "card.params").write_text("".join(f"{k} {v}\n" for k, v in CARD.items()))
+    model = " ".join(f"{k}={v}" for k, v in CARD.items())
+    gmin = INITIAL_SIMPARAMS["gmin"]
+    live, block = {}, {}
+    for kind, vbe, vce in itertools.product(TYPES, VBE, VCE):
+        vc, vb = kind * vce, kind * vbe
+        run = work / f"dc_{kind}_{vbe}_{vce}"
+        passives.deck(
+            run, "vbic",
+            {"TYPE": kind, "VC": vc, "VB": vb, "MODEL": model, "GMIN": gmin},
+            ngspice,
+        )
+        [[_, *currents]] = passives.table(run, "dc.txt", 5)
+        key = ("npn" if kind == 1 else "pnp", vbe, vce)
+        for signal, current in zip(CURRENTS, currents):
+            live[(*key, "27", signal)] = -current
+        rows = output(exe, str(kind), str(vc), str(vb), str(gmin), cwd=work)
+        for row in rows.splitlines():
+            signal, value = row.split()
+            block[(*key, "27", signal)] = float(value)
+
+    passives.compare(live, block, "capsaicin vs ngspice", TOL)
+    worst = max(
+        abs(block[k] - v) / (TOL[k[-1]][0] + TOL[k[-1]][1] * abs(v))
+        for k, v in live.items()
+    )
+    print(f"{len(live)} currents, the worst at {worst:.3g} of its tolerance.")
+    perturbed = dict(block)
+    perturbed["npn", 0.85, 1.0, "27", "Ic"] *= 1 + 1e-6
+    try:
+        passives.compare(live, perturbed, "perturbation", TOL)
+    except ValueError:
+        print("A 1 ppm perturbation of one collector current failed the comparison.")
+    else:
+        raise ValueError("a perturbed collector current passed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--pdk", type=Path, help="use an existing checkout at the pinned revision"
+    )
+    parser.add_argument(
+        "--keep",
+        action="store_true",
+        help="retain the generated block, OSDI file and decks",
+    )
+    args = parser.parse_args()
+    passives.run(parser, args, "sg13-hbt", measure)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"sg13-hbt: {error}") from error

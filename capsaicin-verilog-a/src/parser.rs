@@ -1899,6 +1899,14 @@ impl<'a> Run<'a> {
                     return None;
                 }
             }
+            TokenKind::Punct("@") if self.at_initial_step() => {
+                // `@`, `(`, `initial_step` and `)`.
+                for _ in 0..4 {
+                    self.bump();
+                }
+                let body = self.statement("the statement of the event", before_else)?;
+                StatementKind::InitialStep(Box::new(body))
+            }
             TokenKind::Punct("@") => {
                 self.unsupported_control("an analog event control statement is not supported");
                 return None;
@@ -1918,6 +1926,14 @@ impl<'a> Run<'a> {
             attributes,
             site: self.site_from(&first),
         })
+    }
+
+    /// Whether the tokens here are exactly `@(initial_step)`. A list of
+    /// analyses, a list of events and every other event are not read.
+    fn at_initial_step(&self) -> bool {
+        matches!(self.kind_after(1), Some(TokenKind::Punct("(")))
+            && matches!(self.kind_after(2), Some(TokenKind::Keyword("initial_step")))
+            && matches!(self.kind_after(3), Some(TokenKind::Punct(")")))
     }
 
     /// Reports a statement that opens with `@` or `#` as unsupported and

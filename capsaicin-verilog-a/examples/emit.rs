@@ -11,6 +11,8 @@
 //! several; without it the file must hold exactly one. The path of `FILE`, as
 //! written, is what the header of the output records as its source, so run
 //! the command from the repository root with a repository-relative path.
+//! Use `--initial-simparam NAME=VALUE` for each known analysis-start value
+//! needed by `$simparam` in an `@(initial_step)` body.
 //! The output is Rust that rustfmt lays out; the generated devices of
 //! `capsaicin-verilog-a-devices` are written through it:
 //!
@@ -50,6 +52,7 @@ use std::process::ExitCode;
 
 use capsaicin_verilog_a::ast::{ParameterKeyword, RangeKeyword};
 use capsaicin_verilog_a::emit::Provenance;
+use capsaicin_verilog_a::graph::Simparam;
 use capsaicin_verilog_a::lower::{Bound, Interval, RangeBound};
 use capsaicin_verilog_a::source::SourceMap;
 use capsaicin_verilog_a::{
@@ -59,6 +62,7 @@ use capsaicin_verilog_a::{
 fn main() -> ExitCode {
     let mut config = Config::default();
     let mut options = Vec::new();
+    let mut initial_simparams: Vec<Simparam> = Vec::new();
     let mut required = BTreeMap::new();
     let mut files: Vec<PathBuf> = Vec::new();
     let mut module: Option<String> = None;
@@ -67,8 +71,8 @@ fn main() -> ExitCode {
     let mut command: Option<String> = None;
     let mut statements: Vec<PathBuf> = Vec::new();
     let usage = || {
-        eprintln!("usage: emit [-I DIR]... [-D NAME[=VALUE]]... [--require-integer NAME=VALUE]... [--module NAME] FILE");
-        eprintln!("       emit [-I DIR]... [-D NAME[=VALUE]]... --repository OWNER/NAME --revision SHA --command COMMAND [--notice FILE]... [--require-integer NAME=VALUE]... [--module NAME] FILE");
+        eprintln!("usage: emit [-I DIR]... [-D NAME[=VALUE]]... [--initial-simparam NAME=VALUE]... [--require-integer NAME=VALUE]... [--module NAME] FILE");
+        eprintln!("       add --repository OWNER/NAME --revision SHA --command COMMAND [--notice FILE]... for a pinned model");
     };
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
@@ -83,6 +87,33 @@ fn main() -> ExitCode {
         } else if argument.starts_with("-I") || argument.starts_with("-D") {
             configure(&mut config, &argument);
             options.push(argument);
+        } else if argument == "--initial-simparam" {
+            let Some(value) = arguments.next() else {
+                eprintln!("--initial-simparam needs NAME=VALUE");
+                return ExitCode::from(2);
+            };
+            let Some((name, number)) = value
+                .split_once('=')
+                .filter(|(name, _)| !name.is_empty())
+                .and_then(|(name, number)| Some((name, number.parse::<f64>().ok()?)))
+                .filter(|(_, number)| number.is_finite())
+            else {
+                eprintln!("--initial-simparam needs NAME=VALUE with a finite number");
+                return ExitCode::from(2);
+            };
+            if initial_simparams
+                .iter()
+                .any(|parameter| parameter.name == name)
+            {
+                eprintln!("--initial-simparam repeats '{name}'");
+                return ExitCode::from(2);
+            }
+            initial_simparams.push(Simparam {
+                name: name.to_owned(),
+                value: number,
+            });
+            options.push(argument);
+            options.push(value);
         } else if argument == "--require-integer" {
             let Some(assignment) = arguments.next() else {
                 eprintln!("--require-integer needs NAME=VALUE");
@@ -175,7 +206,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut models = match Lowerer::new().lower(&tree) {
+    let mut models = match Lowerer::new().lower_with_initial_simparams(&tree, &initial_simparams) {
         Ok(models) => models,
         Err(diagnostics) => {
             eprintln!("{diagnostics}");

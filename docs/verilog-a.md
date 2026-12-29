@@ -489,8 +489,11 @@ predefined macros:
   text for capsaicin with `` `ifdef __CAPSAICIN__ ``.
 
 `` `__VAMS_COMPACT_MODELING__ ``, which clause 10.5 defines only when a
-simulator supports every compact-modelling extension, is not defined:
-capsaicin does not support them all.
+simulator supports every compact-modelling extension, is not defined by
+default: capsaicin does not support them all. A caller may configure it
+(`-D__VAMS_COMPACT_MODELING__`) to select the text a model keeps for such a
+simulator; what that text uses is still diagnosed where it is not supported.
+A `` `define `` of it in a source stays `reserved_macro_name`.
 
 `include_paths` are searched after the directory of the including file.
 `defines` adds macros, as a `-D` option does, each with a name and a text
@@ -567,7 +570,7 @@ diode under `tests/fixtures/smoke/` need:
 | Attributes | `(* name = value, flag *)` before a module, a module item, a declaration or a statement; a reserved word can be an attribute name, as `units` is one of the standard attributes (crate's rule) | 2.9 |
 | Analog functions | `analog function [real\|integer] name;`, `input` declarations, `real`, `integer` and parameter declarations, one statement and `endfunction` | 4.7, Syntax 4-5 |
 | Analog block | `analog` and one statement: a block, an assignment, a contribution, an `if`, a `case` or a system task | 5.2 |
-| Statements | `x = v;`, `V(a, b) <+ v;` (the left side an identifier, `potential` or `flow` of one branch or net, or of two nets), `begin ... end`, `begin : name ... end` with optional local declarations, `if (...) s else if (...) s else s`, `$strobe("...", x);`, `$warning("...", x);`, `$error("...", x);`, `$fatal(n, "...", x);`, `$finish(n);`, `$stop(n);`, and a `;` that stands for no statement | A.6.4, 9.7 |
+| Statements | `x = v;`, `V(a, b) <+ v;` (the left side an identifier, `potential` or `flow` of one branch or net, or of two nets), `begin ... end`, `begin : name ... end` with optional local declarations, `if (...) s else if (...) s else s`, `$strobe("...", x);`, `$warning("...", x);`, `$error("...", x);`, `$fatal(n, "...", x);`, `$finish(n);`, `$stop(n);`, `@(initial_step) s` ([VBIC 1.3](#vbic-13)), and a `;` that stands for no statement | A.6.4, 5.10, 9.7 |
 | Case | `case (e) item {item} endcase`, at least one item, each `e {, e}: s` or `default: s`, the colon after `default` optional, and at most one `default` | 5.8.3, A.6.7 |
 | Loops | `while (c) s`, the statement `s` any statement, loops included; an `else` after a loop binds to the nearest `if` | 5.9.1, A.6.8 |
 | Aliases | `aliasparam name = parameter;` at module level, one alias per declaration, with attributes; `aliasparam name = $mfactor;` names a hierarchical parameter system function | 3.4.7, 9.18, A.2.1.1 |
@@ -1318,6 +1321,81 @@ cargo run -p capsaicin-verilog-a --example resolve -- \
   -I<IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/mosvar \
   <IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/mosvar/mosvar.va
 ```
+
+#### VBIC 1.3
+
+**Status, 2026-12-29 (#598).** The compiler reads the SG13G2 HBT model,
+VBIC 1.3 at `ihp-sg13g2/libs.tech/verilog-a/vbic_1p3/` of IHP-Open-PDK
+`e73adb4045731ddec21634146d536380057f6a26`, and writes its four-terminal
+block, `vbic13_4t`. The source includes `disciplines.vams`, which is not
+beside it: a copy of `mosvar/discipline.h` under that name, in `<include>`,
+stands in. The command, from a checkout of that revision, with
+`<capsaicin>` the root of this workspace:
+
+```sh
+cargo run --manifest-path <capsaicin>/Cargo.toml \
+  -p capsaicin-verilog-a --example emit -- \
+  -D__OPENVAF__ -D__VAMS_COMPACT_MODELING__ \
+  --initial-simparam scale=1 --initial-simparam shrink=0 \
+  --initial-simparam gmin=1e-12 --initial-simparam pnjmaxi=1 \
+  -I<include> --module vbic13_4t \
+  <IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/vbic_1p3/vbic_1p3.va
+```
+
+**Selected macros.** `__OPENVAF__` and `__VAMS_COMPACT_MODELING__` are the
+ones openvaf-r v24.0.2mob predefines among those the source and its macro
+files test, so both builds compile the same text. Under them the source
+reads `$param_given` and `$simparam`, and has the parameter `type`; without
+`__VAMS_COMPACT_MODELING__` its macros make every `$param_given` test true,
+so the device is always npn. `__NGSPICE__` and `__XYCE__` are not selected.
+
+**What the compiler refused.**
+
+| Construct | Under | Now |
+|---|---|---|
+| `@(initial_step)` | every selection but `insideADMS` | lowers with the explicit initial simulator parameters above |
+| the macro `__VAMS_COMPACT_MODELING__`, a reserved name | as a `-D` argument | a caller may configure it ([Configuration](#configuration)) |
+| `$limit` (14 calls, 8 under `__XYCE__`) | `__NGSPICE__` or `__XYCE__` | `unsupported_operation`; without those macros the source assigns the voltages directly, so this selection does not need it |
+| `@(initial_model)`, `@(initial_instance)` | `insideADMS` | `unsupported_statement`; they are not events of the LRM |
+
+With the selection above there is no diagnostic, and `$vt` lowered already.
+`-DthreeTerminal` (`vbic13`) and `-DfiveTerminal` (`vbic13_5t`) also emit;
+neither of those blocks is compiled or compared.
+
+**`@(initial_step)`.** The compiler reconstructs the initial values at
+each evaluation because the generated block keeps no variables between
+evaluations. Each variable assigned by an event must get all its assignments
+within that same event. Expressions, including conditions, must depend
+only on values fixed for the analysis. The compiler reports
+`unsupported_operation` for competing assignments, signal reads,
+contributions, system tasks, `ddt`, `idt`, nested initial events and
+events enclosed by a loop or varying condition. An analysis list, an
+event list and other event types produce `unsupported_statement`.
+
+A literal-name `$simparam` inside the event needs an explicit analysis-start
+value from `emit --initial-simparam NAME=VALUE` or
+`Lowerer::lower_with_initial_simparams`. The compiler embeds this value
+in the initializer. Outside the event, `$simparam` continues to read
+its runtime inputs. For the oracle deck, `gmin` is 1e-12 and `scale`,
+`shrink` and `pnjmaxi` take the model's fallbacks.
+
+**Against the oracle.** `tools/oracle/sg13-hbt` generates the block outside
+the repository, compiles it, and compares the four terminal currents with
+ngspice 47 running the openvaf-r build of the same source
+([`tools/oracle/README.md`](../tools/oracle/README.md)). The grid is DC at
+27 °C, npn and pnp, `Vbe` in {-0.5, 0, 0.5, 0.65, 0.75, 0.85, 0.95} V and
+`Vce` in {0, 0.2, 0.5, 1.0, 1.5} V (both signs reversed for pnp), with the
+emitter and substrate at 0 V: 70 points, 280 currents. The tolerance is
+1e-15 A plus 1e-9 relative. The model card is written in the script, not
+taken from the PDK; it gives series resistances, quasi-saturation, Early
+effect, high injection, depletion charge, the diodes, the parasitic
+transistor and avalanche, with `sw_et=0`. On 2026-12-29 (Intel Core Ultra 7
+155H, Linux x86-64, one simulation thread) the largest absolute difference
+was 1.6e-16 A, in the collector current, and the largest share of the
+allowance was 0.069.
+
+Not covered: self-heating, charges and anything AC or transient, the PDK's
+model card, temperatures other than 27 °C and `fT`.
 
 #### Branches, voltages and contributions
 

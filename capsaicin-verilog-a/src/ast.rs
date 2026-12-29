@@ -516,6 +516,8 @@ pub enum StatementKind {
         name: Name,
         arguments: Vec<Expr>,
     },
+    /// `@(initial_step) s` (LRM 5.10.2), with no list of analyses.
+    InitialStep(Box<Statement>),
     /// A semicolon that stands for no statement.
     Empty,
 }

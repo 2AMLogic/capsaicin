@@ -476,6 +476,7 @@ fn the_analog_block_keeps_its_statements_in_order() {
             StatementKind::While { .. } => "while",
             StatementKind::SystemTask { .. } => "task",
             StatementKind::Empty => "empty",
+            StatementKind::InitialStep(_) => "initial_step",
         })
         .map(String::from)
         .collect();

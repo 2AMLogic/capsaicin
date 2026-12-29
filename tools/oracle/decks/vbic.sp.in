@@ -1,0 +1,18 @@
+VBIC 1.3 four-terminal transistor at one bias, 27 C
+Vc c 0 DC @VC@
+Vb b 0 DC @VB@
+Ve e 0 DC 0
+Vs s 0 DC 0
+Ndevice c b e s dut
+.model dut vbic13_4t type=@TYPE@ @MODEL@
+.temp 27
+.options reltol=1e-11 abstol=1e-16 vntol=1e-12 gmin=@GMIN@
+.control
+pre_osdi ../vbic13_4t.osdi
+set numdgt=16
+set wr_singlescale
+op
+wrdata dc.txt i(vc) i(vb) i(ve) i(vs)
+quit
+.endc
+.end

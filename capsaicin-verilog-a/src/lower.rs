@@ -86,8 +86,22 @@ impl Lowerer {
     /// module is then lowered on its own. The result is one [`Model`] per
     /// module, in the order of the tree, or every diagnostic of the run.
     pub fn lower(&self, tree: &SyntaxTree) -> Result<Vec<Model>, Diagnostics> {
+        self.lower_with_initial_simparams(tree, &[])
+    }
+
+    /// Lowers the tree for a known set of analysis-start simulator parameters.
+    /// A literal-name `$simparam` inside `@(initial_step)` can use a supplied
+    /// finite value as a constant. Later evaluations still use that same
+    /// initial value for the event, while reads outside the event use
+    /// [`Inputs::simparams`] as usual.
+    pub fn lower_with_initial_simparams(
+        &self,
+        tree: &SyntaxTree,
+        initial_simparams: &[Simparam],
+    ) -> Result<Vec<Model>, Diagnostics> {
         let mut run = Run {
             tree,
+            initial_simparams,
             natures: Vec::new(),
             disciplines: Vec::new(),
             diagnostics: Diagnostics::new(),
@@ -131,6 +145,7 @@ impl Lowerer {
 /// The natures and disciplines a tree declares, with its diagnostics.
 struct Run<'a> {
     tree: &'a SyntaxTree,
+    initial_simparams: &'a [Simparam],
     natures: Vec<NatureInfo>,
     disciplines: Vec<DisciplineInfo>,
     diagnostics: Diagnostics,
@@ -825,10 +840,19 @@ impl Number {
 struct VariableUsage {
     name: String,
     writes: usize,
+    first_write: Option<WriteContext>,
     /// When some other evaluation of the instance assigns it.
     assigned_elsewhere: Formula,
     /// The reads that some path reaches before an assignment, with when.
     unassigned_reads: Vec<(Site, Formula)>,
+}
+
+/// Identifies what writes a variable. The final assignment in an initial
+/// event persists into later evaluations unless another context writes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteContext {
+    Analog,
+    InitialStep(usize),
 }
 
 /// A module after name resolution and lowering.
@@ -1548,6 +1572,10 @@ struct ModelRun<'a, 'b> {
     /// How many conditionals whose condition can change during a
     /// simulation enclose what is being lowered (LRM 4.5.15).
     conditionals: usize,
+    /// The event whose body is being lowered, or ordinary analog code.
+    write_context: WriteContext,
+    /// Gives each initial event a distinct identity, including macro expansions.
+    initial_steps: usize,
     /// The `while` loops that enclose what is being lowered, innermost
     /// last (LRM 5.9). Empty outside every loop.
     loop_runs: Vec<LoopRun>,
@@ -1702,6 +1730,8 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             carried_reads: HashSet::new(),
             analog_operators: 0,
             constant: None,
+            write_context: WriteContext::Analog,
+            initial_steps: 0,
             temperature: None,
             mfactor: None,
             pending_aliases: Vec::new(),
@@ -1974,7 +2004,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     self.sources_in(body);
                 }
             }
-            StatementKind::While { body, .. } => self.sources_in(body),
+            StatementKind::While { body, .. } | StatementKind::InitialStep(body) => {
+                self.sources_in(body)
+            }
             _ => {}
         }
     }
@@ -2956,6 +2988,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 Type::Real
             }
         });
+        // A default is resolved when the model is bound, also in a named
+        // block under '@(initial_step)': it is no part of the event.
+        let enclosing = std::mem::replace(&mut self.write_context, WriteContext::Analog);
         for assignment in &declaration.assignments {
             let index = self.model.parameters.len();
             let site = assignment.name.site.clone();
@@ -3011,6 +3046,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             // (LRM 3.4), never itself.
             self.declare_name(&assignment.name, Binding::Parameter(index));
         }
+        self.write_context = enclosing;
     }
 
     /// The default of a string parameter: a string literal, or a string
@@ -3120,8 +3156,52 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             StatementKind::SystemTask { name, arguments } => {
                 self.system_task(name, arguments, &statement.site)
             }
+            StatementKind::InitialStep(body) => self.initial_step(body, &statement.site),
             StatementKind::Empty => {}
         }
+    }
+
+    /// Lowers `@(initial_step) s` as `s`, run at every evaluation. The block
+    /// keeps no variables between evaluations. Replay can reproduce the
+    /// values retained from the event when the body computes the same values
+    /// each time, writes its variables exclusively, and has no side effects.
+    fn initial_step(&mut self, body: &Statement, site: &Site) {
+        let restriction = if !self.calls.is_empty() {
+            Some("an analog event control statement cannot stand in an analog function (LRM 4.7.1)")
+        } else if self.in_loop() || self.conditionals > 0 {
+            Some("'@(initial_step)' is not supported in a loop or in a conditional statement whose condition can change during the simulation")
+        } else if self.in_initial_step() {
+            Some("a nested '@(initial_step)' is not supported")
+        } else {
+            None
+        };
+        if let Some(message) = restriction {
+            self.report(DiagnosticKind::UnsupportedOperation, site, message);
+        }
+        self.initial_steps += 1;
+        let enclosing = std::mem::replace(
+            &mut self.write_context,
+            WriteContext::InitialStep(self.initial_steps),
+        );
+        self.statement(body);
+        self.write_context = enclosing;
+    }
+
+    fn in_initial_step(&self) -> bool {
+        self.write_context != WriteContext::Analog
+    }
+
+    /// Reports an operation that cannot be replayed under `@(initial_step)`.
+    fn refuse_in_initial_step(&mut self, what: &str, site: &Site) -> bool {
+        if !self.in_initial_step() {
+            return false;
+        }
+        self.report(
+            DiagnosticKind::UnsupportedOperation,
+            site,
+            format!("{what} is not supported under '@(initial_step)'"),
+        );
+        true
     }
 
     /// Declares, in the current scope, the names of the blocks `statement`
@@ -3150,7 +3230,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     self.declare_block_names(body);
                 }
             }
-            StatementKind::While { body, .. } => self.declare_block_names(body),
+            StatementKind::While { body, .. } | StatementKind::InitialStep(body) => {
+                self.declare_block_names(body)
+            }
             _ => {}
         }
     }
@@ -3213,7 +3295,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     self.check_statement(node);
                 }
                 self.carried_reads = outer;
-                self.assign(position, index, number);
+                self.assign(position, index, name, number);
                 if carries {
                     // The new value is as much this evaluation's own as the
                     // old one was: a later read of it is checked as such.
@@ -3281,6 +3363,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             self.resolve(value, None);
             return;
         }
+        self.refuse_in_initial_step("a contribution", site);
         let access = self.contribution_target(target, site);
         let value_is_zero = is_zero_literal(value);
         let node = self.expression_for(value, Some(Type::Real));
@@ -3500,6 +3583,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     /// read for its errors alone. A wrong argument form is a diagnostic.
     /// Every other system task is not supported.
     fn system_task(&mut self, name: &Name, arguments: &[Expr], site: &Site) {
+        self.refuse_in_initial_step("a system task", site);
         let task = name.text.as_str();
         let control = match task {
             "$strobe" => {
@@ -4436,6 +4520,25 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 None
             }
         }?;
+        if self.in_initial_step() && !number.constant {
+            let what = match &expr.kind {
+                ExprKind::Ident(name) => {
+                    format!(
+                        "reading '{}', whose value can change during the simulation,",
+                        name.text
+                    )
+                }
+                ExprKind::Call(call) => {
+                    format!(
+                        "calling '{}', whose result can change during the simulation,",
+                        call.callee.name()
+                    )
+                }
+                _ => "an expression whose value can change during the simulation".to_string(),
+            };
+            self.refuse_in_initial_step(&what, site);
+            return None;
+        }
         if before != self.analog_operators
             && matches!(
                 expr.kind,
@@ -4702,6 +4805,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         self.variables.push(VariableUsage {
             name: name.text.clone(),
             writes: 0,
+            first_write: None,
             assigned_elsewhere: Formula::FALSE,
             unassigned_reads: Vec::new(),
         });
@@ -4726,7 +4830,20 @@ impl<'a, 'b> ModelRun<'a, 'b> {
     }
 
     /// Writes `number` to the variable whose binding stands at `position`.
-    fn assign(&mut self, position: usize, index: usize, number: Number) {
+    fn assign(&mut self, position: usize, index: usize, name: &Name, number: Number) {
+        let first = *self.variables[index]
+            .first_write
+            .get_or_insert(self.write_context);
+        if first != self.write_context {
+            self.report(
+                DiagnosticKind::UnsupportedOperation,
+                &name.site,
+                format!(
+                    "'{}' has competing writes involving '@(initial_step)'. Assign it only within the same initial event",
+                    name.text
+                ),
+            );
+        }
         self.variables[index].writes += 1;
         let here = self.reach.elsewhere(self.path);
         let elsewhere = self.variables[index].assigned_elsewhere;
@@ -4962,6 +5079,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
             return None;
         }
+        if self.refuse_in_initial_step("reading a signal", site) {
+            return None;
+        }
         match access.aspect {
             Aspect::Potential => {
                 let (node, plus, minus) = {
@@ -5078,7 +5198,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
             return None;
         }
-        let restriction = if self.in_loop() {
+        let restriction = if self.in_initial_step() {
+            Some("ddt is not supported under '@(initial_step)'")
+        } else if self.in_loop() {
             Some("ddt cannot stand in a 'while' loop (LRM 4.5.15, 5.9)")
         } else if self.conditionals > 0 {
             Some("ddt cannot stand in a conditional statement whose condition can change during the simulation (LRM 4.5.15, 5.8.1)")
@@ -5123,7 +5245,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
             return None;
         }
-        let restriction = if self.in_loop() {
+        let restriction = if self.in_initial_step() {
+            Some("idt is not supported under '@(initial_step)'")
+        } else if self.in_loop() {
             Some("idt cannot stand in a 'while' loop (LRM 4.5.15, 5.9)")
         } else if self.conditionals > 0 {
             Some("idt cannot stand in a conditional statement whose condition can change during the simulation (LRM 4.5.15, 5.8.1)")
@@ -5785,16 +5909,30 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             );
         }
         // The fallback's names resolve whether or not the name is a string.
-        let fallback = arguments.get(1).map(|arg| self.resolve(arg, None));
+        let fallback = match arguments.get(1) {
+            Some(argument) => Some(self.resolve(argument, None)?),
+            None => None,
+        };
         let string = string?;
+        let initial = match &string {
+            SimparamName::Literal(name) if self.in_initial_step() => self
+                .run
+                .initial_simparams
+                .iter()
+                .find(|parameter| parameter.name == *name && parameter.value.is_finite()),
+            _ => None,
+        };
+        if let Some(parameter) = initial {
+            let node = self.model.graph.real(parameter.value, site.clone());
+            return Some(Number::from_node(&self.model.graph, node));
+        }
         let fallback = match fallback {
             None => None,
-            Some(None) => return None,
             // A fallback with no graph node gives the call no value either.
-            Some(Some(fallback)) if fallback.node.is_none() => {
-                return Some(Number::unlowered(Type::Real, fallback.constant))
+            Some(fallback) if fallback.node.is_none() => {
+                return Some(Number::unlowered(Type::Real, false))
             }
-            Some(Some(fallback)) => fallback.node.map(|node| self.as_real(node, site)),
+            Some(fallback) => fallback.node.map(|node| self.as_real(node, site)),
         };
         let node = self.model.graph.push(
             NodeKind::Simparam {
@@ -6495,7 +6633,9 @@ fn assigned_names(statement: &Statement) -> HashSet<String> {
                     walk(body, names);
                 }
             }
-            StatementKind::While { body, .. } => walk(body, names),
+            StatementKind::While { body, .. } | StatementKind::InitialStep(body) => {
+                walk(body, names)
+            }
             StatementKind::Contribution { .. }
             | StatementKind::SystemTask { .. }
             | StatementKind::Empty => {}

@@ -41,6 +41,11 @@ pub(crate) const MAX_DIAGNOSTICS: usize = 100;
 /// (clause 10.5).
 const VAMS_ENABLE: &str = "__VAMS_ENABLE__";
 
+/// The macro clause 10.5 defines for a simulator that supports the compact
+/// modelling extensions. capsaicin does not claim them all, so it is not
+/// defined by default; a caller may configure it to select a model's text.
+const VAMS_COMPACT_MODELING: &str = "__VAMS_COMPACT_MODELING__";
+
 /// The prefix of macro names the LRM reserves for predefined Verilog-AMS
 /// macros (clause 10.4).
 const RESERVED_PREFIX: &str = "__VAMS_";
@@ -438,7 +443,8 @@ impl Preprocessor {
             );
             return;
         }
-        if name.starts_with(RESERVED_PREFIX) && name != VAMS_ENABLE {
+        if name.starts_with(RESERVED_PREFIX) && name != VAMS_ENABLE && name != VAMS_COMPACT_MODELING
+        {
             let id = self.sources.add(format!("<define {name}>"), String::new());
             self.report(
                 DiagnosticKind::ReservedMacroName,

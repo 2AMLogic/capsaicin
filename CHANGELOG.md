@@ -12,6 +12,14 @@ changed, and why it matters. The format is set out in
   and the DC conductance matrix of generated n- and p-channel BSIM-CMG
   devices with pinned ngspice. The generated constructors reject cards that
   request a topology the block cannot simulate (#602).
+- The Verilog-A compiler lowers `@(initial_step)` initializers whose values
+  can be reconstructed on every evaluation, including literal-name
+  `$simparam` reads with explicitly supplied initial values.
+  `-D__VAMS_COMPACT_MODELING__` selects compact-model source variants
+  such as VBIC 1.3 (#601).
+- `tools/oracle/sg13-hbt` generates the pinned SG13G2 VBIC 1.3 block and
+  compares its npn and pnp DC terminal currents with ngspice running the
+  OpenVAF build of the same source (#601).
 - The SPICE junction diode, `level = 1` and `level = 3`, as
   `capsaicin::diode`: the first device model that runs as a block in the
   operating point, AC and transient analyses, checked against ngspice. It
