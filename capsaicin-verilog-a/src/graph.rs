@@ -650,7 +650,7 @@ impl Graph {
     /// flag follows from its operands.
     pub fn push(&mut self, kind: NodeKind, ty: Type, site: Site) -> NodeId {
         let constant = match &kind {
-            NodeKind::Input(Input::Voltage(_)) => false,
+            NodeKind::Input(Input::Voltage(_) | Input::Flow(_)) => false,
             NodeKind::Input(_) | NodeKind::Integer(_) | NodeKind::Real(_) => true,
             NodeKind::Unary(_, a)
             | NodeKind::ToReal(a)

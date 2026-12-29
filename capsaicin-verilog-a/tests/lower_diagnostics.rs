@@ -2829,3 +2829,19 @@ fn a_diagnostic_keeps_each_macro_invocation_chain() {
     }
     assert_eq!(one(&source), expected.join("\n  "));
 }
+
+#[test]
+fn a_potential_sources_flow_cannot_switch_a_source_type() {
+    // The flow of `b` is an unknown of the circuit, so a condition on it
+    // changes during the simulation as one on a potential does.
+    let source = module(
+        "electrical k;",
+        "begin V(k) <+ 1.0;
+         if (I(k) > 0.0) V(p, n) <+ 1.0; else I(p, n) <+ V(p, n); end",
+    );
+    let diagnostic = one(&source);
+    assert!(
+        diagnostic.contains("the branch changes between a potential and a flow source"),
+        "{diagnostic}"
+    );
+}

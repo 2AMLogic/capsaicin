@@ -226,27 +226,44 @@ fn a_case_of_only_a_default_runs_it() {
 #[test]
 fn a_variable_assigned_only_inside_the_items_is_refused_at_a_read() {
     let retained = "'x' may read a value retained";
-    // Without a `default`, even where the items cover what is used.
+    // A selector that can change, without a `default`.
     refused_alike(
-        "parameter integer mode = 0; real x;
-         analog begin case (mode) 0: x = 1.0; 1: x = 2.0; endcase I(p, n) <+ x; end",
-        "parameter integer mode = 0; real x;
-         analog begin if (mode == 0) x = 1.0; else if (mode == 1) x = 2.0; I(p, n) <+ x; end",
+        "integer mode; real x;
+         analog begin mode = V(p, n); case (mode) 0: x = 1.0; 1: x = 2.0; endcase I(p, n) <+ x; end",
+        "integer mode; real x;
+         analog begin mode = V(p, n); if (mode == 0) x = 1.0; else if (mode == 1) x = 2.0;
+             I(p, n) <+ x; end",
         retained,
     );
     // With one, where an arm does not assign it.
     refused_alike(
-        "parameter integer mode = 0; real x;
-         analog begin case (mode) 0: x = 1.0; 1: ; default: x = 3.0; endcase I(p, n) <+ x; end",
-        "parameter integer mode = 0; real x;
-         analog begin if (mode == 0) x = 1.0; else if (mode == 1) ; else x = 3.0;
+        "integer mode; real x;
+         analog begin mode = V(p, n); case (mode) 0: x = 1.0; 1: ; default: x = 3.0; endcase
+             I(p, n) <+ x; end",
+        "integer mode; real x;
+         analog begin mode = V(p, n); if (mode == 0) x = 1.0; else if (mode == 1) ; else x = 3.0;
              I(p, n) <+ x; end",
         retained,
     );
     module(
-        "parameter integer mode = 0; real x;
-         analog begin case (mode) 0: x = 1.0; default: x = 3.0; endcase I(p, n) <+ x; end",
+        "integer mode; real x;
+         analog begin mode = V(p, n); case (mode) 0: x = 1.0; default: x = 3.0; endcase
+             I(p, n) <+ x; end",
     );
+}
+
+#[test]
+fn a_parameter_selector_that_matches_no_item_leaves_the_declared_value() {
+    // No evaluation of such an instance assigns the variable (LRM 3.2).
+    let body = "parameter integer mode = 0; real x;
+         analog begin case (mode) 0: x = 1.0; 1: x = 2.0; endcase I(p, n) <+ x; end";
+    let mut model = module(body);
+    for (mode, value) in [(0, 1.0), (1, 2.0), (2, 0.0)] {
+        assert_eq!(
+            current(&jacobian(&mut model, 0.5, Some(mode))),
+            (value, 0.0)
+        );
+    }
 }
 
 #[test]
