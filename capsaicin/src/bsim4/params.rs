@@ -900,11 +900,13 @@ parameters! {
     /// `xjbvd`: drain breakdown coefficient; omission inherits `xjbvs`.
     pub xjbvd: f64 = f64::NEG_INFINITY,
     /// `ijthdfwd`: forward limiting current of the drain junction, in A.
-    pub ijthdfwd: f64 = 0.1,
+    /// Negative infinity inherits `ijthsfwd`.
+    pub ijthdfwd: f64 = f64::NEG_INFINITY,
     /// `ijthsfwd`: forward limiting current of the source junction, in A.
     pub ijthsfwd: f64 = 0.1,
     /// `ijthdrev`: reverse limiting current of the drain junction, in A.
-    pub ijthdrev: f64 = 0.1,
+    /// Negative infinity inherits `ijthsrev`.
+    pub ijthdrev: f64 = f64::NEG_INFINITY,
     /// `ijthsrev`: reverse limiting current of the source junction, in A.
     pub ijthsrev: f64 = 0.1,
     /// `jtss`: trap-assisted tunnelling current of the source junction, in A/m².
@@ -921,11 +923,38 @@ parameters! {
     pub jtsw: f64 = 0.0,
     /// `njts`: its emission coefficient.
     pub njts: f64 = 20.0,
+    /// `njtsd`: the drain's, which the 4.6 path reads; omission inherits
+    /// `njts`, and so for the other drain emission coefficients here.
+    pub njtsd: f64 = f64::NEG_INFINITY,
+    /// The isolation-sidewall and gate-edge tunnelling emission coefficients.
+    pub njtssw: f64 = 20.0,
+    pub njtsswd: f64 = f64::NEG_INFINITY,
+    pub njtsswg: f64 = 20.0,
+    pub njtsswgd: f64 = f64::NEG_INFINITY,
+    /// Their linear temperature coefficients.
+    pub tnjts: f64 = 0.0,
+    pub tnjtsd: f64 = f64::NEG_INFINITY,
+    pub tnjtssw: f64 = 0.0,
+    pub tnjtsswd: f64 = f64::NEG_INFINITY,
+    pub tnjtsswg: f64 = 0.0,
+    pub tnjtsswgd: f64 = f64::NEG_INFINITY,
+    /// The voltage dependence of the tunnelling currents, in volts; a drain
+    /// omission inherits the source value.
+    pub vtss: f64 = 10.0,
+    pub vtsd: f64 = f64::NEG_INFINITY,
+    pub vtssws: f64 = 10.0,
+    pub vtsswd: f64 = f64::NEG_INFINITY,
+    pub vtsswgs: f64 = 10.0,
+    pub vtsswgd: f64 = f64::NEG_INFINITY,
+    /// `jtweff`: the width dependence of the gate-edge tunnelling current on
+    /// the 4.6 line, in metres.
+    pub jtweff: f64 = 0.0,
 
     // Layout (Chapter 11 and Appendix A.11, A.14).
     /// Diffusion distances used when the layout supplies an area or perimeter.
     pub dmcg: f64 = 0.0,
-    pub dmci: f64 = 0.0,
+    /// Negative infinity inherits `dmcg`.
+    pub dmci: f64 = f64::NEG_INFINITY,
     pub dmdg: f64 = 0.0,
     pub dmcgt: f64 = 0.0,
     /// `xl`: channel length offset, in metres.
@@ -1055,11 +1084,11 @@ parameters! {
     pub tjswg: f64 = 0.0,
     /// `xtss`, ...: recorded.
     pub xtss: f64 = 0.02,
-    pub xtsd: f64 = 0.02,
+    pub xtsd: f64 = f64::NEG_INFINITY,
     pub xtssws: f64 = 0.02,
-    pub xtsswd: f64 = 0.02,
+    pub xtsswd: f64 = f64::NEG_INFINITY,
     pub xtsswgs: f64 = 0.02,
-    pub xtsswgd: f64 = 0.02,
+    pub xtsswgd: f64 = f64::NEG_INFINITY,
     /// `tnj`, `tnjsw`, `tnjswg`: junction emission-coefficient temperature dependences.
     pub tnj: f64 = 0.0,
     pub tnjsw: f64 = 0.0,
