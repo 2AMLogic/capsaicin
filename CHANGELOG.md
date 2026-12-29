@@ -31,6 +31,14 @@ changed, and why it matters. The format is set out in
   resistances and the substrate network. Forward-biased and breakdown
   points that were refused are now evaluated and checked against ngspice
   (#577).
+- The pinned gf180mcu 10 V asymmetric devices are compared with ngspice in
+  reverse operation down to a drain bias of -10 V, where the drain junction
+  conducts behind the wrapper's resistors. The comparison stopped at -0.5 V
+  before (#120).
+- The pinned gf180mcu 5 V and `_dss` FETs are compared with ngspice at a
+  forward body bias of 0.5 V, junction currents included, across five
+  corners and three temperatures. The comparison stopped at 0.3 V before
+  (#120).
 - Verilog-A branches with a contributed voltage, `V(a, b) <+ x`, and reads
   of the current through such a branch, a short included. The generated
   block states the currents the circuit solves for (`Block::flows`). This is
@@ -94,3 +102,7 @@ changed, and why it matters. The format is set out in
   another project's licence, as a register entry does (#49).
 - The sources register names the licence read from each source's own licence
   file at a pinned revision, in place of a group licence (#53).
+- A block with a very large conductance, such as the node that carries the
+  long charge delay of the SG13G2 MOS varactor, no longer fails a transient
+  with `NonConvergence` when only the rounding of a voltage moves its
+  current. The ascending varactor ramp now runs (#592).

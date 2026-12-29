@@ -1201,7 +1201,11 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         let shorter = (h * SMALLEST_CUT).max(FLOOR * t);
         let retry = t + shorter;
         let earlier = retry > t && retry < t_new && retry < stop - stop.abs() * waveform::ROUNDING;
-        if switched && h > resolution && earlier {
+        // A release also has to be close enough for the value it keeps,
+        // however fast the initial condition moves there.
+        let unresolved = switched
+            && (h > resolution || (h > self.max_step * FLOOR && !self.releases_resolved()));
+        if unresolved && earlier {
             // Locating a switch is not a failure to converge: it does not
             // count towards the rejection limit, and it ends at the
             // resolution.

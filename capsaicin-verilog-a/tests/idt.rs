@@ -198,3 +198,41 @@ fn wrong_arguments_and_places_are_diagnosed() {
         assert!(found.starts_with("<string>:"), "{body}: {found}");
     }
 }
+
+/// A derived nature takes the nearest `abstol` of its declared parents, a
+/// discipline's override of the aspect it derives from included.
+#[test]
+fn a_nature_argument_inherits_the_nearest_abstol() {
+    let natures = "nature Tight : Current; abstol = 1e-18; endnature\n\
+         nature Child : Tight; endnature\n\
+         discipline rail; potential Voltage; flow Current; flow.abstol = 1e-16; enddiscipline\n\
+         nature Derived : rail.flow; endnature\n\
+         nature Again : Derived; endnature\n";
+    for (nature, abstol) in [
+        ("Child", 1e-18),
+        ("Derived", 1e-16),
+        ("Again", 1e-16),
+        ("Current", 1e-12),
+    ] {
+        let source = format!(
+            "{DISCIPLINES}{natures}module m(p, n); inout p, n; electrical p, n;\n\
+             analog I(p, n) <+ idt(V(p, n), 0, 0, {nature});\nendmodule\n"
+        );
+        let tree = parse(&[], &source).unwrap();
+        let model = Lowerer::new().lower(&tree).unwrap().pop().unwrap();
+        assert_eq!(tolerance(&model), Some(abstol), "{nature}");
+    }
+}
+
+/// A tolerance with no value fails the model only where its statement is
+/// known to run.
+#[test]
+fn a_tolerance_that_may_not_run_is_left_to_the_analysis() {
+    for condition in ["0", "on"] {
+        model(&format!(
+            "analog if ({condition}) I(p, n) <+ idt(0, 1, 0, sqrt(-1.0));"
+        ));
+    }
+    let found = lower("analog if (1) I(p, n) <+ idt(0, 1, 0, sqrt(-1.0));").unwrap_err();
+    assert!(found.contains("the abstol of idt"), "{found}");
+}

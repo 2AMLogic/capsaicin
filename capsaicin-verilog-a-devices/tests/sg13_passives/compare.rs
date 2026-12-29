@@ -134,15 +134,15 @@ fn mos_point(block: &Mosvar, bias: f64) {
     }
 }
 
-fn ramp(block: &Mosvar) {
-    let assembly = mos_circuit(2.0);
+fn ramp(block: &Mosvar, start: f64) {
+    let assembly = mos_circuit(start);
     let mut tran = Tran::new(0.2e-9, 200e-9);
     tran.method = Method::Gear2;
     tran.tmax = Some(0.2e-9);
     tran.reltol = 1e-4;
     tran.vntol = 1e-8;
     tran.abstol = 1e-12;
-    let drive = Waveform::pwl(vec![(0.0, 2.0), (200e-9, -2.0)]).unwrap();
+    let drive = Waveform::pwl(vec![(0.0, start), (200e-9, -start)]).unwrap();
     let sources = Sources::new([("vdrive", drive)]);
     let result = TransientAnalysis::with_blocks(
         &assembly,
@@ -156,8 +156,8 @@ fn ramp(block: &Mosvar) {
     .unwrap();
     let currents = result.signal("i(vdrive)").unwrap();
     let ts = result.times();
-    for ns in (10..200).step_by(10) {
-        let t = f64::from(ns) * 1e-9;
+    for ns in (10..=200).step_by(10) {
+        let t = f64::from(ns) / 1e9;
         let hi = ts.partition_point(|&x| x < t);
         let lo = hi - 1;
         let i = currents[lo] + (currents[hi] - currents[lo]) * ((t - ts[lo]) / (ts[hi] - ts[lo]));
@@ -231,10 +231,10 @@ fn main() {
     let temp = temp.parse().unwrap();
     if matches!(&**case, "small" | "large") {
         let block = mblock(&[varactor(case, temp)]);
-        if bias == "ramp" {
-            ramp(&block);
-        } else {
-            mos_point(&block, bias.parse().unwrap());
+        match &**bias {
+            "ramp" => ramp(&block, 2.0),
+            "ramp-up" => ramp(&block, -2.0),
+            _ => mos_point(&block, bias.parse().unwrap()),
         }
     } else {
         resistor_point(case, temp, bias.parse().unwrap());

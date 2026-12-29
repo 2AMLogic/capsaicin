@@ -618,11 +618,14 @@ impl Emitter<'_> {
 
     /// What `evaluate_charge` reads of the integrals beside their charges.
     fn integral_roots(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.model
-            .integrals
-            .iter()
-            .flat_map(|i| [i.reset, i.tolerance, i.guard])
-            .flatten()
+        self.model.integrals.iter().flat_map(|i| {
+            let checks = i.tolerance_checks.iter();
+            [i.reset, i.tolerance, i.guard].into_iter().flatten().chain(
+                checks
+                    .flat_map(|check| [Some(check.value), check.guard])
+                    .flatten(),
+            )
+        })
     }
 
     /// The terminal currents that read `ddt`, as the source wrote them. The
@@ -4166,14 +4169,22 @@ impl<'a> Emitter<'a> {
             // The solver samples the tolerance at the start of an analysis
             // and ignores it afterwards, so an error in its expression must
             // not invalidate the lane: it states a value that is not one.
+            // So do the checks of the functions it calls.
+            let mut errors = self.statement_errors(&integral.tolerance_checks, &flags)?;
             let sampled = integral.tolerance.map(|node| {
                 if flags.fallible[node.index()] {
+                    errors.push(format!("bad_{node}"));
+                }
+                errors.sort();
+                errors.dedup();
+                if errors.is_empty() {
+                    Self::var(node)
+                } else {
                     format!(
-                        "if bad_{node} {{ f64::NAN }} else {{ {} }}",
+                        "if {} {{ f64::NAN }} else {{ {} }}",
+                        errors.join(" || "),
                         Self::var(node)
                     )
-                } else {
-                    Self::var(node)
                 }
             });
             let tolerance = match (sampled, &guard) {

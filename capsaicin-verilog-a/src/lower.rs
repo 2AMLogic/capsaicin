@@ -167,9 +167,16 @@ struct DisciplineInfo {
     flow: Option<String>,
     discrete: bool,
     related: Vec<(Aspect, RelatedNature)>,
+    /// The `abstol` overrides of its aspects.
+    abstols: Vec<(Aspect, f64)>,
 }
 
 impl DisciplineInfo {
+    fn abstol(&self, aspect: Aspect) -> Option<f64> {
+        let found = self.abstols.iter().find(|(of, _)| *of == aspect);
+        found.map(|&(_, value)| value)
+    }
+
     fn binding(&self, aspect: Aspect) -> Option<&str> {
         match aspect {
             Aspect::Potential => self.potential.as_deref(),
@@ -334,16 +341,28 @@ impl<'a> Run<'a> {
         ModelRun::check_constant_attribute(self, value, "abstol", Some(Type::Real))
     }
 
-    /// The `abstol` of the nature at `index`, its own or inherited.
+    /// The `abstol` of the nature at `index`: its own, or the nearest one
+    /// along its declared parents, where a discipline's override of the
+    /// aspect derived from comes before the nature it binds.
     fn nature_abstol(&self, index: usize) -> Option<f64> {
-        let mut at = Some(index);
+        let mut at = index;
         // The bound ends a cycle of parents, which is diagnosed elsewhere.
         for _ in 0..=self.natures.len() {
-            let nature = &self.natures[at?];
+            let nature = &self.natures[at];
             if nature.abstol.is_some() {
                 return nature.abstol;
             }
-            at = nature.base;
+            at = match nature.parent.as_ref()? {
+                Parent::Nature(parent) => self.nature(&parent.text)?,
+                Parent::Discipline { discipline, aspect } => {
+                    let discipline = &self.disciplines[self.discipline(&discipline.text)?];
+                    let overridden = discipline.abstol(*aspect);
+                    if overridden.is_some() {
+                        return overridden;
+                    }
+                    self.nature(discipline.binding(*aspect)?)?
+                }
+            };
         }
         None
     }
@@ -390,6 +409,7 @@ impl<'a> Run<'a> {
             flow: None,
             discrete: false,
             related: Vec::new(),
+            abstols: Vec::new(),
         };
         let mut domain = None;
         let mut first_binding = None;
@@ -467,7 +487,9 @@ impl<'a> Run<'a> {
                 let name = attribute.text.as_str();
                 match name {
                     "abstol" => {
-                        self.tolerance(Some(value), site);
+                        if let Some(value) = self.tolerance(Some(value), site) {
+                            info.abstols.push((*aspect, value));
+                        }
                     }
                     "ddt_nature" | "idt_nature" => {
                         if let Some(related) = self.related_nature(name, Some(value), site) {
@@ -901,6 +923,9 @@ pub struct Integral {
     /// The absolute tolerance on the integrand, a real, from the `abstol` or
     /// `nature` argument when one is written.
     pub tolerance: Option<NodeId>,
+    /// The statement checks of the analog functions `tolerance` calls. Their
+    /// errors are the tolerance's: they count where it is sampled.
+    pub(crate) tolerance_checks: Vec<StatementCheck>,
     /// The condition the statement holding the operator executes under, which
     /// cannot change during a simulation. Where it is zero the value is zero.
     pub guard: Option<NodeId>,
@@ -5120,9 +5145,12 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 None => failed = true,
             }
         }
+        let mut tolerance_checks = Vec::new();
         let tolerance = match arguments.get(3) {
             Some(argument) => {
+                let checks = self.model.statement_checks.len();
                 let node = self.integral_tolerance(argument);
+                tolerance_checks = self.model.statement_checks.split_off(checks);
                 failed |= node.is_none();
                 node
             }
@@ -5168,6 +5196,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             initial,
             reset,
             tolerance,
+            tolerance_checks,
             guard: self.guard,
             site: site.clone(),
         });
@@ -5216,11 +5245,22 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 continue;
             };
             let graph = &self.model.graph;
-            let reached = graph.reachable([node]);
-            let reads_input = graph.nodes().iter().zip(reached).any(|(node, reached)| {
-                reached && matches!(node.kind, NodeKind::Input(_) | NodeKind::Simparam { .. })
+            let reads_input = |root| {
+                let reached = graph.reachable([root]);
+                graph.nodes().iter().zip(reached).any(|(node, reached)| {
+                    reached && matches!(node.kind, NodeKind::Input(_) | NodeKind::Simparam { .. })
+                })
+            };
+            // A statement that may not run says nothing here: its tolerance
+            // is checked where it is sampled.
+            let runs = integral.guard.is_none_or(|guard| {
+                !reads_input(guard)
+                    && graph
+                        .evaluation()
+                        .read(guard, &Inputs::new(&[], &[], 0.0))
+                        .is_ok_and(|value| !value.is_zero())
             });
-            if reads_input {
+            if !runs || reads_input(node) {
                 continue;
             }
             let value = graph
@@ -6198,6 +6238,10 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                 &mut integral.guard,
             ] {
                 *node = node.map(mapped);
+            }
+            for check in &mut integral.tolerance_checks {
+                check.value = mapped(check.value);
+                check.guard = check.guard.map(mapped);
             }
         }
         for source in &mut self.sources {

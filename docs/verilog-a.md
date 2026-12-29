@@ -1255,8 +1255,9 @@ arguments. All runs use −40, 27 and 125 °C.
   gate admittance and parallel capacitance (`Im(Y)/(2πf)`) are checked
   at −2, −0.5, 0, 0.5 and 2 V, once per frequency decade from 1 MHz to
   10 GHz. The transient integrates the internal nodes and charges with
-  Gear-2 for a +2 to −2 V gate ramp over 200 ns. The two time grids are
-  independently interpolated at 10 ns intervals from 10 through 190 ns.
+  Gear-2 for a +2 to −2 V and a −2 to +2 V gate ramp over 200 ns. The two
+  time grids are independently interpolated at 10 ns intervals from 10
+  through 200 ns.
 - **Batching.** Each mixed lane's currents, charges, conductances and
   capacitances match the corresponding singleton bit for bit, including
   the two end-resistance modes and both thermal-port connection settings.
@@ -1266,7 +1267,7 @@ The table gives the largest absolute difference from the live oracle on
 thread, pinned ngspice 47 and openvaf-r v24.0.2mob. A value passes when
 its absolute difference is at most `absolute + relative × |reference|`.
 The command rejects a 1% perturbation of the resistor conductance and
-checks the live oracle against the [690 committed references](../tools/oracle/expected/sg13-passives.tsv).
+checks the live oracle against the [816 committed references](../tools/oracle/expected/sg13-passives.tsv).
 
 | Observable | Absolute allowance | Relative allowance | Maximum absolute difference |
 |---|---:|---:|---:|
@@ -1280,13 +1281,19 @@ checks the live oracle against the [690 committed references](../tools/oracle/ex
 | Parallel capacitance (F) | 1e-28 | 1e-9 | 7.58e-29 |
 | Ramp current (A) | 1e-12 | 5e-4 | 1.64e-10 |
 
+The ascending ramp was added to the command and its expected values
+recorded on an Intel Xeon Platinum 8488C, Linux x86-64, with the same
+pins and one simulation thread; the maxima above did not change.
+
 The low-frequency real admittance approaches the roundoff of the gate
 current through the milliohm series resistance. The ramp compares the
 total source current, including the block conductance supplied by
-`TransientAnalysis` (#586). The ascending ramp starting from a −2 V DC
-equilibrium reached the transient iteration limit for the larger device
-at −40 °C. The measured ramp starts at the +2 V equilibrium.
-[Issue #589](https://github.com/2AMLogic/capsaicin/issues/589) gives the ascending-ramp reproducer.
+`TransientAnalysis` (#586). The ascending ramp of the larger device at
+−40 °C needs the current test's
+[rounding allowance](newton.md): MOSVAR delays its inversion charge
+through an internal node with `tau` = 0.1 s, whose companion conductance
+`tau/h` is about 1e9 S at these steps
+([#589](https://github.com/2AMLogic/capsaicin/issues/589)).
 
 **Status, 2026-12-28 (#549).** The same front end reads `r3_cmc.va` and
 `mosvar.va` of the same revision, at
@@ -2293,13 +2300,14 @@ The noise contribution of a circuit is not computed here.
 The five forms of 4.5.4 (Table 4-18) lower: `idt(x)`, `idt(x, ic)`,
 `idt(x, ic, assert)`, `idt(x, ic, assert, abstol)` and
 `idt(x, ic, assert, nature)`. A nature stands for its own `abstol`, or the
-one it inherits. The `abstol` expression is sampled at the start of each
+nearest one along its declared parents, a discipline's override included.
+The `abstol` expression is sampled at the start of each
 analysis and that value is kept (4.5.14): the operating point samples it at
 its initial guess, a transient at its initial point. An active one that is
 not positive and finite, or has no value, is a diagnostic when it reads no
-input, and otherwise fails the analysis at the sample
-(`Reason::InvalidTolerance`). After the sample the expression is ignored,
-errors included. In an untaken arm it is ignored, as are errors of the reset
+input, in a statement known to run, and otherwise fails the analysis at the
+sample (`Reason::InvalidTolerance`). After the sample the expression is
+ignored, errors included, those in the analog functions it calls too. In an untaken arm it is ignored, as are errors of the reset
 there.
 
 Each occurrence adds an internal terminal to the block, named `idt#0`,
@@ -2325,11 +2333,14 @@ In a transient:
 - A reset that engages or releases in a step longer than the step ceiling
   times `1e-9`, times `reltol / 1e-3` where `reltol` is below `1e-3`, rejects
   the step. The search also ends where no shorter step reaches an earlier
-  representable time. The step
+  representable time. A release also
+  rejects a shorter step, down to the ceiling times `10 eps`, while the `ic`
+  at its end differs from the held value by more than `reltol` and `vntol`
+  allow. The step
   that switches it is taken without an error estimate and restarts the rule
   at order one, as a breakpoint does. A released integral keeps the value of
-  the point before the switch, so that resolution times the slope of `ic`
-  there bounds its error.
+  the point before the switch. Its error is within that tolerance unless
+  `ic` jumps at the release or the search reaches its limit first.
 - The integrand's `abstol`, when given, is the tolerance of the equation's
   residual, and times the step that of `y`. Without one the solver's own
   tolerances apply.

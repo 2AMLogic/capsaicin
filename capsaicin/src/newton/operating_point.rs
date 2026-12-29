@@ -404,6 +404,9 @@ struct Group<'a> {
     /// The time integrals among those currents, as their index in
     /// `absolute` and the tolerance on the integrand.
     integrals: Vec<(usize, f64)>,
+
+    /// The rounding allowance of each predicted current.
+    rounding: Vec<f64>,
     output: Linearized,
 }
 
@@ -570,6 +573,8 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         }
         self.x.copy_from_slice(&guess);
         self.initial = guess;
+        // It starts another analysis, which samples its own tolerances.
+        self.forget_tolerances();
         // The guess replaced the solution, so there is none any more.
         self.converged = false;
         Ok(self)
@@ -612,6 +617,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                 })
                 .collect(),
             integrals: Vec::new(),
+            rounding: vec![0.0; lanes * block.terminals()],
             output: Linearized::new(block.terminals(), lanes),
         });
         Ok(())
@@ -748,7 +754,8 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                     &group.present,
                     &group.expansion,
                     &mut group.predicted,
-                    self.options.reltol,
+                    &mut group.rounding,
+                    &self.options,
                     &group.absolute,
                 );
             }
@@ -779,7 +786,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                             output.current(row, lane),
                             group.predicted[row * lanes + lane],
                             self.options.reltol,
-                            group.absolute[row * lanes + lane],
+                            group.absolute[row * lanes + lane] + group.rounding[row * lanes + lane],
                         );
                     }
                     let node = group.placed.node(lane, row);
@@ -907,6 +914,14 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             }
         }
         Some(small_signal)
+    }
+
+    /// Drops the sampled tolerances of the time integrals, so the next
+    /// iteration samples them again.
+    fn forget_tolerances(&mut self) {
+        for group in &mut self.groups {
+            group.integrals.clear();
+        }
     }
 
     /// Restores the initial guess.
@@ -1038,6 +1053,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
         self.check_placed().map_err(SolveError::Setup)?;
         let mut attempts = Vec::new();
         self.reset();
+        self.forget_tolerances();
         match self.iterate(self.options.gmin, 1.0) {
             Ok(iterations) => {
                 return Ok(Converged {

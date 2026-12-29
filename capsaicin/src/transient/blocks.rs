@@ -22,7 +22,7 @@
 use crate::mna::NO_SLOT;
 use crate::newton::block::{gather, predict_currents, rounding_floor, Placed};
 use crate::newton::tolerance::within;
-use crate::newton::{Options, Reason};
+use crate::newton::{Linearized, Options, Reason};
 use crate::solver::{FactorizeError, SparseLu};
 use std::mem::swap;
 
@@ -73,6 +73,9 @@ pub(super) struct Group<'a> {
     /// The tolerance of each time integral on its integrand, as sampled at
     /// the start of the analysis: `[terminal][instance]`.
     tolerances: Vec<Option<f64>>,
+
+    /// The rounding allowance of each predicted current.
+    rounding: Vec<f64>,
     pub history: ChargeHistory,
     pub trial: Trial,
     /// The history at a midpoint or during a jump.
@@ -96,6 +99,7 @@ impl<'a> Group<'a> {
             predicted: vec![0.0; points],
             absolute: vec![0.0; points],
             tolerances: vec![None; points],
+            rounding: vec![0.0; points],
             history,
             trial,
             staged_history,
@@ -259,7 +263,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                     &group.present,
                     &group.expansion,
                     &mut group.predicted,
-                    self.newton_options.reltol,
+                    &mut group.rounding,
+                    &self.newton_options,
                     &group.absolute,
                 );
             }
@@ -319,7 +324,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                             output.current(row, lane),
                             group.predicted[row * lanes + lane],
                             self.newton_options.reltol,
-                            group.absolute[row * lanes + lane],
+                            group.absolute[row * lanes + lane] + group.rounding[row * lanes + lane],
                         );
                     }
                     let node = group.placed.node(lane, row);
@@ -517,6 +522,50 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         self.groups
             .iter()
             .any(|group| group.history.switches(&group.trial))
+    }
+
+    /// Whether every integral that the endpoint trial releases would capture
+    /// the value it was held at: its initial condition at the endpoint
+    /// agrees with the one at the last accepted point. A released integral
+    /// keeps the latter, so a difference beyond the tolerance says the
+    /// release is not yet located.
+    pub(super) fn releases_resolved(&mut self) -> bool {
+        let options = &self.newton_options;
+        self.groups.iter_mut().all(|group| {
+            if !group.history.switches(&group.trial) {
+                return true;
+            }
+            let (terminals, lanes) = (group.placed.terminals, group.placed.lanes);
+            gather(
+                &self.solved,
+                &group.placed.nodes,
+                terminals,
+                lanes,
+                &mut group.expansion,
+            );
+            // Without the dynamics the residual of an integral with an
+            // initial condition is `y - ic`, whatever its reset.
+            let mut fixed = Linearized::new(terminals, lanes);
+            (group.placed.block).evaluate(&group.expansion, options.gmin, &mut fixed);
+            (0..terminals).all(|terminal| {
+                (0..lanes).all(|lane| {
+                    let node = group.placed.node(lane, terminal);
+                    if node == NO_SLOT || !group.history.releases(&group.trial, terminal, lane) {
+                        return true;
+                    }
+                    let initial =
+                        group.expansion[terminal * lanes + lane] - fixed.current(terminal, lane);
+                    // A value that is not finite cannot be located.
+                    !initial.is_finite()
+                        || within(
+                            initial,
+                            self.state.x[node as usize],
+                            options.reltol,
+                            options.vntol,
+                        )
+                })
+            })
+        })
     }
 
     /// Commits the endpoint trial against the history it was solved from.

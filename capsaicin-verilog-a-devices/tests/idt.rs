@@ -724,10 +724,10 @@ fn guards(overrides: &[(&str, f64)]) -> SmokeGuards {
 
 fn guards_circuit(sources: &[Source]) -> Assembly {
     circuit(
-        // The ports, the eight integrals and the three flows.
+        // The ports, the ten integrals and the three flows.
         &[
             "ctl", "rst", "chain", "off", "tol", "rel", "y0", "y1", "y2", "y3", "y4", "y5", "y6",
-            "y7", "i0", "i1", "i2",
+            "y7", "y8", "y9", "i0", "i1", "i2",
         ],
         sources,
         &["chain", "off", "tol", "rel"],
@@ -899,6 +899,8 @@ fn a_release_is_located_on_a_fast_ramp_and_at_the_limit_of_the_time() {
         (0.5, 0.500001, 1e-3),
         (0.59, 0.591, 1e-14),
         (0.5, 0.500001, 1e-14),
+        // Shorter than the shortest step the ceiling alone asks for.
+        (0.5, 0.5000000001, 1e-3),
     ] {
         for method in [Method::Trapezoidal, Method::Gear2] {
             let ramp = |a, b| vec![(0.0, a), (from, a), (to, b), (1.0, b)];
@@ -973,6 +975,23 @@ fn a_tolerance_counts_only_where_it_is_sampled() {
     let block = guards(&[("lim", -1.0)]);
     let mut point = OperatingPoint::new(&assembly, &Options::default());
     point.block(&block, &[0]).unwrap();
+    let error = point.solve().unwrap_err().to_string();
+    assert!(error.contains("idt tolerance"), "{error}");
+}
+
+/// A replaced guess starts another analysis, which samples the tolerances
+/// again.
+#[test]
+fn a_second_operating_point_samples_the_tolerances_again() {
+    let sources = [dc("vctl", "ctl", 0.0), dc("vrst", "rst", 0.0)];
+    let assembly = guards_circuit(&sources);
+    let block = guards(&[]);
+    let mut point = OperatingPoint::new(&assembly, &Options::default());
+    point.block(&block, &[0]).unwrap();
+    point.solve().unwrap();
+    let mut guess = point.solution().to_vec();
+    guess[assembly.node_unknown("ctl").unwrap() as usize] = 2.0;
+    let mut point = point.with_initial_guess(guess).unwrap();
     let error = point.solve().unwrap_err().to_string();
     assert!(error.contains("idt tolerance"), "{error}");
 }

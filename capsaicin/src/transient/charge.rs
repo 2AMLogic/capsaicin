@@ -594,6 +594,14 @@ impl ChargeHistory {
             })
     }
 
+    /// Whether the time integral `terminal` of instance `lane` was held at
+    /// the last accepted point and is not at `trial`.
+    pub(super) fn releases(&self, trial: &Trial, terminal: usize, lane: usize) -> bool {
+        self.time[0].is_some()
+            && self.held[terminal * self.lanes + lane]
+            && !is_held(&trial.charges, terminal, lane)
+    }
+
     /// Restarts the rule at order one, with backward Euler, from the last
     /// accepted point: the next two steps take backward Euler before the
     /// rule returns to order two. Call it at a breakpoint, the corner of a
