@@ -165,6 +165,7 @@ impl Scaled {
                 let law = Potential {
                     tnom,
                     kelvin: t,
+                    gap_at_zero: 1.16,
                     gap1: 7.02e-4,
                     gap2: 1108.0,
                 };
