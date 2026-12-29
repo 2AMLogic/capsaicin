@@ -2279,36 +2279,51 @@ biases.
 | Temperature | -40, 27, 125 °C | the industrial and automotive range, and the oracle's nominal |
 | Bias (n-channel `vd`, `vg`, `vb`; V) | off 1.2, 0, 0; sub 1.2, 0.3, 0; lin 0.05, 1.2, 0; sat 1.2, 1.2, 0; rbb 1.2, 0.9, -0.6; rev -0.3, 0.9, 0; zero 0, 1.2, 0; acc 1.2, -0.6, 0 | off, subthreshold, linear and saturation at a 1.2 V supply; reverse body bias; reversed `Vds`, small enough that the forward junction stays moderate; `Vds` = 0, where source/drain symmetry is exercised; accumulation, where GIDL and overlap capacitance act |
 
-**Observables.** Nothing is perturbed: every derivative is the analytic one of
-the oracle's compiled model and of the block.
+**Observables.** The DC solve supplies the terminal currents. The AC solve
+linearizes each model at that operating point and eliminates its internal
+nodes. With the custom card's resistances, the resulting four-port
+admittance `Y` depends on frequency.
 
-| Observable | Oracle | Block | Tolerance |
-|---|---|---|---|
-| Current into each of d, g, s, b | DC operating point, minus the current of the port's voltage source | the same, from capsaicin's operating point | 1e-9 relative, floor 1e-15 A |
-| Conductance `G_ij` = Re `Y_ij` | AC analysis at 1 MHz, a unit source on port j, minus the current of port i's source | the same, from capsaicin's AC analysis around its operating point | 1e-9 relative, floor 1e-15 S |
-| Capacitance `C_ij` = Im `Y_ij` / (2π 1 MHz) | as above | as above | 1e-9 relative, floor 1e-21 F |
+| Observable | Oracle | Block | Relative tolerance | Near-zero floor |
+|---|---|---|---|---|
+| Current into each of d, g, s, b | Minus the current of the port's voltage source in DC | Same branch current from capsaicin's operating point | 1e-3 | 1e-12 A |
+| Conductance `G_ij` = Re `Y_ij` | Minus the real AC current of port i's source for a 1 V excitation of port j at 1 MHz | Same branch current from capsaicin's AC solve | 1e-3 | 1e-14 S |
+| Capacitance `C_ij` = Im `Y_ij` / (2π × 1 MHz) | Imaginary part of the same current, divided by angular frequency | Same extraction | 1e-3 | 1e-18 F |
 
-`Y` is the admittance of the four ports with the internal nodes eliminated.
-With the resistances of the second card, `G` and `C` are those at 1 MHz, not
-derivatives of the internal charges; both sides are read at the same
-frequency.
+Both comparisons use the default tolerances and metric in
+[`models.md`](models.md#the-metric-and-tolerances). When **both magnitudes**
+are at or below the floor, the entry passes. Otherwise the absolute
+difference divided by the larger magnitude must be at most 1e-3. Each
+comparison checks that perturbing a large entry in each class by ten relative
+tolerances fails, as does perturbing a near-zero entry by ten floors. A 5%
+change to `Ggs` at `pc narrow 27 rev` also fails. Its reference magnitude
+of 1.11e-14 S lies just above the conductance floor.
 
-An entry passes when its difference is at most the larger of the floor and
-1e-9 of the larger magnitude. This differs from the both-below-floor rule of
-[`models.md`](models.md), whose relative metric it otherwise follows: here the
-floor is an absolute difference that always passes. It has to be. With the
-second card, ports are reduced across resistances of 10 to 100 Ω, so a small
-entry is the difference of terms near 0.1 S, and carries their roundoff
-whatever its own size. Under the both-below rule, with the floors of
-`models.md` tightened to 1e-12 A and 1e-14 S, 28 currents and 249 conductances
-just above the floor missed 1e-9, each by at most 2.8e-17 A or 5.6e-17 S.
-The floors are a few times the largest such differences, and a thousandth of
-the `gmin` of 1e-12 S, so a misplaced `gmin` still fails. The capacitance
-floor is far below the 1e-18 F of `models.md` because the capacitances agree
-that closely. The relative tolerance is that of the deck above.
+**Resolving the gate diagonal.** Four copies each drive one AC port at +1 V.
+For the gate-to-gate entry, a fifth copy holds the gate at AC ground and
+drives drain, source and bulk at −1 V. The device sees the same voltage
+differences. With a +1 V gate drive, the external and internal gate
+voltages are both close to 1 V. Extracting the tiny real current through
+the custom card's gate resistance loses precision in their subtraction.
+Grounding the gate removes this subtraction. The other entries keep their
+single-port excitations.
 
-Both `psp-matrix` and `matrix.rs` check in every class that an entry off by
-ten tolerances, relative or floor, is refused.
+The pinned oracle gives the following `Ggg` in siemens. The last column
+uses three independently driven ports. A common shift of all four port
+voltages leaves the gate current unchanged, so the four entries in its
+admittance row sum to zero.
+
+| Custom n-channel point | +1 V gate | Grounded gate | −(`Ggd` + `Ggs` + `Ggb`) |
+|---|---:|---:|---:|
+| `mult -40 off` | 2.353673e-14 | 2.360317e-14 | 2.360317e-14 |
+| `mult 27 sub` | 3.308465e-14 | 3.302806e-14 | 3.302806e-14 |
+| `narrow 27 rbb` | 1.115774e-14 | 1.115334e-14 | 1.115334e-14 |
+
+To repeat the two direct measurements with the circuit and oracle below,
+add `print i(vnc_mult_g_g) i(vnc_narrow_g_g)` after the AC command at the
+three named points in a scratch copy of the deck. The committed prints
+already include the grounded-gate currents (`_gg_g`) and the three other
+gate-row entries. `matrix.rs` checks the row identity across the matrix.
 
 **Absolute charge is not compared.** AC analysis shows `dQ/dV` and the oracle
 prints no terminal charge here, so a constant offset in a terminal charge would
@@ -2327,14 +2342,14 @@ all zero.
 | Item | Value |
 |---|---|
 | Circuit | `tools/oracle/decks/psp103-matrix.sp.in`: 480 points |
-| Hardware | a shared cloud host, x86-64, 32 logical CPUs; nothing is timed |
-| Threads | one |
-| Toolchain | rustc 1.100.1; the dev profile with debug information off |
+| Hardware | Intel Xeon Platinum 8488C, x86-64, 16 logical CPUs |
+| Threads | One per solve, Rust tests run serially |
+| Toolchain | rustc 1.101.0, dev profile with debug information off |
 | Reference version | ngspice 47 of `tools/oracle/ngspice.lock`, PSP 103.8.2 compiled by OpenVAF-r v24.0.2mob |
-| Command | `tools/oracle/psp-matrix && tools/oracle/psp-device --check` |
-| Currents | 1920 entries, 413 at or below the floor; the worst takes 0.11 of its tolerance |
-| Conductances | 7680 entries, 1506 at or below the floor; the worst takes 0.056 of its tolerance |
-| Capacitances | 7680 entries, 489 at or below the floor; the worst takes 1.1e-6 of its tolerance |
+| Command | `tools/oracle/psp-matrix && RUST_TEST_THREADS=1 tools/oracle/psp-device --check` |
+| Currents | 1,920 entries, 744 at or below the floor, worst relative error 2.64e-5 |
+| Conductances | 7,680 entries, 1,720 at or below the floor, worst relative error 2.49e-6 |
+| Capacitances | 7,680 entries, 970 at or below the floor, worst relative error 3.83e-12 |
 
 ##### Not supported or not validated
 

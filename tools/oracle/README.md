@@ -47,7 +47,7 @@ tools above read `--version-full`.
 
 ## The pin
 
-[`ngspice.lock`](ngspice.lock) is the one file a change of ngspice touches.
+[`ngspice.lock`](ngspice.lock) selects the ngspice release for every build.
 It does not name the release. It names a commit of the
 [`2AMLogic/pdks`](https://github.com/2AMLogic/pdks) repository, whose
 `tools/versions.lock` at that commit holds `NGSPICE_VERSION`, `NGSPICE_URL`
@@ -388,7 +388,11 @@ polarities, two cards, five geometries, three temperatures and eight biases:
 the DC current of each port, and the port conductances and capacitances from
 AC analysis. It writes [`decks/psp103-matrix.sp.in`](decks/psp103-matrix.sp.in)
 and [`expected/psp103-matrix.txt`](expected/psp103-matrix.txt), whose header
-records the oracle, compiler and PSP versions.
+records the oracle, compiler and PSP versions. The matrix reader uses the
+Python 3 standard library. It requires one finite reading for every requested
+DC source and one finite complex reading for every requested AC source at
+each bias and temperature. Recording replaces the fixture after those checks
+and the comparison tests pass.
 
 ```sh
 tools/oracle/psp-matrix            # the committed deck, run and checked

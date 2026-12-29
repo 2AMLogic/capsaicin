@@ -8,6 +8,9 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- `tools/oracle/psp-matrix` records terminal currents, conductances and
+  capacitances at 480 PSP operating points. `tools/oracle/psp-device`
+  compares the generated block with those measurements (#576).
 - Verilog-A parameter defaults may read `$simparam`, resolved when the model
   is bound, as the R3_CMC resistor model needs (#564).
 - Verilog-A user-defined analog functions with `input` arguments, which

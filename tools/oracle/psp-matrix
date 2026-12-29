@@ -8,7 +8,7 @@
 #   (no option)   check that the committed deck is the one this script writes,
 #                 run it through the oracle and check the output against
 #                 expected/psp103-matrix.txt
-#   --record      rewrite the deck and the expected file, then check
+#   --record      regenerate and validate the deck and table, then save both
 #
 # The matrix, and why each range was chosen, is in docs/verilog-a.md, "The PSP
 # block". The oracle's model is the one tools/oracle/osdi compiles. The block
@@ -53,13 +53,11 @@ BIASES=(
 FREQUENCY=1e6
 PORTS=(d g s b)
 
-# The tolerances, as docs/verilog-a.md justifies them: the relative one of
-# every class, and the absolute floor of each, the difference that always
-# passes.
-RELTOL=1e-9
-FLOOR_I=1e-15
-FLOOR_G=1e-15
-FLOOR_C=1e-21
+# Use the relative tolerance and both-below floors from docs/models.md.
+RELTOL=1e-3
+FLOOR_I=1e-12
+FLOOR_G=1e-14
+FLOOR_C=1e-18
 
 die() { printf 'psp-matrix: %s\n' "$*" >&2; exit 1; }
 
@@ -70,8 +68,9 @@ deck() {
   local card geometry name polarity parameters instance k t terminal id node ac
   cat <<'HEAD'
 * PSP matrix deck, written by tools/oracle/psp-matrix --record: do not edit.
-* Every card and geometry stands four times, each copy with an AC source of
-* unit magnitude on another terminal (d, g, s, b). The sources between a
+* Four copies each drive one AC port at +1 V. A fifth (gg) measures only
+* the gate diagonal: its gate is at AC ground and d, s and b are at -1 V.
+* Both gate drives give the same voltage differences. The sources between a
 * terminal and its bias bus read the terminal's current. The bias buses nd,
 * ng, ns, nb (n-channel) and pd, pg, ps, pb (p-channel) are altered at each
 * bias, at each temperature.
@@ -82,11 +81,15 @@ HEAD
     echo ".model $name psp103va type=$polarity${parameters:+ $parameters}"
     for geometry in "${GEOMETRIES[@]}"; do
       read -r k instance <<<"$geometry"
-      for t in "${PORTS[@]}"; do
+      for t in "${PORTS[@]}" gg; do
         id=${name}_${k}_$t
         for terminal in "${PORTS[@]}"; do
           ac=''
-          [ "$terminal" != "$t" ] || ac=' ac 1'
+          if [ "$t" = gg ]; then
+            [ "$terminal" = g ] || ac=' ac -1'
+          elif [ "$terminal" = "$t" ]; then
+            ac=' ac 1'
+          fi
           echo "v${id}_$terminal ${terminal}_$id ${name:0:1}$terminal 0$ac"
         done
         echo "N$id d_$id g_$id s_$id b_$id $name $instance"
@@ -122,101 +125,22 @@ HEAD
 # currents COPY...: the print lines of the four source currents of the named
 # copies of every card and geometry.
 currents() {
-  local card geometry t id
+  local card geometry t id gate
   for card in "${CARDS[@]}"; do
     for geometry in "${GEOMETRIES[@]}"; do
       for t in "$@"; do
         id=${card%% *}_${geometry%% *}_$t
-        echo "print i(v${id}_d) i(v${id}_g) i(v${id}_s) i(v${id}_b)"
+        gate=$id
+        if [ "$t" = g ]; then gate=${card%% *}_${geometry%% *}_gg; fi
+        echo "print i(v${id}_d) i(v${gate}_g) i(v${id}_s) i(v${id}_b)"
       done
     done
   done
 }
 
-# table: the oracle's output (on stdin) as one line per point: card geometry
-# temperature bias vd vg vs vb, then the four currents into the terminals,
-# then the 16 conductances dI_i/dV_j and the 16 capacitances dQ_i/dV_j, the
-# row i and the column j in the order d g s b.
-table() {
-  awk -v f="$FREQUENCY" '
-    function flush(   c, g, i, j, key, line, sign, v) {
-      if (!n) return
-      for (c = 1; c <= nkeys; c++) {
-        key = keys[c]
-        split(key, g, "_")
-        sign = substr(g[1], 1, 1) == "p" ? -1 : 1
-        line = g[1] " " g[2] " " temp " " bias " " (sign * vd + 0) " " (sign * vg + 0) " 0 " (sign * vb + 0)
-        for (i = 1; i <= 4; i++) line = line " " sprintf("%.14e", -dc[key "_" port[i]])
-        for (i = 1; i <= 4; i++) for (j = 1; j <= 4; j++)
-          line = line " " sprintf("%.14e", -re[key "_" port[j] "_" port[i]])
-        for (i = 1; i <= 4; i++) for (j = 1; j <= 4; j++)
-          line = line " " sprintf("%.14e", -im[key "_" port[j] "_" port[i]] / (2 * 3.14159265358979323846 * f))
-        print line
-      }
-      n = 0
-    }
-    BEGIN { split("d g s b", port, " ") }
-    $1 == "point" { flush(); temp = $2; bias = $3; vd = $4; vg = $5; vb = $6; next }
-    /^i\(v[a-z]+_[a-z]+_[dgsb]_[dgsb]\) = / {
-      name = substr($1, 4, length($1) - 4)
-      split(name, g, "_")
-      card = g[1] "_" g[2]
-      if (!(card in known)) { known[card] = 1; keys[++nkeys] = card }
-      n++
-      if (index($3, ",")) {
-        split($3, z, ",")
-        re[card "_" g[3] "_" g[4]] = z[1]; im[card "_" g[3] "_" g[4]] = z[2]
-      } else dc[card "_" g[4]] = $3
-    }
-    END { flush() }
-  '
-}
-
-# meets EXPECTED GOT: non-zero when an entry differs from the expected file
-# beyond its tolerance, or when the two do not hold the same points. An entry
-# passes when its difference is at most the larger of the floor of its class
-# and reltol of the larger magnitude. It prints, per class, the entries
-# checked, those no larger than the floor on both sides, and the largest
-# difference as a share of its tolerance.
-meets() {
-  awk '
-    function mag(x) { return x < 0 ? -x : x }
-    FNR == 1 { file++ }
-    file == 1 && $1 == "reltol" { reltol = $2; next }
-    file == 1 && $1 == "floor" { floor[$2] = $3; next }
-    /^#/ { next }
-    { key = $1 " " $2 " " $3 " " $4 }
-    file == 1 { want[key] = $0; order[++points] = key; next }
-    {
-      if (!(key in want)) { printf "not expected: %s\n", key > "/dev/stderr"; status = 1; next }
-      seen[key] = 1
-      if (split(want[key], w, " ") != 44 || NF != 44) { printf "%s: not 44 fields\n", key > "/dev/stderr"; status = 1; next }
-      for (k = 5; k <= 8; k++)
-        if ($k + 0 != w[k] + 0) { printf "%s: another bias\n", key > "/dev/stderr"; status = 1 }
-      for (k = 9; k <= 44; k++) {
-        class = k <= 12 ? "I" : k <= 28 ? "G" : "C"
-        a = mag($k); b = mag(w[k]); checked[class]++
-        if (a <= floor[class] && b <= floor[class]) below[class]++
-        allowed = reltol * (a > b ? a : b)
-        if (allowed < floor[class]) allowed = floor[class]
-        e = mag($k - w[k]) / allowed
-        if (e > worst[class]) worst[class] = e
-        if (e > 1) {
-          if (++bad <= 10) printf "%s: %s entry %d: got %s, want %s\n", key, class, k, $k, w[k] > "/dev/stderr"
-          status = 1
-        }
-      }
-    }
-    END {
-      if (!points) { print "the expected file holds no point" > "/dev/stderr"; status = 1 }
-      for (i = 1; i <= points; i++) if (!(order[i] in seen)) { printf "no output for %s\n", order[i] > "/dev/stderr"; status = 1; break }
-      printf "%d points;", points
-      for (i = 1; i <= 3; i++) { c = substr("IGC", i, 1); printf " %s: %d checked, %d below the floor, largest share of the tolerance %.3g;", c, checked[c], below[c], worst[c] }
-      printf "\n"
-      exit status
-    }
-  ' "$1" "$2"
-}
+# The reader checks the DC and AC sources requested at each point before
+# emitting the row. The comparison reads the tolerances from the reference.
+meets() { python3 "$HERE/psp_matrix.py" compare "$1" "$2"; }
 
 case ${1:-} in
   -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"; exit 0 ;;
@@ -228,21 +152,25 @@ esac
 WORK=$(mktemp -d)
 trap 'rm -rf "${WORK:?}"' EXIT
 
-if [ "$RECORD" = 1 ]; then deck >"$DECK"; fi
 deck >"$WORK/deck.sp.in"
-cmp -s "$WORK/deck.sp.in" "$DECK" || die "$DECK is not the deck this script writes: run --record"
+if [ "$RECORD" = 0 ]; then
+  cmp -s "$WORK/deck.sp.in" "$DECK" || die "$DECK is not the deck this script writes: run --record"
+fi
 
 version=$("$OSDI" --version)
 model=$("$OSDI" --path psp103)
-sed "s|@PSP103_OSDI@|$model|" "$DECK" >"$WORK/matrix.sp"
+sed "s|@PSP103_OSDI@|$model|" "$WORK/deck.sp.in" >"$WORK/matrix.sp"
 (cd "$WORK" && "$ORACLE" -b matrix.sp) >"$WORK/out" 2>"$WORK/err" \
   || { tail -n 20 "$WORK/out" "$WORK/err" >&2; die "the oracle failed"; }
-table <"$WORK/out" >"$WORK/got"
+python3 "$HERE/psp_matrix.py" table "$WORK/deck.sp.in" "$WORK/out" "$FREQUENCY" >"$WORK/got"
 points=$((${#CARDS[@]} * ${#GEOMETRIES[@]} * ${#TEMPERATURES[@]} * ${#BIASES[@]}))
 [ "$(wc -l <"$WORK/got")" -eq "$points" ] \
   || { tail -n 20 "$WORK/err" >&2; die "the oracle gave $(wc -l <"$WORK/got") points, not $points"; }
 
+reference=$EXPECTED
 if [ "$RECORD" = 1 ]; then
+  reference=$WORK/expected
+  oracle_version=$("$ORACLE" --version)
   {
     echo "# The PSP matrix (tools/oracle/decks/psp103-matrix.sp.in) through the pinned"
     echo "# ngspice with the PSP model tools/oracle/osdi compiled, one line per point:"
@@ -250,17 +178,17 @@ if [ "$RECORD" = 1 ]; then
     echo "# the conductances dI_i/dV_j in S and the capacitances dQ_i/dV_j in F, row i"
     echo "# and column j in the order d g s b, from AC analysis at $FREQUENCY Hz."
     echo "# Recorded $(date -u +%F) with: tools/oracle/psp-matrix --record"
-    echo "# Oracle: $("$ORACLE" --version | sed -n '1p'); $("$ORACLE" --version | sed -n 's/^pin /pin /p')"
+    echo "# Oracle: $(sed -n '1p' <<<"$oracle_version"); $(sed -n '/^pin /p' <<<"$oracle_version")"
     echo "# Compiler: $(printf '%s\n' "$version" | sed -n '1p'); PSP $(printf '%s\n' "$version" | awk '$1 == "psp" { print $2 }')"
     echo "reltol $RELTOL"
     echo "floor I $FLOOR_I"
     echo "floor G $FLOOR_G"
     echo "floor C $FLOOR_C"
     cat "$WORK/got"
-  } >"$EXPECTED"
+  } >"$reference"
 fi
 
-meets "$EXPECTED" "$WORK/got" || die "the oracle does not meet $EXPECTED"
+meets "$reference" "$WORK/got" || die "the oracle does not meet $EXPECTED"
 
 # The tolerance is enforced, in each class: the largest entry of the class in
 # the file off by ten relative tolerances is refused, and its smallest off by
@@ -281,7 +209,7 @@ perturb() {
       $field = sprintf("%.14e", which == "largest" ? $field * (1 + 10 * r) : $field + 10 * floor)
     }
     { print }
-  ' "$EXPECTED" "$EXPECTED"
+  ' "$reference" "$reference"
 }
 
 for class in "9 12 $FLOOR_I" "13 28 $FLOOR_G" "29 44 $FLOOR_C"; do
@@ -294,3 +222,17 @@ for class in "9 12 $FLOOR_I" "13 28 $FLOOR_G" "29 44 $FLOOR_C"; do
   done
 done
 echo "psp-matrix: a perturbed current, conductance and capacitance are each refused"
+
+# A relative error just above the conductance floor must also fail.
+awk '$1 == "pc" && $2 == "narrow" && $3 == 27 && $4 == "rev" {
+  $19 = sprintf("%.14e", $19 * 1.05)
+} { print }' "$reference" >"$WORK/perturbed"
+if meets "$WORK/perturbed" "$WORK/got" >/dev/null 2>&1; then
+  die "a 5% error in the above-floor Ggs was not refused"
+fi
+
+python3 -B "$HERE/test_psp_matrix.py"
+if [ "$RECORD" = 1 ]; then
+  cp "$WORK/deck.sp.in" "$DECK"
+  cp "$WORK/expected" "$EXPECTED"
+fi

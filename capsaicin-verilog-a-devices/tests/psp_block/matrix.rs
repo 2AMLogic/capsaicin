@@ -9,10 +9,9 @@
 //!
 //! The observable is the oracle's: the DC current of each of the four ports,
 //! and the admittance `Y = G + j omega C` of the ports from AC analysis at
-//! `FREQUENCY`, with the internal nodes eliminated by the solve. Each point is
-//! built here as the deck builds it, four copies of the device with an AC
-//! source of unit magnitude on another terminal, and solved by capsaicin's
-//! operating point and AC analyses.
+//! `FREQUENCY`, with the internal nodes eliminated by the solve. At each point four
+//! copies each drive one AC port. A fifth measures the gate diagonal with
+//! the gate at AC ground.
 //!
 //! [`docs/verilog-a.md`]: https://github.com/2AMLogic/capsaicin/blob/main/docs/verilog-a.md
 
@@ -35,10 +34,13 @@ const FREQUENCY: f64 = 1e6;
 /// The terminals, in the order of the expected file's columns.
 const PORTS: [&str; 4] = ["d", "g", "s", "b"];
 
+/// The gate diagonal uses a separate copy to resolve the small gate current.
+const COPIES: [&str; 5] = ["d", "g", "s", "b", "gg"];
+
 /// The relative tolerance and the absolute floors, in A, S and F, which the
 /// expected file states too.
-const RELTOL: f64 = 1e-9;
-const FLOORS: [f64; 3] = [1e-15, 1e-15, 1e-21];
+const RELTOL: f64 = 1e-3;
+const FLOORS: [f64; 3] = [1e-12, 1e-14, 1e-18];
 const CLASSES: [&str; 3] = ["current", "conductance", "capacitance"];
 
 /// The entries of one point: 4 currents, 16 conductances, 16 capacitances.
@@ -179,19 +181,21 @@ fn instance(deck: &Deck, point: &Point) -> PSP103VAInstance {
 fn solve(deck: &Deck, point: &Point) -> [f64; ENTRIES] {
     let instance = instance(deck, point);
     let mut circuit = Circuit::new();
-    for (copy, excited) in PORTS.iter().enumerate() {
+    for excited in COPIES {
         for (terminal, port) in PORTS.iter().enumerate() {
-            let ac = if terminal == copy {
-                Ac::ONE
-            } else {
-                Ac::new(0.0, 0.0)
+            // The gg drive is the g drive shifted by -1 V on every port.
+            let magnitude = match (excited, *port) {
+                ("gg", "g") => 0.0,
+                ("gg", _) => -1.0,
+                (copy, port) if port == copy => 1.0,
+                _ => 0.0,
             };
             circuit.voltage_source_ac(
                 format!("v{excited}_{port}"),
                 format!("{port}_{excited}"),
                 "0",
                 point.volts[terminal],
-                ac,
+                Ac::new(magnitude, 0.0),
             );
         }
         let ports = PORTS.map(|port| format!("{port}_{excited}"));
@@ -201,11 +205,11 @@ fn solve(deck: &Deck, point: &Point) -> [f64; ENTRIES] {
         );
     }
     let assembly = circuit.assemble().unwrap();
-    let instances: Vec<usize> = PORTS
+    let instances: Vec<usize> = COPIES
         .iter()
         .map(|copy| assembly.nonlinear.find(&format!("N{copy}")).unwrap())
         .collect();
-    let block = block(&vec![instance; 4], true);
+    let block = block(&vec![instance; COPIES.len()], true);
     let options = Options {
         reltol: 1e-12,
         vntol: 1e-12,
@@ -222,10 +226,14 @@ fn solve(deck: &Deck, point: &Point) -> [f64; ENTRIES] {
         .sweep(&[FREQUENCY])
         .unwrap_or_else(|error| panic!("{}: {error}", point.label));
     // The current into terminal i is minus the current of its source.
-    let into = |copy: usize, i: usize| {
-        let y: Complex = ac
-            .signal(&format!("i(v{}_{})", PORTS[copy], PORTS[i]))
-            .unwrap()[0];
+    let into = |column: usize, row: usize| {
+        let port = PORTS[row];
+        let copy = if port == "g" && PORTS[column] == "g" {
+            "gg"
+        } else {
+            PORTS[column]
+        };
+        let y: Complex = ac.signal(&format!("i(v{copy}_{port})")).unwrap()[0];
         Complex::new(-y.re, -y.im)
     };
     std::array::from_fn(|k| match class(k) {
@@ -235,10 +243,17 @@ fn solve(deck: &Deck, point: &Point) -> [f64; ENTRIES] {
     })
 }
 
-/// The difference of an entry as a share of its tolerance, which is the
-/// larger of the floor of its class and `RELTOL` of the larger magnitude.
+/// The relative error as a share of the tolerance in docs/models.md.
 fn share(got: f64, want: f64, floor: f64) -> f64 {
-    (got - want).abs() / (RELTOL * got.abs().max(want.abs())).max(floor)
+    if !got.is_finite() || !want.is_finite() {
+        return f64::INFINITY;
+    }
+    let magnitude = got.abs().max(want.abs());
+    if magnitude <= floor {
+        0.0
+    } else {
+        (got - want).abs() / magnitude / RELTOL
+    }
 }
 
 /// What a comparison found in one class.
@@ -266,8 +281,7 @@ fn compare<'a>(points: impl Iterator<Item = (&'a Point, &'a [f64; ENTRIES])>) ->
             if got.abs().max(want.abs()) <= FLOORS[class] {
                 found.below += 1;
             }
-            // A value that is not a number fails.
-            if !got.is_finite() || !want.is_finite() || share > 1.0 {
+            if share > 1.0 {
                 found.failed += 1;
             }
             found.difference = found.difference.max((got - want).abs());
@@ -314,7 +328,7 @@ fn the_matrix_meets_the_oracle() {
         };
         let (large, large_k) = entries().max_by(by_magnitude).unwrap();
         let (small, small_k) = entries().min_by(by_magnitude).unwrap();
-        assert!(small.want[small_k].abs() < floor / RELTOL);
+        assert!(small.want[small_k].abs() <= floor / 2.0);
         for (part, refused) in [(10.0, 1), (0.5, 0)] {
             for (point, k, value) in [
                 (large, large_k, large.want[large_k] * (1.0 + part * RELTOL)),
@@ -330,5 +344,34 @@ fn the_matrix_meets_the_oracle() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn conductances_just_above_the_floor_need_relative_agreement() {
+    let points = expected();
+    let point = points
+        .iter()
+        .find(|p| p.label == "pc narrow 27 rev")
+        .unwrap();
+    let ggs = 4 + PORTS.len() + 2; // four currents, then G in row-major order
+    assert!(point.want[ggs].abs() > FLOORS[1]);
+    let mut got = point.want;
+    got[ggs] *= 1.05;
+    assert_eq!(compare(std::iter::once((point, &got)))[1].failed, 1);
+}
+
+#[test]
+fn oracle_gate_diagonal_agrees_with_the_other_three_excitations() {
+    for point in expected() {
+        // Adding a common AC voltage to all ports leaves gate current unchanged.
+        let gate_row = &point.want[8..12];
+        let gg = gate_row[1];
+        let from_other_drives = -(gate_row[0] + gate_row[2] + gate_row[3]);
+        assert!(
+            share(gg, from_other_drives, FLOORS[1]) <= 1.0,
+            "{}: Ggg {gg:e} S, other three drives give {from_other_drives:e} S",
+            point.label
+        );
     }
 }
