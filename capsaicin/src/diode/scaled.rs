@@ -126,11 +126,7 @@ impl Scaled {
         };
         // At `tlev = 2` a given `eg` is the gap at 0 K, here and in the
         // `tlevc = 0` potential law.
-        let gap_at_zero = if tlev == 2.0 {
-            value("eg", 1.16)
-        } else {
-            1.16
-        };
+        let gap_at_zero = if tlev == 2.0 { value("eg", 1.16) } else { 1.16 };
         let gap = |t: f64| {
             if tlev == 2.0 {
                 gap_at_zero - gap1 * t * t / (t + gap2)
