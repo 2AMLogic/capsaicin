@@ -8,6 +8,12 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- The BSIM4 DC core reports the source and drain junction currents and
+  conductances (`ibs`, `ibd`, `gbs`, `gbd`) for `diomod` 0, 1 and 2,
+  including trap-assisted tunnelling, and solves them with the terminal
+  resistances and the substrate network. Forward-biased and breakdown
+  points that were refused are now evaluated and checked against ngspice
+  (#577).
 - Verilog-A branches with a contributed voltage, `V(a, b) <+ x`, and reads
   of the current through such a branch, a short included. The generated
   block states the currents the circuit solves for (`Block::flows`). This is
