@@ -13,8 +13,8 @@ use vbic13_4t::{Vbic134t, Vbic134tInstance};
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [kind, vc, vb] = &args[..] else {
-        panic!("expected the transistor type and the collector and base voltages")
+    let [kind, vc, vb, gmin] = &args[..] else {
+        panic!("expected the transistor type, collector and base voltages, and circuit gmin")
     };
     let mut card: Vec<(&str, Argument)> = vec![("type", kind.parse::<f64>().unwrap().into())];
     let text = std::fs::read_to_string("card.params").unwrap();
@@ -38,7 +38,7 @@ fn main() {
         .nonlinear("dut", names);
     let assembly = circuit.assemble().unwrap();
     let options = Options {
-        gmin: 0.0, // The block already includes the model's initial gmin.
+        gmin: gmin.parse().unwrap(),
         reltol: 1e-12,
         vntol: 1e-13,
         abstol: 1e-15,

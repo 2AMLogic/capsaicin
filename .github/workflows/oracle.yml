@@ -118,6 +118,14 @@ jobs:
         # Fetches the pinned compiler and sources and compiles the models.
         run: tools/oracle/osdi --version
 
+      - name: Check the compiled capacitor's gmin and transient startup records
+        run: |
+          OPENVAF=$(tools/oracle/osdi --compiler)
+          export OPENVAF NGSPICE=tools/oracle/ngspice
+          capsaicin-verilog-a-devices/tests/gmin_decks/update_expected.sh
+          git diff --exit-code -- capsaicin-verilog-a-devices/tests/gmin_decks
+          bash capsaicin-verilog-a-devices/tests/gmin_decks/check_incomplete_run.sh
+
       - name: Run the PSP and BSIM-CMG decks against their expected files
         run: tools/oracle/test-osdi.sh
 

@@ -16,6 +16,11 @@ changed, and why it matters. The format is set out in
 - `tools/oracle/sg13-hbt` generates the pinned SG13G2 VBIC 1.3 block and
   compares its npn and pnp DC terminal currents with ngspice running the
   OpenVAF build of the same source (#601).
+- The SPICE junction diode, `level = 1` and `level = 3`, as
+  `capsaicin::diode`: the first device model that runs as a block in the
+  operating point, AC and transient analyses, checked against ngspice. It
+  comes with `Limiter::Breakdown`, which limits a junction into reverse
+  breakdown ([`docs/diode.md`](docs/diode.md), #585).
 - The Verilog-A time integral `idt`, in all its forms: an initial condition,
   a reset, and an absolute tolerance or a nature. Generated blocks solve it at
   the operating point, linearize it for AC and integrate it in a transient.
@@ -42,6 +47,10 @@ changed, and why it matters. The format is set out in
 - The pinned gf180mcu 10 V asymmetric devices are compared with ngspice in
   reverse operation down to a drain bias of -10 V, where the drain junction
   conducts behind the wrapper's resistors. The comparison stopped at -0.5 V
+  before (#120).
+- Every bin of the seven binned sky130 devices is compared with ngspice at
+  a forward body bias of 0.5 V, with the junction currents and conductances,
+  at five corners and at -40 and 125 °C. The comparison stopped at 0.35 V
   before (#120).
 - The pinned gf180mcu 5 V and `_dss` FETs are compared with ngspice at a
   forward body bias of 0.5 V, junction currents included, across five
@@ -95,6 +104,16 @@ changed, and why it matters. The format is set out in
   is pinned outside the repository, and writes a header that names where the
   block comes from and carries the source's notices, with `--notice` for a
   statement that stands outside the files it reads (#526).
+
+### Changed
+
+- A generated Verilog-A block no longer carries the circuit's `gmin` across its
+  branches in an operating point, AC or transient solution, as the oracle adds
+  none to a compiled model. It is still raised across them during gmin
+  stepping. An operating point with a floating capacitive node reports a
+  singular circuit. Transient startup can initialize the node from its
+  charge balance. `Block` has a new method, `gmin_only_while_stepping`, false
+  by default (#594).
 
 ### Fixed
 

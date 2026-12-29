@@ -64,6 +64,35 @@ pub fn junction(vnew: f64, vold: f64, vt: f64, vcrit: f64) -> f64 {
     reference + vt * (1.0 + (vnew - reference) / vt).ln()
 }
 
+/// Limits the change of the voltage of a junction that breaks down at
+/// `-breakdown` volts. `forward` and `reverse` are the thermal and critical
+/// voltages of the two exponentials.
+///
+/// Within ten breakdown thermal voltages of the breakdown voltage and below
+/// zero, the current is an exponential in `x = -(v + breakdown)`, and
+/// [`junction`] limits `x`; the result is that limit as a junction voltage.
+/// Elsewhere the voltage is limited as a forward junction's. An infinite
+/// `breakdown` is none.
+pub fn breakdown_junction(
+    vnew: f64,
+    vold: f64,
+    forward: (f64, f64),
+    breakdown: f64,
+    reverse: (f64, f64),
+) -> f64 {
+    if breakdown.is_finite() && vnew < (10.0 * reverse.0 - breakdown).min(0.0) {
+        let x = -(vnew + breakdown);
+        let limited = junction(x, -(vold + breakdown), reverse.0, reverse.1);
+        if limited == x {
+            vnew
+        } else {
+            -(limited + breakdown)
+        }
+    } else {
+        junction(vnew, vold, forward.0, forward.1)
+    }
+}
+
 /// Limits the change of a FET's control voltage in one iteration: the
 /// gate-source voltage against the threshold voltage, or the drain-source
 /// voltage against zero. `vnew` is the voltage the linearised circuit

@@ -20,8 +20,6 @@ use capsaicin_verilog_a_devices::Argument;
 
 /// The temperature the fixtures are bound at: 27 °C.
 const KELVIN: f64 = 300.15;
-/// The gmin the operating point's defaults place across a block.
-const GMIN: f64 = 1e-12;
 
 /// The generated diode of one instance with `is` and `n`.
 fn diode(is: f64, n: f64) -> SmokeDiode {
@@ -130,8 +128,8 @@ fn the_generated_diode_clamps_a_pulse_from_its_operating_point() {
     operating_point.block(&diode, &[0]).unwrap();
     assert!(operating_point.solve().is_ok());
     let operating = operating_point.solution().to_vec();
-    // -5 V over the divider, the diode reverse-biased: its gmin moves the
-    // divider by 4e-9 V.
+    // -5 V over the divider, the diode reverse-biased, with no gmin across
+    // it: its saturation current moves the divider by 9e-12 V.
     assert!((operating[1] - (-5.0 * 10e3 / 11e3)).abs() < 1e-8);
 
     let corners = clamp_corners();
@@ -193,7 +191,7 @@ fn the_generated_diode_clamps_a_pulse_from_its_operating_point() {
 }
 
 /// The generated capacitor in a lowpass agrees with the linear capacitor
-/// of its capacitance and the resistor of its leakage conductance and
+/// of its capacitance and the resistor of its leakage conductance, with no
 /// gmin, at every time the two grids share: the corners of the pulse and
 /// the final time.
 #[test]
@@ -211,7 +209,7 @@ fn the_generated_capacitor_agrees_with_the_linear_capacitor_and_its_leak() {
         .voltage_source("v1", "in", "0", 0.0)
         .resistor("r1", "in", "out", 10e3)
         .capacitor("c1", "out", "0", FARADS)
-        .resistor("gleak", "out", "0", 1.0 / (LEAK + GMIN));
+        .resistor("gleak", "out", "0", 1.0 / LEAK);
     let linear = linear.assemble().unwrap();
     let sources = Sources::new([(
         "v1",

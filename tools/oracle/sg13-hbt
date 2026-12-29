@@ -142,20 +142,21 @@ def measure(work, args):
     ngspice = output(HERE / "ngspice", "--path")
     (work / "card.params").write_text("".join(f"{k} {v}\n" for k, v in CARD.items()))
     model = " ".join(f"{k}={v}" for k, v in CARD.items())
+    gmin = INITIAL_SIMPARAMS["gmin"]
     live, block = {}, {}
     for kind, vbe, vce in itertools.product(TYPES, VBE, VCE):
         vc, vb = kind * vce, kind * vbe
         run = work / f"dc_{kind}_{vbe}_{vce}"
         passives.deck(
             run, "vbic",
-            {"TYPE": kind, "VC": vc, "VB": vb, "MODEL": model, "GMIN": INITIAL_SIMPARAMS["gmin"]},
+            {"TYPE": kind, "VC": vc, "VB": vb, "MODEL": model, "GMIN": gmin},
             ngspice,
         )
         [[_, *currents]] = passives.table(run, "dc.txt", 5)
         key = ("npn" if kind == 1 else "pnp", vbe, vce)
         for signal, current in zip(TOL, currents):
             live[(*key, "27", signal)] = -current
-        rows = output(exe, str(kind), str(vc), str(vb), cwd=work)
+        rows = output(exe, str(kind), str(vc), str(vb), str(gmin), cwd=work)
         for row in rows.splitlines():
             signal, value = row.split()
             block[(*key, "27", signal)] = float(value)

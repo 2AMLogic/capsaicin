@@ -73,13 +73,14 @@ block with any corner ([`sweeps.md`](sweeps.md), section 9.2):
   evaluation checks the currents at the candidate. If the check fails,
   that evaluation supplies the next linearisation;
 - it never writes the matrix and keeps no state outside its arguments;
-- it is given the circuit's `gmin`, the conductance it places across its
-  own nonlinear branches.
+- it is given the conductance it places across its own nonlinear branches.
+  Blocks that opt into `gmin_only_while_stepping` receive zero at or below
+  the circuit's `gmin` and the requested conductance above it.
 
-The last promise is the oracle's model equation. The ngspice diode carries
-`v_d * GMIN` in its current (manual, eq. 7.1), and a block that reproduces
-the oracle's device puts gmin where that device does. This is also what
-gmin stepping varies.
+The ngspice diode carries `v_d * GMIN` in its current (manual, eq. 7.1).
+Compiled Verilog-A branches have no such circuit shunt. Generated blocks
+opt into `gmin_only_while_stepping` to match that behavior in the solved
+circuit while still accepting a raised gmin during stepping.
 
 `Block::limiters` declares the limits on the block's voltages; each
 instance carries its own limiter parameters, so one block holds a binned
@@ -100,6 +101,13 @@ point is the solution of the circuit's equations exactly as without
 limiting. Limiting a junction above a critical voltage is SPICE's (Nagel,
 SPICE2, UCB/ERL M520, 1975). The forms below are derived here; both are
 in `capsaicin::newton::limiting`.
+
+### A junction that breaks down
+
+`Limiter::Breakdown` is the junction limiter below in forward bias. Within
+ten breakdown thermal voltages of `-BV` and beyond it, it applies the same
+limit to the reversed voltage `-(v + BV)`, measured from the breakdown
+voltage ([`diode.md`](diode.md)).
 
 ### A junction
 

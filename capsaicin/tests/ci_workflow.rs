@@ -1756,6 +1756,23 @@ fn psp_and_bsimcmg_decks_run_under_the_pinned_oracle_and_its_models() {
 }
 
 #[test]
+fn compiled_capacitor_records_are_checked_with_the_pinned_oracle() {
+    let Some(workflow) = repo_workflow(ORACLE_WORKFLOW) else {
+        return;
+    };
+    let steps = job_steps(field(workflow, &["jobs", MODELS_JOB]).expect("no models job"));
+    let models = first_run_match(&steps, &[ORACLE_MODELS, "--version"]).expect("no pinned models");
+    let directory = "capsaicin-verilog-a-devices/tests/gmin_decks";
+    let regenerate = first_run_match(&steps, &[directory, "update_expected.sh"])
+        .expect("no compiled capacitor record regeneration");
+    let compare = first_run_match(&steps, &["git diff --exit-code", directory])
+        .expect("no compiled capacitor record comparison");
+    let abort = first_run_match(&steps, &[directory, "check_incomplete_run.sh"])
+        .expect("no compiled capacitor abort check");
+    assert!(models < regenerate && regenerate < compare && compare < abort);
+}
+
+#[test]
 fn the_mom_blocks_are_compared_after_the_decks_are_confirmed() {
     let Some(workflow) = repo_workflow(ORACLE_WORKFLOW) else {
         return;
