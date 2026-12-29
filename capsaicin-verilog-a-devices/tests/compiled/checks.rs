@@ -947,7 +947,7 @@ fn a_variable_assigned_under_related_conditions_matches_the_oracle() {
         within(1e-12, jacobian.conductance[0][0], conductance, line);
         rows += 1;
     }
-    assert_eq!(rows, 7);
+    assert_eq!(rows, 9);
 }
 
 /// Currents from ngspice 47 and OpenVAF-r (loop_flow.sp), at k = 1 V.

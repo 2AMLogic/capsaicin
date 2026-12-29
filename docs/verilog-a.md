@@ -1064,18 +1064,26 @@ The lowerer decides this from the conditions of the `if`, `case` and
   against the branch.
 - A lazily evaluated operand of `?:`, `&&` or `||` is read only under its
   condition. Where an analog operator makes all operands evaluate, it is
-  read on the enclosing path.
+  read on the enclosing path. A `case` reads its item values in order up to
+  the first match. This applies even when a later value has an analog operator.
 - A truth value (0 or 1) compared with a literal is itself, its negation or
   a constant, so `case` items 0 and 1 of such a selector are exhaustive.
+  When an integer parameter's range bounds fold to literals, a `case` is
+  exhaustive if its items cover the allowed values after exclusions.
+- Equality and inequality on the same operands are complementary, including
+  when a real operand is NaN.
 - An ordered comparison with a literal implies every weaker bound of the
   same direction on the same expression: `x > 2` implies `x > 1`.
-- Conditions are not otherwise related, and parameter ranges are not used.
-  This refuses more than the language requires and never less.
+- The first `while` test uses the assignments before the loop. Later tests
+  also use assignments from the body. A condition on a loop-carried value
+  can differ between the preceding iteration and the test.
+
+Conditions whose relationship is unknown are treated as independent.
 
 So a read lowers when every path to it has assigned the variable, including
-by matching conditions, by every arm of an `if` chain or by every item and
-the `default` of a `case`. It also lowers when the paths that miss the
-assignment are fixed for the instance and never assign, as in
+by matching conditions, by every arm of an `if` chain or by a `case` that
+covers every reachable selector value. It also lowers when the paths that
+miss the assignment are fixed for the instance and never assign, as in
 `if (mode != 0) x = 1.0;` or a `case` on a parameter with no `default`. It
 is refused when the write depends on something that varies, when it follows
 the read in the same evaluation, or when a parameter path reads and then
@@ -2004,10 +2012,10 @@ solves it at the default tolerances and again at 1e-12, and compares.
 | `smoke_diode_hot` | a diode through 1 kOhm from 5 V at 77 °C | a behavioural source with the fixture's equation at 350.15 K | one, at 350.15 K |
 | `smoke_selector_case` | four selectors, one per item of the fixture's two `case` statements, three in forward and one in reverse bias, at 27 °C | behavioural sources with the fixture's equations as ternaries | four, at 300.15 K |
 
-The `retention` fixture in the same directory compares the current and
-conductance of seven instances of the accepted forms of "Retained values",
-in the graph and in the generated block, with `retention.expected` within
-1e-12 relative. `retention.sp` prints them with the commands below and
+The `retention` fixture in `capsaicin-verilog-a-devices/tests/compiled/`
+compares the current and conductance of nine instances from "Retained values"
+with `retention.expected` within 1e-12 relative, in both the graph and the
+generated block. `retention.sp` prints them with the commands below and
 `retention` in place of `flow_reads`.
 
 The freshly compiled `flow_reads` fixture in

@@ -1405,6 +1405,8 @@ struct Pending {
     /// The writes the body starts from: it assigns the variable when the
     /// count has grown.
     writes: usize,
+    /// Reads recorded for this variable during the recurring test.
+    test_reads: std::ops::Range<usize>,
 }
 
 /// What lowering an expression changes, for [`ModelRun::discard_to`].
@@ -1580,6 +1582,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     Err(_) => Some(()),
                 }
             });
+            self.reach.truncate(graph.len());
             self.model.graph = graph;
             self.temperature = temperature;
             self.model.branches.truncate(branches);
@@ -2763,6 +2766,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     .input(Input::Parameter(index), ty, site.clone())
             });
             let ranges = self.ranges(ty, &assignment.ranges);
+            if let Some(input) = input.filter(|_| ty == Type::Integer && !ranges.is_empty()) {
+                self.reach.integer_ranges(&self.model.graph, input, &ranges);
+            }
             self.model.parameters.push(Parameter {
                 name: assignment.name.text.clone(),
                 site: site.clone(),
@@ -3420,9 +3426,7 @@ impl<'a, 'b> ModelRun<'a, 'b> {
         for value in values {
             // What a function called in a later value executes is checked
             // only if no earlier value matched.
-            let path = test
-                .filter(|_| !has_analog_operator(value))
-                .map(|test| self.narrow(test.node, false));
+            let path = test.map(|test| self.narrow(test.node, false));
             let number = match test.and_then(|test| test.node) {
                 Some(node) if self.calls_function(value) => self.resolve_when(node, false, value),
                 _ => self.resolve(value, None),
@@ -3808,14 +3812,18 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             if !assigned.contains(name) {
                 continue;
             }
+            let usage = &self.variables[index];
+            let start = usage.unassigned_reads.len();
+            let mut pending = Pending {
+                variable: index,
+                position,
+                placeholder: None,
+                entry: value,
+                writes: usage.writes,
+                test_reads: start..start,
+            };
             if value.number.node.is_none() {
-                deferred.push(Pending {
-                    variable: index,
-                    position,
-                    placeholder: None,
-                    entry: value,
-                    writes: self.variables[index].writes,
-                });
+                deferred.push(pending);
                 continue;
             }
             let placeholder = self.model.graph.carried(
@@ -3831,20 +3839,21 @@ impl<'a, 'b> ModelRun<'a, 'b> {
                     ..value
                 },
             };
-            run.carried.push(Pending {
-                variable: index,
-                position,
-                placeholder: Some(placeholder),
-                entry: value,
-                writes: self.variables[index].writes,
-            });
+            pending.placeholder = Some(placeholder);
+            run.carried.push(pending);
         }
+        // The entry predicate already recorded reads before the first body.
+        // Later tests run only after entry, with any assignments made by the
+        // body. Keep their reads separate until those assignments are known.
+        self.path = self.reach.and(enclosing_path, entered);
         self.loop_runs.push(run);
         let test = self.resolve(condition, None);
         // What the predicate's function calls execute runs at every test.
         let run = self.loop_runs.last_mut().expect("the loop being lowered");
         let test_checks = std::mem::take(&mut run.checks);
-        self.path = self.reach.and(enclosing_path, entered);
+        for pending in run.carried.iter_mut().chain(&mut deferred) {
+            pending.test_reads.end = self.variables[pending.variable].unassigned_reads.len();
+        }
         self.statement(body);
         self.path = enclosing_path;
         let run = self.loop_runs.pop().expect("the loop being lowered");
@@ -3855,12 +3864,18 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             let after = match &self.names[pending.position].1 {
                 Binding::Variable { index, value } if *index == pending.variable => Some(value),
                 _ => None,
-            };
-            updated.push(
-                after
-                    .filter(|_| self.variables[pending.variable].writes != pending.writes)
-                    .cloned(),
-            );
+            }
+            .filter(|_| self.variables[pending.variable].writes != pending.writes)
+            .copied();
+            if let Some(after) = after.filter(|_| !pending.test_reads.is_empty()) {
+                let missing = self.reach.not(after.assigned);
+                let missing = self.reach.in_previous_iteration(missing);
+                let reads = &mut self.variables[pending.variable].unassigned_reads;
+                for (_, path) in &mut reads[pending.test_reads.clone()] {
+                    *path = self.reach.and(*path, missing);
+                }
+            }
+            updated.push(after);
         }
         let Some(condition) = test.as_ref().and_then(|test| test.node) else {
             // The loop has no test to run on. Its names were resolved; its
@@ -4096,11 +4111,9 @@ impl<'a, 'b> ModelRun<'a, 'b> {
             ExprKind::Binary(op, left, right) => {
                 let mixed =
                     matches!(op, BinaryOp::Equal | BinaryOp::NotEqual) && mixes_truth(left, right);
-                let guarded = matches!(op, BinaryOp::LogicalAnd | BinaryOp::LogicalOr)
-                    && self.calls_function(right)
-                    && !has_analog_operator(expr);
                 let lazy = matches!(op, BinaryOp::LogicalAnd | BinaryOp::LogicalOr)
                     && !has_analog_operator(expr);
+                let guarded = lazy && self.calls_function(right);
                 let left = self.resolve(left, None);
                 let when = *op == BinaryOp::LogicalAnd;
                 let path = lazy.then(|| self.narrow(left.and_then(|left| left.node), when));

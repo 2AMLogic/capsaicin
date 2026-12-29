@@ -9,7 +9,8 @@ module retention(p, n);
   parameter integer mode = 0 from [0:5];
   real seed = 0.25;
   real matched, flagged, region, covered, picked, late, beta;
-  integer on, initialized;
+  real exhaustive, complementary, skipped, case_value, loop_value;
+  integer on, initialized, iteration;
 
   analog begin
     // The read's condition implies the write's.
@@ -45,5 +46,32 @@ module retention(p, n);
     if (!initialized) beta = V(p, n);
     else I(p, n) <+ 128m * V(p, n);
     if (!initialized) I(p, n) <+ beta;
+    // Every legal value of mode has an item.
+    if (V(p, n) > 0.5) begin
+      case (mode)
+        0: exhaustive = V(p, n);
+        1, 2: exhaustive = 2.0 * V(p, n);
+        3, 4, 5: exhaustive = 3.0 * V(p, n);
+      endcase
+    end else exhaustive = 4.0 * V(p, n);
+    I(p, n) <+ 3m * exhaustive;
+    // One of these comparisons is true for every voltage.
+    if (V(p, n) == 1.0) complementary = V(p, n);
+    if (V(p, n) != 1.0) complementary = 2.0 * V(p, n);
+    I(p, n) <+ 5m * complementary;
+    // The second item value contains an analog operator and is skipped.
+    if (V(p, n) > 0.5) skipped = V(p, n);
+    case (0.0)
+      0.0, skipped + ddx(V(p), V(p)): case_value = V(p, n);
+      default: case_value = 2.0 * V(p, n);
+    endcase
+    I(p, n) <+ 7m * case_value;
+    // The first test skips loop_value. A body write reaches the next test.
+    iteration = 0;
+    while (iteration == 0 || loop_value > 0.0) begin
+      loop_value = -1.0 - V(p, n) * V(p, n);
+      iteration = iteration + 1;
+    end
+    I(p, n) <+ 11m * loop_value;
   end
 endmodule

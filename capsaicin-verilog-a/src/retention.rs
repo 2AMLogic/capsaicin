@@ -20,19 +20,18 @@
 //! when their expressions are the same; every read of one branch flow is one
 //! expression, negated when it runs against the branch.
 //!
-//! Two relations between conditions are kept. A truth value compared with a
-//! literal is itself, its negation or a constant, so a selector over both
-//! values is exhaustive. An ordered comparison of an expression with a
-//! literal implies every weaker bound of the same direction on it. Nothing
-//! else is related, and treating conditions as independent can only refuse
-//! more.
+//! Equality and inequality are complementary. A truth value has two
+//! possible values, and an integer parameter with constant range bounds
+//! can only take values in those ranges. An ordered comparison with a
+//! literal implies every weaker bound of the same direction on that operand.
 //!
 //! Models chain conditions without limit, so nothing here recurses.
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::{BinaryOp, UnaryOp};
+use crate::ast::{BinaryOp, RangeKeyword, UnaryOp};
 use crate::graph::{Function, Graph, Input, Inputs, NodeId, NodeKind, Type, Value};
+use crate::lower::{Bound as RangeEnd, Range, RangeBound};
 
 /// The most decision nodes one module may build. Beyond it a formula is
 /// [`Formula::UNKNOWN`], which every query takes as satisfiable.
@@ -74,7 +73,15 @@ type Chains = HashMap<(u32, bool, u32), Vec<(f64, bool, u32)>>;
 struct Atom {
     /// The same in both evaluations.
     fixed: bool,
+    /// May change from one iteration of a loop to the next.
+    iteration_local: bool,
     bound: Option<Bound>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Reuse {
+    OtherEvaluation,
+    PreviousIteration,
 }
 
 /// How the truth of a class of equal expressions follows from others.
@@ -107,6 +114,8 @@ struct Class {
     shape: Shape,
     /// The value is the same in every evaluation of one instance.
     fixed: bool,
+    /// The value depends on a loop-carried value or result.
+    iteration_local: bool,
     /// The value, when the expression reads no input.
     literal: Option<Value>,
     /// The value is 0 or 1.
@@ -124,6 +133,7 @@ impl Class {
         Class {
             shape: Shape::Atom,
             fixed: false,
+            iteration_local: false,
             literal: None,
             boolean: false,
             widens: None,
@@ -138,10 +148,12 @@ pub(crate) struct Conditions {
     decisions: Vec<Decision>,
     unique: HashMap<Decision, Formula>,
     cache: HashMap<(Formula, Formula, Formula), Formula>,
-    primed: HashMap<Formula, Formula>,
+    reused: HashMap<(Formula, Reuse), Formula>,
     atoms: Vec<Atom>,
     /// The atom of each bound, by operand, direction, value and strictness.
     bounds: HashMap<(u32, bool, u64, bool), Formula>,
+    /// The enforced ranges of integer parameter classes.
+    domains: HashMap<u32, Formula>,
     classes: Vec<Class>,
     interned: HashMap<String, u32>,
     /// The class of each graph node seen, by node index.
@@ -258,32 +270,50 @@ impl Conditions {
         self.choose(f, Formula::TRUE, g)
     }
 
-    /// The result of [`elsewhere`](Self::elsewhere), once it is known.
-    fn renamed(&self, f: Formula) -> Option<Formula> {
+    fn reused(&self, f: Formula, reuse: Reuse) -> Option<Formula> {
         if matches!(f, Formula::FALSE | Formula::TRUE | Formula::UNKNOWN) {
             return Some(f);
         }
-        self.primed.get(&f).copied()
+        self.reused.get(&(f, reuse)).copied()
     }
 
     /// The same formula about another evaluation of the same instance: the
     /// fixed atoms keep their values, every other atom is renamed.
     pub(crate) fn elsewhere(&mut self, f: Formula) -> Formula {
+        self.reuse(f, Reuse::OtherEvaluation)
+    }
+
+    /// Whether a formula could hold on the previous iteration, regardless
+    /// of the current values of loop-carried variables.
+    pub(crate) fn in_previous_iteration(&mut self, f: Formula) -> Formula {
+        self.reuse(f, Reuse::PreviousIteration)
+    }
+
+    fn reuse(&mut self, f: Formula, reuse: Reuse) -> Formula {
         let mut pending = vec![f];
         while let Some(&next) = pending.last() {
-            if self.renamed(next).is_some() {
+            if self.reused(next, reuse).is_some() {
                 pending.pop();
                 continue;
             }
             let decision = self.decisions[next.0 as usize - 2];
-            match (self.renamed(decision.low), self.renamed(decision.high)) {
+            match (
+                self.reused(decision.low, reuse),
+                self.reused(decision.high, reuse),
+            ) {
                 (Some(low), Some(high)) => {
-                    // Atom `k` is variable `2k` here and `2k + 1` elsewhere,
-                    // so the renaming keeps the order.
                     let atom = self.atoms[(decision.variable / 2) as usize];
-                    let variable = decision.variable + u32::from(!atom.fixed);
-                    let result = self.decide(variable, low, high);
-                    self.primed.insert(next, result);
+                    let result = match reuse {
+                        Reuse::OtherEvaluation => {
+                            // Atom `k` is variable `2k` here and `2k + 1`
+                            // elsewhere, so the renaming keeps the order.
+                            let variable = decision.variable + u32::from(!atom.fixed);
+                            self.decide(variable, low, high)
+                        }
+                        Reuse::PreviousIteration if atom.iteration_local => self.or(low, high),
+                        Reuse::PreviousIteration => self.decide(decision.variable, low, high),
+                    };
+                    self.reused.insert((next, reuse), result);
                     pending.pop();
                 }
                 (low, high) => {
@@ -296,10 +326,10 @@ impl Conditions {
                 }
             }
         }
-        self.renamed(f).expect("the last one renamed")
+        self.reused(f, reuse).expect("the last one translated")
     }
 
-    /// Whether `f` can hold, given which bounds imply which.
+    /// Whether `f` can hold, given the parameter ranges and bound implications.
     pub(crate) fn satisfiable(&mut self, f: Formula) -> bool {
         if f == Formula::FALSE || f == Formula::UNKNOWN {
             return f != Formula::FALSE;
@@ -309,15 +339,25 @@ impl Conditions {
         let mut chains = Chains::new();
         let mut seen = HashSet::new();
         let mut listed = HashSet::new();
+        let mut constrained = HashSet::new();
+        let mut result = f;
         let mut pending = vec![f];
         while let Some(next) = pending.pop() {
-            if matches!(next, Formula::FALSE | Formula::TRUE) || !seen.insert(next) {
+            if matches!(next, Formula::FALSE | Formula::TRUE | Formula::UNKNOWN)
+                || !seen.insert(next)
+            {
                 continue;
             }
             let decision = self.decisions[next.0 as usize - 2];
             pending.extend([decision.low, decision.high]);
             let variable = decision.variable;
             if let Some(bound) = self.atoms[(variable / 2) as usize].bound {
+                if let Some(&domain) = self.domains.get(&bound.operand) {
+                    if constrained.insert(bound.operand) {
+                        result = self.and(result, domain);
+                        pending.push(domain);
+                    }
+                }
                 if listed.insert(variable) {
                     let strength = if bound.lower { bound.at } else { -bound.at };
                     chains
@@ -329,7 +369,6 @@ impl Conditions {
         }
         let mut chains: Vec<_> = chains.into_iter().collect();
         chains.sort_unstable_by_key(|&(key, _)| key);
-        let mut result = f;
         for (_, mut chain) in chains {
             // Weakest first: each one is implied by the next.
             chain.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -343,15 +382,19 @@ impl Conditions {
         result != Formula::FALSE
     }
 
-    fn atom(&mut self, fixed: bool, bound: Option<Bound>) -> Formula {
+    fn atom(&mut self, fixed: bool, iteration_local: bool, bound: Option<Bound>) -> Formula {
         let variable = 2 * self.atoms.len() as u32;
-        self.atoms.push(Atom { fixed, bound });
+        self.atoms.push(Atom {
+            fixed,
+            iteration_local,
+            bound,
+        });
         self.decide(variable, Formula::FALSE, Formula::TRUE)
     }
 
     /// A condition about which nothing is known.
     pub(crate) fn unknown_condition(&mut self) -> Formula {
-        self.atom(false, None)
+        self.atom(false, true, None)
     }
 
     // ---- expressions ----
@@ -421,7 +464,10 @@ impl Conditions {
                 Some(true) => Formula::FALSE,
                 Some(false) => Formula::TRUE,
                 None => match shape {
-                    Shape::Atom => self.atom(self.classes[index].fixed, None),
+                    Shape::Atom => {
+                        let class = &self.classes[index];
+                        self.atom(class.fixed, class.iteration_local, None)
+                    }
                     Shape::Bound(bound) => self.bound(self.classes[index].fixed, bound),
                     Shape::Same(a) => of(a),
                     Shape::Not(a) => {
@@ -453,9 +499,144 @@ impl Conditions {
         if let Some(&found) = self.bounds.get(&key) {
             return found;
         }
-        let formula = self.atom(fixed, Some(bound));
+        let iteration_local = self.classes[bound.operand as usize].iteration_local;
+        let formula = self.atom(fixed, iteration_local, Some(bound));
         self.bounds.insert(key, formula);
         formula
+    }
+
+    /// Register an integer parameter's allowed domain. Comparisons and range
+    /// bounds share the predicates `parameter >= k` for integer values of
+    /// `k`, so a complete case can cover the domain without enumerating it.
+    pub(crate) fn integer_ranges(&mut self, graph: &Graph, input: NodeId, ranges: &[Range]) {
+        self.classify_below(graph, graph.len());
+        let operand = self.of_node[input.index()];
+        let mut allowed = if ranges
+            .iter()
+            .any(|range| range.keyword == RangeKeyword::From)
+        {
+            Formula::FALSE
+        } else {
+            Formula::TRUE
+        };
+        let mut excluded = Formula::FALSE;
+        for range in ranges {
+            let Some((low, past_high)) = self.integer_interval(&range.bound) else {
+                // A bound can depend on an earlier parameter or temperature.
+                // Only use a domain when all its bounds are known here.
+                return;
+            };
+            let interval = self.integer_values(operand, low, past_high);
+            match range.keyword {
+                RangeKeyword::From => allowed = self.or(allowed, interval),
+                RangeKeyword::Exclude => excluded = self.or(excluded, interval),
+            }
+        }
+        let included = self.not(excluded);
+        let domain = self.and(allowed, included);
+        self.domains.insert(operand, domain);
+        let zero = self.integer_values(operand, 0.0, 1.0);
+        self.classes[operand as usize].truth = Some(self.not(zero));
+    }
+
+    /// The integer bounds as a half-open interval.
+    fn integer_interval(&self, range: &RangeBound) -> Option<(f64, f64)> {
+        let value = |node: NodeId| {
+            self.classes[self.of_node[node.index()] as usize]
+                .literal
+                .as_ref()
+                .map(Value::to_real)
+        };
+        let bound = |end: &RangeEnd| match *end {
+            RangeEnd::Value(node) => value(node),
+            RangeEnd::NegInf => Some(f64::NEG_INFINITY),
+            RangeEnd::Inf => Some(f64::INFINITY),
+        };
+        match range {
+            RangeBound::Single(node) => {
+                let at = value(*node)?;
+                Some((at.ceil(), at.floor() + 1.0))
+            }
+            RangeBound::Interval(interval) => {
+                let low = bound(&interval.low)?;
+                let high = bound(&interval.high)?;
+                if low >= high || low.is_nan() || high.is_nan() {
+                    return None;
+                }
+                let low = if interval.low_included {
+                    low.ceil()
+                } else {
+                    low.floor() + 1.0
+                };
+                let past_high = if interval.high_included {
+                    high.floor() + 1.0
+                } else {
+                    high.ceil()
+                };
+                Some((low, past_high))
+            }
+        }
+    }
+
+    fn integer_values(&mut self, operand: u32, low: f64, past_high: f64) -> Formula {
+        if low >= past_high || low.is_nan() || past_high.is_nan() {
+            return Formula::FALSE;
+        }
+        let lower = self.integer_at_least(operand, low);
+        let upper = self.integer_at_least(operand, past_high);
+        let below = self.not(upper);
+        self.and(lower, below)
+    }
+
+    fn integer_at_least(&mut self, operand: u32, at: f64) -> Formula {
+        if at <= f64::from(i32::MIN) {
+            Formula::TRUE
+        } else if at > f64::from(i32::MAX) {
+            Formula::FALSE
+        } else {
+            self.bound(
+                true,
+                Bound {
+                    operand,
+                    lower: true,
+                    at: at + 0.0,
+                    strict: false,
+                },
+            )
+        }
+    }
+
+    fn integer_comparison(&mut self, op: BinaryOp, a: u32, b: u32) -> Option<Formula> {
+        let widen = |class: u32| self.classes[class as usize].widens.unwrap_or(class);
+        let (operand, literal, op) = if self.domains.contains_key(&widen(a)) {
+            (widen(a), b, op)
+        } else if self.domains.contains_key(&widen(b)) {
+            let reversed = match op {
+                BinaryOp::Greater => BinaryOp::Less,
+                BinaryOp::GreaterEqual => BinaryOp::LessEqual,
+                BinaryOp::Less => BinaryOp::Greater,
+                BinaryOp::LessEqual => BinaryOp::GreaterEqual,
+                op => op,
+            };
+            (widen(b), a, reversed)
+        } else {
+            return None;
+        };
+        let at = self.classes[literal as usize].literal.as_ref()?.to_real();
+        let (low, past_high) = match op {
+            BinaryOp::Equal | BinaryOp::NotEqual => (at.ceil(), at.floor() + 1.0),
+            BinaryOp::Greater => (at.floor() + 1.0, f64::INFINITY),
+            BinaryOp::GreaterEqual => (at.ceil(), f64::INFINITY),
+            BinaryOp::Less => (f64::NEG_INFINITY, at.ceil()),
+            BinaryOp::LessEqual => (f64::NEG_INFINITY, at.floor() + 1.0),
+            _ => return None,
+        };
+        let matched = self.integer_values(operand, low, past_high);
+        Some(if op == BinaryOp::NotEqual {
+            self.not(matched)
+        } else {
+            matched
+        })
     }
 
     /// The shape of `a op b` for an ordered comparison with one literal side.
@@ -525,7 +706,19 @@ impl Conditions {
             )
         {
             let own = format!("node {} of {}", id.index(), self.classes.len());
-            return self.intern(own, Class::free);
+            return self.intern(own, || Class {
+                iteration_local: true,
+                ..Class::free()
+            });
+        }
+        if matches!(node.kind, NodeKind::Input(Input::Parameter(_))) {
+            // A later declaration can reuse the input's parameter index
+            // when lowering rolls back a scope.
+            let own = format!("parameter {} of {}", id.index(), self.classes.len());
+            return self.intern(own, || Class {
+                fixed: true,
+                ..Class::free()
+            });
         }
         let mut fixed = !matches!(
             node.kind,
@@ -534,10 +727,12 @@ impl Conditions {
                 | NodeKind::Simparam { .. }
                 | NodeKind::SimparamAbsent { .. }
         );
+        let mut iteration_local = false;
         let mut literal = fixed && !matches!(node.kind, NodeKind::Input(_));
         node.kind.each_operand(|operand| {
             let class = &self.classes[class_of(operand) as usize];
             fixed &= class.fixed;
+            iteration_local |= class.iteration_local;
             literal &= class.literal.is_some();
         });
         // A choice with a decided test is its arm.
@@ -564,10 +759,11 @@ impl Conditions {
                     .ok()
             })
             .flatten();
-        let is_zero = |operand: NodeId| {
-            let class = &self.classes[class_of(operand) as usize];
-            class.literal.as_ref().is_some_and(Value::is_zero)
+        let truth = match node.kind {
+            NodeKind::Binary(op, a, b) => self.integer_comparison(op, class_of(a), class_of(b)),
+            _ => None,
         };
+        let class_of = |operand: NodeId| self.of_node[operand.index()];
         let is_boolean = |operand: NodeId| self.classes[class_of(operand) as usize].boolean;
         let boolean = match node.kind {
             NodeKind::Unary(op, _) => op == UnaryOp::LogicalNot,
@@ -625,13 +821,11 @@ impl Conditions {
             NodeKind::Unary(UnaryOp::Minus, a) if node.ty == Type::Real => Some(class_of(a)),
             _ => None,
         };
-        let shape = compared.unwrap_or_else(|| match node.kind {
+        let mut shape = compared.unwrap_or_else(|| match node.kind {
             NodeKind::ToReal(a) => Shape::Same(class_of(a)),
             NodeKind::Unary(UnaryOp::LogicalNot, a) => Shape::Not(class_of(a)),
             NodeKind::Binary(BinaryOp::LogicalAnd, a, b) => Shape::And(class_of(a), class_of(b)),
             NodeKind::Binary(BinaryOp::LogicalOr, a, b) => Shape::Or(class_of(a), class_of(b)),
-            NodeKind::Binary(BinaryOp::NotEqual, a, b) if is_zero(b) => Shape::Same(class_of(a)),
-            NodeKind::Binary(BinaryOp::Equal, a, b) if is_zero(b) => Shape::Not(class_of(a)),
             NodeKind::Select {
                 condition,
                 then,
@@ -644,15 +838,50 @@ impl Conditions {
         });
         let mut kind = node.kind.clone();
         kind.remap_operands(|operand| NodeId::from_index(class_of(operand) as usize));
+        if truth.is_none() && literal.is_none() && matches!(shape, Shape::Atom) {
+            if let NodeKind::Binary(op @ (BinaryOp::Equal | BinaryOp::NotEqual), a, b) = kind {
+                let is_zero = |id: NodeId| {
+                    self.classes[id.index()]
+                        .literal
+                        .as_ref()
+                        .is_some_and(Value::is_zero)
+                };
+                let (a, b) = if a.index() <= b.index() {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                let (predicate, positive) = if is_zero(a) {
+                    (b.index() as u32, op == BinaryOp::NotEqual)
+                } else if is_zero(b) {
+                    (a.index() as u32, op == BinaryOp::NotEqual)
+                } else {
+                    // The same equality atom for either operand order and
+                    // either operator, including when a real operand is NaN.
+                    let equal = self.intern(format!("equal {a} {b}"), || Class {
+                        fixed,
+                        iteration_local,
+                        ..Class::free()
+                    });
+                    (equal, op == BinaryOp::Equal)
+                };
+                shape = if positive {
+                    Shape::Same(predicate)
+                } else {
+                    Shape::Not(predicate)
+                };
+            }
+        }
         let key = format!("{:?} {kind:?}", node.ty);
         self.intern(key, || Class {
             shape,
             fixed,
+            iteration_local,
             literal,
             boolean,
             widens,
             negates,
-            truth: None,
+            truth,
         })
     }
 }

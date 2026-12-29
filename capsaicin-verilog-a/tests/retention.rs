@@ -194,3 +194,118 @@ fn a_long_chain_of_conditions_does_not_exhaust_the_stack() {
         .lower(&common::tree(&source(ITEMS, &analog)))
         .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
 }
+
+#[test]
+fn discarded_attributes_do_not_change_reachability() {
+    for attribute in ["", "(* foo = (1 ? 2 : 3) *)"] {
+        refused(
+            "real x;",
+            &format!("{attribute} if (V(p,n)) x = 2.0; I(p,n) <+ x;"),
+            "x",
+        );
+    }
+}
+
+#[test]
+fn a_case_can_cover_all_legal_integer_parameter_values() {
+    for (range, items) in [
+        ("from [0:2]", "0: x = 1; 1, 2: x = 2;"),
+        ("from (-1:1] from [3:4) exclude 1", "0.0: x = 1; 3: x = 3;"),
+    ] {
+        let parameters = format!("parameter integer mode = 0 {range}; real x;");
+        let analog = format!(
+            "if (V(p,n) > 0) begin case (mode) {items} endcase end else x = 4; I(p,n) <+ x;"
+        );
+        assert_eq!(current(&parameters, &analog, 0), 1.0);
+        let analog = analog.replacen("> 0", "< 0", 1);
+        assert_eq!(current(&parameters, &analog, 0), 4.0);
+    }
+    for parameters in [
+        "parameter integer mode = 0 from [0:2]; real x;",
+        "parameter integer high = 2, mode = 0 from [0:high]; real x;",
+    ] {
+        refused(
+            parameters,
+            "if (V(p,n) > 0) begin case (mode) 0: x = 1; 1: x = 2; endcase end
+             else x = 4; I(p,n) <+ x;",
+            "x",
+        );
+    }
+}
+
+#[test]
+fn equal_and_not_equal_are_complementary() {
+    for value in ["V(p,n)", "(V(p,n) - 2.0) / (V(p,n) - 2.0)"] {
+        let analog = format!("x = {value}; if (x == 1.0) y = 1; if (1.0 != x) y = 2; I(p,n) <+ y;");
+        assert_eq!(current(ITEMS, &analog, 0), 2.0);
+    }
+    let analog = "if (mode == 1) I(p,n) <+ x; if (mode != 1) x = 2;";
+    assert_eq!(current(ITEMS, analog, 1), 0.5);
+    refused(
+        ITEMS,
+        "if (V(p,n) == 1.0) y = 1; if (V(p,n) != 2.0) y = 2; I(p,n) <+ y;",
+        "y",
+    );
+}
+
+#[test]
+fn a_case_skips_later_values_with_analog_operators_after_a_match() {
+    for first in [0, 1] {
+        let analog = format!(
+            "if (V(p,n) > 0) x = 1;
+             case (0.0)
+               {first}.0, x + ddx(V(p), V(p)): y = 1;
+               default: y = 2;
+             endcase
+             I(p,n) <+ y;"
+        );
+        if first == 0 {
+            assert_eq!(current(ITEMS, &analog, 0), 1.0);
+        } else {
+            refused(ITEMS, &analog, "x");
+        }
+    }
+    // Once the second value is reached, its conditional has eager operands.
+    refused(
+        ITEMS,
+        "if (V(p,n) > 0) x = 1;
+         case (0.0)
+           1.0, (V(p,n) > 0 ? x : ddx(V(p), V(p))): y = 1;
+           default: y = 2;
+         endcase
+         I(p,n) <+ y;",
+        "x",
+    );
+}
+
+#[test]
+fn later_loop_tests_follow_assignments_in_the_body() {
+    assert_eq!(
+        current(
+            ITEMS,
+            "flag = 0; while (flag == 0 || y > 0.0) begin y = -1; flag = flag + 1; end
+             I(p,n) <+ y;",
+            0,
+        ),
+        -1.0
+    );
+    assert_eq!(
+        current(
+            ITEMS,
+            "flag = 0; while (flag == 0 || (V(p,n) > 0 && y > 0.0)) begin
+               if (V(p,n) > 0) y = -1; flag = flag + 1;
+             end I(p,n) <+ 1.0;",
+            0,
+        ),
+        1.0
+    );
+    // A condition on a carried value can be true at the test even when it
+    // was false during the preceding execution of the body.
+    refused(
+        ITEMS,
+        "flag = 0; while (flag == 0 || y > 0.0) begin
+           if (flag != 0 || V(p,n) > 0) y = -1; flag = flag + 1;
+         end I(p,n) <+ 1.0;",
+        "y",
+    );
+}
