@@ -1581,12 +1581,13 @@ below.
 | `unsupported_operation` | an analog operator other than `ddt` and `ddx` (`limexp`, `transition`, `idt`); a noise function other than `white_noise` and `flicker_noise` (`noise_table`, `noise_table_log`); a system task other than `$strobe`, `$warning`, `$error`, `$fatal`, `$finish` and `$stop` (`$display`, `$info`); a system function other than `$temperature`, `$vt`, `$mfactor`, `$simparam`, `$param_given` and `$port_connected`; a reduction operator, an arithmetic shift or a case equality in an analog expression; a `time` or `realtime` parameter; `ddt` in a conditional whose condition can change; a `ddx` with respect to a branch flow, or of a real remainder; a net of a discrete discipline | `'limexp' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt`; `ddx with respect to the branch flow I(a, b) is not supported: a flow is not an input of the graph, so there is no derivative with respect to one; differentiate with respect to the potential of a net, as V(a) (LRM 4.5.6)` |
 | `implicit_equation` | a flow read in an expression (`I(a, b)`, `flow(a, b)`) where nothing contributes to the branch anywhere, a probe; a port probe `I(<p>)` and a port branch's flow; a source type that switches between potential and flow, or to or from a short, under a condition that can change during the simulation; a zero potential contribution to ground whose flow nothing reads; a circular dependency between flow source equations | `a flow such as I(a, b) cannot be read in an expression: nothing contributes to the branch anywhere in the module, so it is a probe whose flow the circuit determines, and that needs an implicit equation`; `the branch changes between a potential and a flow source under a condition that can change during the simulation: the switch must be decided when the instance binds` |
 
-The circuit determines a probe's flow (5.4.2.1). The resistor of the LRM,
-`V(path) <+ r * I(path)`, therefore produces two
-diagnostics here, a potential contribution and the read of a potential
-source's flow; the resistor of this repository's fixture,
-`I(res) <+ V(res) / r`, is the form the stage lowers. A run reports the same problem at the same
-place once, keeps the invocation chain for every distinct macro expansion
+The circuit determines a probe's flow (5.4.2.1), and a probe is refused.
+The flow of a potential source is not a probe: the resistor of the LRM,
+`V(path) <+ r * I(path)`, lowers, its flow an unknown of the circuit
+(`Model::unknowns`), and so does the flow source of this repository's
+resistor fixture, `I(res) <+ V(res) / r`, which adds no unknown.
+
+A run reports the same problem at the same place once, keeps the invocation chain for every distinct macro expansion
 at that place and stops at 100 distinct diagnostics.
 
 ### The generated devices
