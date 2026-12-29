@@ -405,8 +405,7 @@ which sits in `mosvar/`):
 V=<IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a
 cargo run -p capsaicin-verilog-a --example resolve -- \
   -I $V/r3_cmc -I $V/mosvar $V/r3_cmc/r3_cmc.va
-cargo run -p capsaicin-verilog-a --example emit -- \
-  -I $V/mosvar --module mosvar $V/mosvar/mosvar.va >mosvar.rs
+tools/oracle/sg13-passives
 ```
 
 | File | Diagnostics | What | Kind |
@@ -425,11 +424,22 @@ two contributions that fix a branch potential in R3_CMC, at lines 753 and
 `V(b_re2)`), and MOSVAR's flow read lowers. With both changes, the `emit`
 example reports no diagnostic for either file at the same revision.
 
-With R3_CMC's four `$simparam` defaults replaced by their fallbacks in a
-scratch copy, its block's operating points at 1 V agreed with the pinned
-ngspice running openvaf-r's build of the same copy to 5 parts in 1e9, in
-both modes of the end resistances. That comparison was made before #564 was
-merged, and it is not committed, as the sources are not.
+Run `tools/oracle/sg13-passives` to reproduce the differential checks on
+the original sources. The `rsil`, `rhigh` and `rppd` decks use the
+`res_typ` cards. A second `rhigh` selects the alternative contact
+equations at the same geometry. The 27 °C self-heated `rhigh` at 0.1 V
+with three copies rises 0.232 K. The varactor deck uses the MOSVAR
+card from `sg13g2_svaricaphv_mod.lib` with typical process multipliers,
+and places a single compact device. The wrapper also contains passives
+and a diode outside this comparison.
+
+On an Intel Core Ultra 7 155H, Linux x86-64, one simulation thread,
+ngspice 47 and openvaf-r v24.0.2mob, the maximum errors were
+4.34e-18 A in resistor current, 7.58e-29 F in varactor capacitance
+and 1.64e-10 A in ramp current. The corresponding absolute/relative
+allowances were 1e-15 A / 1e-9, 1e-28 F / 1e-9 and 1e-12 A / 5e-4.
+The other observables and the rule for combining the allowances are in
+[the R3_CMC and MOSVAR comparison](verilog-a.md#r3_cmc-and-mosvar).
 
 ## 7. Deck-level features
 

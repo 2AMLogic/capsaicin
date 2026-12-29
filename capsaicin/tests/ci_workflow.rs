@@ -423,16 +423,24 @@ fn only_unquoted_pipes_join_commands_into_one_pipeline() {
 /// within a folded YAML scalar.
 fn first_run_match(steps: &[&Yaml], fragments: &[&str]) -> Option<RunPosition> {
     let (anchor, required) = fragments.split_first()?;
+    first_run_position(steps, |command| {
+        command
+            .find(anchor)
+            .filter(|_| required.iter().all(|part| command.contains(part)))
+    })
+}
+
+fn first_run_position(
+    steps: &[&Yaml],
+    matching_offset: impl Fn(&str) -> Option<usize>,
+) -> Option<RunPosition> {
     for (step, yaml) in steps.iter().enumerate() {
         let Some(script) = text(yaml.get("run")) else {
             continue;
         };
         for (line, source) in script.lines().enumerate() {
             for (start, command) in command_parts(source, true) {
-                if let Some(offset) = command
-                    .find(anchor)
-                    .filter(|_| required.iter().all(|part| command.contains(part)))
-                {
+                if let Some(offset) = matching_offset(command) {
                     return Some(RunPosition {
                         step,
                         line,
@@ -1661,6 +1669,7 @@ fn vendored_trees_hold_no_rust() {
 
 const ORACLE_MODELS: &str = "tools/oracle/osdi";
 const ORACLE_MODELS_TEST: &str = "tools/oracle/test-osdi.sh";
+const PSP_MATRIX: &str = "tools/oracle/psp-matrix";
 const PSP_DEVICE_CHECK: &str = "tools/oracle/psp-device --check";
 
 /// Checks that the job of `oracle.yml` that runs the PSP and BSIM-CMG decks
@@ -1668,7 +1677,7 @@ const PSP_DEVICE_CHECK: &str = "tools/oracle/psp-device --check";
 /// oracle and then its models, and only then runs the deck tests, on the
 /// x86-64 image alone; and that the PSP block, which the pinned toolchain
 /// compiles, is generated and compared once the oracle has confirmed the
-/// expected file, or names the first line that drifts.
+/// expected deck and matrix files, or names the first line that drifts.
 fn check_models_job(name: &str, job: &Yaml) -> Result<(), String> {
     let steps = job_steps(job);
     let needs = job.get("needs");
@@ -1689,6 +1698,8 @@ fn check_models_job(name: &str, job: &Yaml) -> Result<(), String> {
         .ok_or_else(|| format!("{name} does not provide the pinned models"))?;
     let run = first_run_match(&steps, &[ORACLE_MODELS_TEST])
         .ok_or_else(|| format!("{name} does not run the deck tests"))?;
+    let matrix = first_run_position(&steps, |command| (command == PSP_MATRIX).then_some(0))
+        .ok_or_else(|| format!("{name} does not compare the PSP matrix with its expected file"))?;
     let toolchain = first_run_match(&steps, &[INSTALL_TOOLCHAIN]).ok_or_else(|| {
         format!("{name} does not install the toolchain that compiles the PSP block")
     })?;
@@ -1707,23 +1718,28 @@ fn check_models_job(name: &str, job: &Yaml) -> Result<(), String> {
             "{name} provides the models at {models_at}, before the oracle is provided at {provide_at}"
         ));
     }
-    if models > run {
-        let (run_at, models_at) = run.locations(models);
-        return Err(format!(
-            "{name} runs the deck tests at {run_at}, before the models are provided at {models_at}"
-        ));
-    }
     if toolchain > block {
         let (block_at, toolchain_at) = block.locations(toolchain);
         return Err(format!(
             "{name} installs the toolchain at {toolchain_at}, after the PSP block is generated at {block_at}"
         ));
     }
-    if run > block {
-        let (block_at, run_at) = block.locations(run);
-        return Err(format!(
-            "{name} compares the PSP block at {block_at}, before the oracle confirmed the expected file at {run_at}"
-        ));
+    for (check, label, fixture) in [
+        (run, "the deck tests", "the expected file"),
+        (matrix, "the PSP matrix", "the expected matrix"),
+    ] {
+        if models > check {
+            let (check_at, models_at) = check.locations(models);
+            return Err(format!(
+                "{name} runs {label} at {check_at}, before the models are provided at {models_at}"
+            ));
+        }
+        if check > block {
+            let (block_at, check_at) = block.locations(check);
+            return Err(format!(
+                "{name} compares the PSP block at {block_at}, before the oracle confirmed {fixture} at {check_at}"
+            ));
+        }
     }
     Ok(())
 }
@@ -1739,9 +1755,26 @@ fn psp_and_bsimcmg_decks_run_under_the_pinned_oracle_and_its_models() {
     }
 }
 
+#[test]
+fn sg13_passives_run_in_the_models_job_with_its_toolchain() {
+    let Some(workflow) = repo_workflow(ORACLE_WORKFLOW) else {
+        return;
+    };
+    let job = field(workflow, &["jobs", MODELS_JOB]).expect("no models job");
+    let steps = job_steps(job);
+    let install = first_run_match(&steps, &[INSTALL_TOOLCHAIN]).expect("no Rust toolchain");
+    let compare = first_run_match(&steps, &["tools/oracle/sg13-passives"])
+        .expect("no SG13G2 resistor and varactor comparison");
+    assert!(
+        install < compare,
+        "install the toolchain before emitting the blocks"
+    );
+}
+
 const MODELS_HEADER: &str = "    needs: oracle\n    runs-on: ubuntu-24.04\n";
 const PROVIDE_MODELS: &str = "      - run: tools/oracle/osdi --version";
 const MODELS_DECKS: &str = "      - run: tools/oracle/test-osdi.sh";
+const MATRIX_DECK: &str = "      - run: tools/oracle/psp-matrix";
 const INSTALL_TOOL: &str = "      - run: rustup toolchain install";
 const PSP_BLOCK: &str = "      - run: tools/oracle/psp-device --check";
 
@@ -1758,6 +1791,7 @@ fn model_decks_require_the_shared_oracle_build_on_x86_64() {
         PROVIDE_ORACLE,
         PROVIDE_MODELS,
         MODELS_DECKS,
+        MATRIX_DECK,
         INSTALL_TOOL,
         PSP_BLOCK,
     ];
@@ -1771,21 +1805,28 @@ fn model_decks_require_the_shared_oracle_build_on_x86_64() {
     // The block generated before the toolchain is there, and before the
     // oracle confirmed the expected file it is held to.
     let mut uncompiled = steps;
-    uncompiled.swap(5, 6);
+    uncompiled.swap(6, 7);
     let mut premature = steps;
-    premature.swap(4, 6);
-    premature.swap(4, 5);
-    let no_block = [steps[0], steps[1], steps[2], steps[3], steps[4], steps[5]];
-    let no_toolchain = [steps[0], steps[1], steps[2], steps[3], steps[4], steps[6]];
+    premature[4..].rotate_left(1);
+    let mut premature_matrix = steps;
+    premature_matrix[5..].rotate_left(1);
+    let no_block = &steps[..7];
+    let no_toolchain = [&steps[..6], &steps[7..]].concat();
+    let no_matrix = [&steps[..5], &steps[6..]].concat();
+    let mut recording = steps;
+    recording[5] = "      - run: tools/oracle/psp-matrix --record";
     for (header, steps, drift) in [
         ("    runs-on: ubuntu-24.04\n", &steps[..], "does not wait for the oracle job, so it shares none of its build".into()),
         ("    needs: oracle\n    runs-on: ubuntu-24.04-arm\n", &steps[..], "runs off the x86-64 image, and the model compiler publishes no Linux arm64 binary".into()),
         (MODELS_HEADER, &own_steps[..], format!("keys the oracle cache `{own_key}`, so it shares no build with the oracle job: `{ORACLE_CACHE_KEY}`")),
         (MODELS_HEADER, &reversed[..], "runs the deck tests at step 4, line 1, before the models are provided at step 5, line 1".into()),
-        (MODELS_HEADER, &uncompiled[..], "installs the toolchain at step 7, line 1, after the PSP block is generated at step 6, line 1".into()),
-        (MODELS_HEADER, &premature[..], "compares the PSP block at step 6, line 1, before the oracle confirmed the expected file at step 7, line 1".into()),
-        (MODELS_HEADER, &no_block[..], "does not generate and compare the PSP block".into()),
+        (MODELS_HEADER, &uncompiled[..], "installs the toolchain at step 8, line 1, after the PSP block is generated at step 7, line 1".into()),
+        (MODELS_HEADER, &premature[..], "compares the PSP block at step 7, line 1, before the oracle confirmed the expected file at step 8, line 1".into()),
+        (MODELS_HEADER, &premature_matrix[..], "compares the PSP block at step 7, line 1, before the oracle confirmed the expected matrix at step 8, line 1".into()),
+        (MODELS_HEADER, no_block, "does not generate and compare the PSP block".into()),
         (MODELS_HEADER, &no_toolchain[..], "does not install the toolchain that compiles the PSP block".into()),
+        (MODELS_HEADER, &no_matrix[..], "does not compare the PSP matrix with its expected file".into()),
+        (MODELS_HEADER, &recording[..], "does not compare the PSP matrix with its expected file".into()),
     ] {
         assert_eq!(deck_job_of(header, steps), Err(format!("{ORACLE_WORKFLOW} {drift}")));
     }
@@ -1806,6 +1847,7 @@ fn folded_deck_commands_must_provide_the_oracle_and_models_first() {
             provide,
             models,
             ORACLE_MODELS_TEST,
+            PSP_MATRIX,
             INSTALL_TOOLCHAIN,
             PSP_DEVICE_CHECK
         ]),
@@ -1829,6 +1871,7 @@ fn folded_deck_commands_must_provide_the_oracle_and_models_first() {
                 models,
                 provide,
                 ORACLE_MODELS_TEST,
+                PSP_MATRIX,
                 INSTALL_TOOLCHAIN,
                 PSP_DEVICE_CHECK,
             ],
@@ -1839,6 +1882,7 @@ fn folded_deck_commands_must_provide_the_oracle_and_models_first() {
                 provide,
                 ORACLE_MODELS_TEST,
                 models,
+                PSP_MATRIX,
                 INSTALL_TOOLCHAIN,
                 PSP_DEVICE_CHECK,
             ],
@@ -1849,6 +1893,7 @@ fn folded_deck_commands_must_provide_the_oracle_and_models_first() {
                 provide,
                 models,
                 ORACLE_MODELS_TEST,
+                PSP_MATRIX,
                 PSP_DEVICE_CHECK,
                 INSTALL_TOOLCHAIN,
             ],
@@ -1858,6 +1903,7 @@ fn folded_deck_commands_must_provide_the_oracle_and_models_first() {
             [
                 provide,
                 models,
+                PSP_MATRIX,
                 INSTALL_TOOLCHAIN,
                 PSP_DEVICE_CHECK,
                 ORACLE_MODELS_TEST,

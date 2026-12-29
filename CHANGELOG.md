@@ -15,6 +15,12 @@ changed, and why it matters. The format is set out in
   matches these types: `Block` gains `evaluate_dynamic`, `Charges` carries
   `IntegralState`, the graph's `Input` gains `Dynamic` and `Model` gains
   `integrals`.
+- `tools/oracle/sg13-passives` checks the generated SG13G2 resistor and
+  MOS varactor blocks against pinned ngspice, including resistor
+  self-heating, varactor admittance and ramp current (#588).
+- `tools/oracle/psp-matrix` records terminal currents, conductances and
+  capacitances at 480 PSP operating points. `tools/oracle/psp-device`
+  compares the generated block with those measurements (#576).
 - The BSIM4 DC core reports the source and drain junction currents and
   conductances (`ibs`, `ibd`, `gbs`, `gbd`) for `diomod` 0, 1 and 2,
   including trap-assisted tunnelling, and solves them with the terminal

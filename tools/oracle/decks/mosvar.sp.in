@@ -1,0 +1,18 @@
+SG13G2 MOSVAR single device, biased well contact and AC gate drive
+Vdrive g 0 DC @BIAS@ AC 1
+Vwell bi 0 0.01
+Ndevice g bi 0 dut @INSTANCE@
+.model dut mosvar @MODEL@
+.temp @TEMP@
+.options reltol=1e-10 vntol=1e-12 abstol=1e-16
+.control
+pre_osdi ../mosvar.osdi
+set numdgt=16
+set wr_singlescale
+op
+wrdata dc.txt i(vdrive) i(vwell)
+ac dec 1 1meg 10g
+wrdata ac.txt real(-i(vdrive)) imag(-i(vdrive))
+quit
+.endc
+.end

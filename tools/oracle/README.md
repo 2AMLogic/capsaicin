@@ -47,7 +47,7 @@ tools above read `--version-full`.
 
 ## The pin
 
-[`ngspice.lock`](ngspice.lock) is the one file a change of ngspice touches.
+[`ngspice.lock`](ngspice.lock) selects the ngspice release for every build.
 It does not name the release. It names a commit of the
 [`2AMLogic/pdks`](https://github.com/2AMLogic/pdks) repository, whose
 `tools/versions.lock` at that commit holds `NGSPICE_VERSION`, `NGSPICE_URL`
@@ -108,10 +108,10 @@ and the script, so a change to either builds once; then it runs
 The workflow's second job runs the PSP and BSIM-CMG decks
 ([below](#psp-and-bsim-cmg)). It waits for the first, restores the build the
 first has saved, provides the models with `tools/oracle/osdi --version` and
-runs `tools/oracle/test-osdi.sh`, on x86-64 only: the pinned model compiler
-publishes no Linux arm64 binary. The models are installed in that job on
-every run, not cached, since they take under a minute to compile. The job
-then installs the toolchain and runs `tools/oracle/psp-device --check`
+runs `tools/oracle/test-osdi.sh` and `tools/oracle/psp-matrix` on x86-64 only
+because the pinned model compiler publishes no Linux arm64 binary. The job
+installs the models on every run because they take under a minute to compile.
+Then it installs the toolchain and runs `tools/oracle/psp-device --check`
 ([below](#the-psp-block)), once the oracle has confirmed the expected file
 the block is held to. `capsaicin/tests/ci_workflow.rs` holds the job to the
 order of those steps and to the cache it shares.
@@ -144,8 +144,9 @@ test, independently of the script) and the configure options from
 `ngspice.lock`; `--path` names an executable that reports the same version;
 the pin is enforced (a binary reporting another version, a source with
 another checksum, a branch name as `PDKS_REF` and a foreign install
-directory are each refused); the oracle ignores `.spiceinit`; and the pin is
-named in exactly one file, with the version number in no doc or config.
+directory are each refused); the oracle ignores `.spiceinit`; and only the
+lock file configures the pin. Configuration reads the release from that pin.
+Recorded measurements can include both in their provenance.
 `capsaicin/tests/ci_workflow.rs` holds the device-oracle workflow to that
 pin: it writes no commit of its own and reads the pdks commit from
 `ngspice.lock`. It also checks that the workflow's `device-oracle/**` path
@@ -313,6 +314,9 @@ crate is written into a new directory of the run's own under
 `CAPSAICIN_ORACLE_HOME`, which must lie outside the repository, and removed
 after the run.
 
+It also holds the block to the currents, conductances and capacitances of
+the [PSP matrix](#the-psp-matrix).
+
 ```sh
 tools/oracle/psp-device            # generate, compile and compare
 tools/oracle/psp-device --check    # and first check the command's own contract
@@ -351,7 +355,43 @@ compiled against the crate: the fifteen currents of
 in its charge conservation, its derivatives against finite differences and
 its lanes against single instances. Each check prints the largest difference
 it saw; [`docs/verilog-a.md`](../../docs/verilog-a.md) records one run.
+`matrix.rs` beside it holds the block to
+[`expected/psp103-matrix.txt`](expected/psp103-matrix.txt).
 Nothing is timed, so the comparison makes no speed claim.
+
+## SG13G2 resistor and varactor blocks
+
+Run `tools/oracle/sg13-passives` from the repository root on a platform
+supported by the pinned compiler. It needs Python 3.10 or newer, Git,
+Cargo and rustfmt. It fetches the IHP revision from `osdi.lock`, gets
+the compiler from `osdi --compiler` and the simulator from
+`ngspice --path`. It compares live results with
+[the reference table](expected/sg13-passives.tsv).
+
+- `--keep` prints the directory under `CAPSAICIN_ORACLE_HOME` containing
+  both compiled OSDI models, the generated Rust crate, expanded numeric
+  cards and evaluated decks.
+- `--pdk PATH` reads an existing IHP checkout. Its HEAD must match the
+  pinned commit. Each input file, including the headers and card files,
+  must match its Git blob before either compiler runs. Only verified
+  files enter the compilation directory.
+- `--record` refreshes the reference table after the block comparison
+  and the perturbation check pass.
+
+The x86-64 `models` job runs the default command. The resistor decks
+check current, differential conductance and temperature rise. The MOSVAR
+decks check DC source currents, complex admittance, capacitance and a
+Gear-2 voltage ramp. Both blocks also undergo a bitwise comparison of a
+mixed multi-instance evaluation with its singleton evaluations.
+
+| Measurement on 2026-12-29 | Host | Simulation threads | ngspice | openvaf-r |
+|---|---|---:|---:|---|
+| `tools/oracle/sg13-passives` | Intel Core Ultra 7 155H, Linux x86-64 | 1 | 47 | v24.0.2mob |
+
+The maximum resistor conductance error was 5.56e-17 S (allowance 1e-14 S
+plus 1e-9 relative). The maximum MOSVAR ramp error was 1.64e-10 A
+(1e-12 A plus 5e-4 relative). The full results table includes the AC
+components and capacitance. [Measured errors and tolerances](../../docs/verilog-a.md#r3_cmc-and-mosvar).
 
 ## Licence
 
@@ -363,9 +403,9 @@ repository ([`CONTRIBUTING.md`](../../CONTRIBUTING.md)).
 The compiler `tools/oracle/osdi` runs is copyleft, and
 [`CONTRIBUTING.md`](../../CONTRIBUTING.md) allows running such a program:
 "a model compiler is a tool, not a dependency". It is fetched at its pinned
-release, run to produce the two models on the host that runs the oracle,
+release, run to produce the models on the host that runs the oracle,
 and never committed. No build of `capsaicin` links it or loads an `.osdi`
-file, and the simulator loads none at run time. The two models are compiled
+file, and the simulator loads none at run time. The models are compiled
 from their authors' sources, under the statements in their headers, and the
 compiled libraries are test-only tooling under the same statements. The
 sources, their licences and what may be opened of each are registered in
@@ -375,3 +415,24 @@ The block [`psp-device`](psp-device) writes is derived from the PSP source
 in the same way, as compiled code is derived from its source: it is written
 outside the repository, carries the source's notices in its header and is
 never committed. `--check` fails on a tracked copy.
+
+## The PSP matrix
+
+[`psp-matrix`](psp-matrix) records what the oracle gives for PSP over two
+polarities, two cards, five geometries, three temperatures and eight biases:
+the DC current of each port, and the port conductances and capacitances from
+AC analysis. It writes [`decks/psp103-matrix.sp.in`](decks/psp103-matrix.sp.in)
+and [`expected/psp103-matrix.txt`](expected/psp103-matrix.txt), whose header
+records the oracle, compiler and PSP versions. The matrix reader uses the
+Python 3 standard library. It requires one finite reading for every requested
+DC source and one finite complex reading for every requested AC source at
+each bias and temperature. Recording replaces the fixture after those checks
+and the comparison tests pass.
+
+```sh
+tools/oracle/psp-matrix            # the committed deck, run and checked
+tools/oracle/psp-matrix --record   # rewrite the deck and the expected file
+```
+
+The observables, the ranges and the tolerances are described in
+[`docs/verilog-a.md`](../../docs/verilog-a.md), "The PSP block".

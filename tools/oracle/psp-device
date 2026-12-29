@@ -31,10 +31,11 @@
 # the configuration the command writes, so no rustfmt.toml above the
 # working directory changes the output.
 #
-# The comparison is tests/psp_block/compare.rs of
-# capsaicin-verilog-a-devices, compiled against the crate: the deck
-# tools/oracle/decks/psp103.sp.in against tools/oracle/expected/psp103.txt,
-# and the block held to itself. CI runs --check in
+# The comparisons are tests/psp_block/ of capsaicin-verilog-a-devices,
+# compiled against the crate: compare.rs holds the block to the deck
+# tools/oracle/decks/psp103.sp.in and to itself, and matrix.rs to the currents,
+# conductances and capacitances of tools/oracle/expected/psp103-matrix.txt,
+# which tools/oracle/psp-matrix records from the oracle. CI runs --check in
 # .github/workflows/oracle.yml.
 #
 #   CAPSAICIN_ORACLE_HOME   where the crate is written (default ~/.cache/capsaicin/oracle)
@@ -48,7 +49,7 @@ PIN_FILE=$SELF_DIR/osdi.lock
 MODULE=PSP103VA
 COMMAND=tools/oracle/psp-device
 ORACLE_HOME=${CAPSAICIN_ORACLE_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/capsaicin/oracle}
-COMPARE=$ROOT/capsaicin-verilog-a-devices/tests/psp_block/compare.rs
+COMPARE=$ROOT/capsaicin-verilog-a-devices/tests/psp_block
 
 die() { printf 'psp-device: %s\n' "$*" >&2; exit 1; }
 log() { printf 'psp-device: %s\n' "$*" >&2; }
@@ -118,7 +119,7 @@ statement() {
 write_crate() {
   mkdir -p "$ORACLE_HOME"
   CRATE=$(mktemp -d "$ORACLE_HOME/psp-device.XXXXXX")
-  mkdir -p "$CRATE/src" "$CRATE/tests"
+  mkdir -p "$CRATE/src" "$CRATE/tests/common"
   # rustfmt's defaults, stated by a file so that no configuration found
   # above the working directory applies.
   : >"$CRATE/rustfmt.toml"
@@ -145,7 +146,8 @@ EOF
   # The dependency versions are the repository's own.
   cp "$ROOT/Cargo.lock" "$CRATE/Cargo.lock"
   printf 'pub mod psp103va;\npub use capsaicin_verilog_a_devices::support;\n' >"$CRATE/src/lib.rs"
-  cp "$COMPARE" "$CRATE/tests/compare.rs"
+  cp "$COMPARE/compare.rs" "$COMPARE/matrix.rs" "$CRATE/tests/"
+  cp "$COMPARE/common.rs" "$CRATE/tests/common/mod.rs"
 }
 
 # compare: build the crate and run the comparison, printing what each check
@@ -155,7 +157,7 @@ compare() {
     cd "$CRATE"
     export CARGO_TARGET_DIR="$CRATE/target" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
     export CAPSAICIN_PSP_REPO="$ROOT"
-    cargo test --test compare -- --nocapture
+    cargo test --test compare --test matrix -- --nocapture
   )
 }
 
@@ -169,7 +171,7 @@ for argument in "$@"; do
     *) usage >&2; die "unknown argument '$argument'" ;;
   esac
 done
-[ -f "$COMPARE" ] || die "$COMPARE is missing"
+[ -f "$COMPARE/matrix.rs" ] || die "$COMPARE/matrix.rs is missing"
 command -v cargo >/dev/null 2>&1 || die "cargo is not on PATH: https://rustup.rs"
 command -v rustfmt >/dev/null 2>&1 || die "rustfmt is not on PATH: rustup component add rustfmt"
 
