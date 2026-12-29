@@ -97,7 +97,7 @@ fn pairs(text: &str) -> Vec<(String, String)> {
 }
 
 /// The text after `.model <name> d` when `line` is that card.
-fn card<'a>(line: &'a str) -> Option<(String, &'a str)> {
+fn card(line: &str) -> Option<(String, &str)> {
     let (keyword, rest) = line.split_once(char::is_whitespace)?;
     if !keyword.eq_ignore_ascii_case(".model") {
         return None;
