@@ -40,6 +40,10 @@ changed, and why it matters. The format is set out in
   reverse operation down to a drain bias of -10 V, where the drain junction
   conducts behind the wrapper's resistors. The comparison stopped at -0.5 V
   before (#120).
+- The BSIM4 substrate-resistance networks, classic and scalable, are compared
+  with ngspice while the body junctions conduct, at a forward body bias and in
+  reverse operation of 0.5 V, at 27, 125 and -40 °C. The synthetic decks
+  stopped at 0.35 V and held no junction current (#120).
 - Sixteen cold and hot sky130 decks that had reduced a forward body or reversed
   drain bias to 0.35 V are compared with ngspice at 0.5 V, junction currents and
   conductances included, and the 16 V n-channel FET is compared at a drain bias
