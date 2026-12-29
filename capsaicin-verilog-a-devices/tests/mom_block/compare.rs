@@ -15,7 +15,8 @@
 //!   `gmin` across its current branches. DC and AC therefore solve at
 //!   `gmin = 0`. `TransientAnalysis` takes no `gmin` and uses 1e-12 S, the
 //!   size of the models' own DC anchors, so the transient runs each block
-//!   inside `NoGmin`, which hands it zero.
+//!   inside `NoGmin`, which hands it zero. The wrapper hides that difference
+//!   from this comparison; issue #586 tracks removing it.
 //! - **DC** is within `DC_RELTOL` of each current plus `DC_ABSTOL`, **AC**
 //!   within `AC_RELTOL` of each complex current's magnitude. Both allowances
 //!   are for the roundoff of an ampere-scale conductance in series with

@@ -4712,7 +4712,7 @@ fn a_negative_resistance_on_a_checked_card_is_clamped_at_the_geometry_set_up_las
             ]),
             "{deck}"
         );
-        let rows = expected(&path.with_extension("expected"));
+        let rows = expected(&expected_text(&path.with_extension("expected")));
         let value = |instance: &str, parameter: &str| {
             let (_, got, want) = rows
                 .iter()
