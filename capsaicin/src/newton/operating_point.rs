@@ -43,7 +43,7 @@ use std::fmt;
 
 use crate::mna::{Assembly, Complex, Matrix, GROUND, NO_SLOT};
 
-use super::block::{gather, predict_currents, Block, Charges, Linearized, Placed};
+use super::block::{gather, predict_currents, rounding_floor, Block, Charges, Linearized, Placed};
 use super::schedule::{GminSchedule, SourceSchedule};
 use super::solver::{DenseLu, LinearSolver, Singular};
 use super::tolerance::within;
@@ -351,6 +351,11 @@ struct Group<'a> {
     expansion: Vec<f64>,
     /// Currents the last linearisation predicts at the candidate solution.
     predicted: Vec<f64>,
+    /// The absolute tolerance on every current: `[terminal][instance]`.
+    absolute: Vec<f64>,
+    /// The time integrals among those currents, as their index in
+    /// `absolute` and the tolerance on the integrand.
+    integrals: Vec<(usize, f64)>,
     output: Linearized,
 }
 
@@ -548,6 +553,8 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             present: vec![0.0; lanes * block.terminals()],
             expansion: vec![0.0; lanes * block.terminals()],
             predicted: vec![0.0; lanes * block.terminals()],
+            absolute: vec![self.options.abstol; lanes * block.terminals()],
+            integrals: Vec::new(),
             output: Linearized::new(block.terminals(), lanes),
         });
         Ok(())
@@ -585,6 +592,22 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                 group.placed.lanes,
                 &mut group.expansion,
             );
+            // The tolerances of the time integrals are constants of the
+            // instances, which the charge evaluation states.
+            if group.placed.block.has_charge() {
+                let (terminals, lanes) = (group.placed.terminals, group.placed.lanes);
+                let mut charges = Charges::new(terminals, lanes);
+                (group.placed.block).evaluate_charge(&group.expansion, &mut charges);
+                group.integrals.clear();
+                for terminal in 0..terminals {
+                    for lane in 0..lanes {
+                        if let Some(state) = charges.integral(terminal, lane) {
+                            let tolerance = state.tolerance.unwrap_or(self.options.abstol);
+                            group.integrals.push((terminal * lanes + lane, tolerance));
+                        }
+                    }
+                }
+            }
         }
         let mut check_currents = false;
         for _ in 0..self.options.max_iterations {
@@ -660,7 +683,8 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                     &group.present,
                     &group.expansion,
                     &mut group.predicted,
-                    &self.options,
+                    self.options.reltol,
+                    &group.absolute,
                 );
             }
             // The solution's voltages, limited where a limiter applied, are
@@ -677,6 +701,11 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                 }
             }
 
+            for &(at, tolerance) in &group.integrals {
+                let floor = rounding_floor(&group.output, &group.expansion, at / lanes, at % lanes);
+                group.absolute[at] = tolerance + floor;
+            }
+
             let output = &group.output;
             for lane in 0..lanes {
                 for row in 0..terminals {
@@ -685,7 +714,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                             output.current(row, lane),
                             group.predicted[row * lanes + lane],
                             self.options.reltol,
-                            self.options.abstol,
+                            group.absolute[row * lanes + lane],
                         );
                     }
                     let node = group.placed.node(lane, row);
@@ -774,8 +803,8 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
     }
 
     /// The small-signal model of every block at the solution: each is
-    /// evaluated once more at the solution voltages, its resistive part
-    /// with [`Options::gmin`] and its charge, into the conductances and
+    /// evaluated once more at the solution voltages, its time-dependent
+    /// resistive part ([`Block::evaluate_dynamic`]) with [`Options::gmin`] and its charge, into the conductances and
     /// capacitances of its instances. `None` unless the solution
     /// converged.
     pub(crate) fn small_signal(&self) -> Option<SmallSignal> {
@@ -788,7 +817,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             let mut v = vec![0.0; lanes * terminals];
             gather(&self.x, &group.placed.nodes, terminals, lanes, &mut v);
             let mut output = Linearized::new(terminals, lanes);
-            (group.placed.block).evaluate(&v, self.options.gmin, &mut output);
+            (group.placed.block).evaluate_dynamic(&v, self.options.gmin, &mut output);
             let mut charges = Charges::new(terminals, lanes);
             (group.placed.block).evaluate_charge(&v, &mut charges);
             small_signal
@@ -800,9 +829,14 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                         small_signal
                             .conductance
                             .push(output.conductance(row, col, lane));
-                        small_signal
-                            .capacitance
-                            .push(charges.capacitance(row, col, lane));
+                        // A held integral has no time derivative in
+                        // its equation.
+                        let held = charges.integral(row, lane).is_some_and(|s| s.held);
+                        small_signal.capacitance.push(if held {
+                            0.0
+                        } else {
+                            charges.capacitance(row, col, lane)
+                        });
                     }
                 }
             }

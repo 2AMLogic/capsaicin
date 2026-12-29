@@ -8,6 +8,13 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- The Verilog-A time integral `idt`, in all its forms: an initial condition,
+  a reset, and an absolute tolerance or a nature. Generated blocks solve it at
+  the operating point, linearize it for AC and integrate it in a transient.
+  SG13G2's non-quasi-static PSP needs it (#578). For code that implements or
+  matches these types: `Block` gains `evaluate_dynamic`, `Charges` carries
+  `IntegralState`, the graph's `Input` gains `Dynamic` and `Model` gains
+  `integrals`.
 - A Verilog-A variable that accumulates from one evaluation to the next,
   but whose retained value nothing observes, now lowers. BSIM-CMG 107.0.0
   no longer gives any diagnostic from the front end (#567).

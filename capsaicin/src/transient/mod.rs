@@ -113,6 +113,10 @@ const SHORTEST_RESTART: f64 = 1e-9;
 /// The floor of the step, as a multiple of the time: ten machine
 /// epsilons, within round-off of the time itself.
 const FLOOR: f64 = 10.0 * f64::EPSILON;
+/// The longest step, as a fraction of the ceiling, over which a time
+/// integral's reset may engage or release. A longer step that switches one
+/// is rejected.
+const RESET_STEP: f64 = 1e-3;
 
 /// The time-integration method. Both start at order one, with backward
 /// Euler, at time zero and after every breakpoint, and rise to order two
@@ -645,6 +649,9 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     /// without nonlinear instances, whose steps solve the linear system
     /// once.
     groups: Vec<Group<'a>>,
+    /// The unknown and tolerance of every time integral of the blocks that
+    /// has a tolerance on its integrand.
+    integrals: Vec<(usize, f64)>,
     /// The right-hand side of the Newton update, `b - J x`.
     newton_rhs: Vec<f64>,
     /// The update of one Newton iteration.
@@ -906,6 +913,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             jump: None,
             half_jump: None,
             groups,
+            integrals: Vec::new(),
             newton_rhs: vec![0.0; n],
             update: vec![0.0; n],
             newton_options,
@@ -1167,8 +1175,17 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         if let Some(reason) = self.solve_step(t_new, true, &coefficients, StepStart::Accepted)? {
             return self.reject(t, proposal, h, 0.0, Failure::Newton(reason));
         }
-        let (estimate, worst) = if predicted {
-            self.error(coefficients.error_factor)
+        // A reset that engages or releases is a corner no source announces.
+        // Close in on it by shorter steps, then take it as a breakpoint: the
+        // error estimate measures a jump that does not shrink with the step.
+        let switched = self.switches();
+        if switched && h > self.max_step * RESET_STEP && h > FLOOR * t {
+            return self.reject(t, proposal, h, 0.0, Failure::Error(None));
+        }
+        let (estimate, worst) = if switched {
+            (0.0, None)
+        } else if predicted {
+            self.error(coefficients.error_factor, h)
         } else {
             match self.halving_error(t_new, &coefficients)? {
                 StepCheck::Estimate(error) => error,
@@ -1203,7 +1220,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 self.cross_jump_blocks(t_new)?;
             }
         }
-        self.commit(t_new, h, (landed && breakpoint) || jumped, jumped, ratio);
+        let restart = (landed && breakpoint) || jumped || switched;
+        self.commit(t_new, h, restart, jumped, ratio);
         self.flat_before = jumped;
         if jumped && self.groups.is_empty() {
             self.apply_jump();
@@ -1572,7 +1590,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                     &self.state.x,
                     &self.predicted,
                     self.tran.vntol,
-                    h * self.tran.abstol,
+                    self.tran.abstol,
+                    h,
                 )
             });
         for (old, whole, halves, absolute, unknown) in capacitors.chain(inductors).chain(charges) {
@@ -1706,17 +1725,20 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
 
     /// The error estimate `E`, the weighted RMS norm of the correction
     /// scaled by `factor`, and the unknown with the largest share.
-    fn error(&self, factor: f64) -> (f64, Option<usize>) {
+    fn error(&self, factor: f64, h: f64) -> (f64, Option<usize>) {
         let nodes = self.assembly.node_count();
         let mut sum = 0.0;
         let mut largest = 0.0;
         let mut worst = None;
         for i in 0..self.solved.len() {
-            let weight = if i < nodes {
-                self.tran.reltol * self.state.x[i].abs() + self.tran.vntol
-            } else {
-                self.tran.reltol * self.state.x[i].abs() + self.tran.abstol
-            };
+            let weight =
+                if let Some(&(_, tolerance)) = self.integrals.iter().find(|&&(at, _)| at == i) {
+                    self.tran.reltol * self.state.x[i].abs() + h * tolerance
+                } else if i < nodes {
+                    self.tran.reltol * self.state.x[i].abs() + self.tran.vntol
+                } else {
+                    self.tran.reltol * self.state.x[i].abs() + self.tran.abstol
+                };
             let scaled = ((self.solved[i] - self.predicted[i]) / weight).abs();
             if !scaled.is_finite() {
                 return (f64::INFINITY, Some(i));

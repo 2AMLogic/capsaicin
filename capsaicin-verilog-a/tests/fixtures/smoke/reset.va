@@ -1,0 +1,15 @@
+// A smoke-test model of the time-integral operator idt (LRM 4.5.4). Written
+// for this repository: none of it is copied from a PDK or another simulator.
+`include "disciplines.va"
+
+// idt with a reset: the value is held at the initial value while rst is
+// above half a volt.
+module smoke_reset(in, rst, out);
+  inout in, rst, out;
+  electrical in, rst, out;
+  parameter real k = 1000.0 from (0:inf);
+  parameter real leak = 0.5;
+  parameter real start = 0.25;
+
+  analog I(out) <+ V(out) - idt(k * (V(in) - leak * V(out) * V(out)), start + 0.25 * V(in), V(rst) > 0.5);
+endmodule

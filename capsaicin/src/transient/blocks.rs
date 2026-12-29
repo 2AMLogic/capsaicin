@@ -20,7 +20,7 @@
 //! place. Intermediate points are staged in separate buffers.
 
 use crate::mna::NO_SLOT;
-use crate::newton::block::{gather, predict_currents, Placed};
+use crate::newton::block::{gather, predict_currents, rounding_floor, Placed};
 use crate::newton::tolerance::within;
 use crate::newton::{Options, Reason};
 use crate::solver::{FactorizeError, SparseLu};
@@ -59,6 +59,9 @@ pub(super) struct Group<'a> {
     expansion: Vec<f64>,
     /// Currents the last linearisation predicts at the candidate solution.
     predicted: Vec<f64>,
+    /// The absolute tolerance on every current of the last evaluation:
+    /// `[terminal][instance]`.
+    absolute: Vec<f64>,
     pub history: ChargeHistory,
     pub trial: Trial,
     /// The history at a midpoint or during a jump.
@@ -80,6 +83,7 @@ impl<'a> Group<'a> {
             present: vec![0.0; points],
             expansion: vec![0.0; points],
             predicted: vec![0.0; points],
+            absolute: vec![0.0; points],
             history,
             trial,
             staged_history,
@@ -95,13 +99,15 @@ impl<'a> Group<'a> {
     /// `halves` differs from `whole` as the two charges differ. Convert the
     /// voltage tolerance to coulombs with the largest terminal capacitance
     /// in the row. The integrated current tolerance supplies a floor even
-    /// where the differential capacitance vanishes.
+    /// where the differential capacitance vanishes. A time integral with a
+    /// tolerance on its integrand takes that tolerance over the step `h`.
     pub(super) fn charge_states<'s>(
         &'s self,
         before: &'s [f64],
         after: &'s [f64],
         vntol: f64,
-        current_floor: f64,
+        abstol: f64,
+        h: f64,
     ) -> impl Iterator<Item = (f64, f64, f64, f64, Option<usize>)> + 's {
         let whole = self.whole_trial.charges();
         let halves = self.trial.charges();
@@ -134,7 +140,13 @@ impl<'a> Group<'a> {
                     old,
                     new,
                     new - (q - q_half),
-                    (vntol * capacitance).max(current_floor),
+                    halves
+                        .integral(row, lane)
+                        .and_then(|state| state.tolerance)
+                        .map_or_else(
+                            || (vntol * capacitance).max(h * abstol),
+                            |tolerance| h * tolerance,
+                        ),
                     Some(node as usize),
                 ))
             })
@@ -228,7 +240,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                     &group.present,
                     &group.expansion,
                     &mut group.predicted,
-                    &self.newton_options,
+                    self.newton_options.reltol,
+                    &group.absolute,
                 );
             }
             // The solution's voltages, limited where a limiter applied, are
@@ -255,6 +268,28 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 }
             }
 
+            for lane in 0..lanes {
+                for row in 0..terminals {
+                    let at = row * lanes + lane;
+                    group.absolute[at] = match group.trial.charges().integral(row, lane) {
+                        // The two terms of an integral's equation cancel at
+                        // its solution: weigh the residual by their size.
+                        Some(state) => {
+                            state.tolerance.unwrap_or(self.newton_options.abstol)
+                                + self.newton_options.reltol
+                                    * group.trial.derivative(row, lane).abs()
+                                + rounding_floor(
+                                    group.trial.linearized(),
+                                    &group.expansion,
+                                    row,
+                                    lane,
+                                )
+                        }
+                        None => self.newton_options.abstol,
+                    };
+                }
+            }
+
             let output = group.trial.linearized();
             for lane in 0..lanes {
                 for row in 0..terminals {
@@ -263,7 +298,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                             output.current(row, lane),
                             group.predicted[row * lanes + lane],
                             self.newton_options.reltol,
-                            self.newton_options.abstol,
+                            group.absolute[row * lanes + lane],
                         );
                     }
                     let node = group.placed.node(lane, row);
@@ -454,6 +489,14 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         Ok(self.solve_update()?.is_none())
     }
 
+    /// Whether a time integral engages or releases its reset between the
+    /// accepted point and the trial.
+    pub(super) fn switches(&self) -> bool {
+        self.groups
+            .iter()
+            .any(|group| group.history.switches(&group.trial))
+    }
+
     /// Commits the endpoint trial against the history it was solved from.
     pub(super) fn accept_blocks(&mut self, jumped: bool, restart: bool) {
         for group in &mut self.groups {
@@ -474,6 +517,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// A block whose current or charge is not finite there fails the
     /// initialization.
     pub(super) fn seed_blocks(&mut self) -> Result<(), TranError> {
+        self.integrals.clear();
         for group in &mut self.groups {
             gather(
                 &self.state.x,
@@ -489,6 +533,44 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 self.newton_options.gmin,
                 &mut group.trial,
             );
+            // Without an operating point, a time integral with an initial
+            // condition starts there: its equation is `y - y0` here.
+            let mut moved = false;
+            for lane in 0..group.placed.lanes {
+                for terminal in 0..group.placed.terminals {
+                    let Some(state) = group.trial.charges().integral(terminal, lane) else {
+                        continue;
+                    };
+                    let node = group.placed.node(lane, terminal);
+                    if node == NO_SLOT {
+                        continue;
+                    }
+                    if let Some(tolerance) = state.tolerance {
+                        self.integrals.push((node as usize, tolerance));
+                    }
+                    if self.tran.uic && state.initialized {
+                        self.state.x[node as usize] -=
+                            group.trial.linearized().current(terminal, lane);
+                        moved = true;
+                    }
+                }
+            }
+            if moved {
+                gather(
+                    &self.state.x,
+                    &group.placed.nodes,
+                    group.placed.terminals,
+                    group.placed.lanes,
+                    &mut group.expansion,
+                );
+                group.history.linearize(
+                    group.placed.block,
+                    0.0,
+                    &group.expansion,
+                    self.newton_options.gmin,
+                    &mut group.trial,
+                );
+            }
             if let Some(lane) = (0..group.placed.lanes).find(|&k| !group.trial.is_finite(k)) {
                 return Err(TranError::NonConvergence {
                     time: 0.0,

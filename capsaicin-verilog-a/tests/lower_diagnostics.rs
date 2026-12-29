@@ -623,13 +623,12 @@ fn a_construct_the_lowering_does_not_read_is_an_unsupported_operation() {
     for (call, name) in [
         ("limexp(V(p, n))", "limexp"),
         ("transition(V(p, n), 0.0, 1.0, 1.0)", "transition"),
-        ("idt(V(p, n))", "idt"),
     ] {
         let source = module("", &format!("I(p, n) <+ {call};"));
         one_at(
             &source,
             call,
-            &format!("error[unsupported_operation]: '{name}' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt"),
+            &format!("error[unsupported_operation]: '{name}' is not supported: the lowering reads the mathematical functions of LRM 4.3, ddt, ddx and idt"),
         );
     }
     let source = module("", "$display(\"%g\", 1.0);");

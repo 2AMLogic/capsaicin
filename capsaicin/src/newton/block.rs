@@ -274,51 +274,93 @@ impl Linearized {
 /// part plus a companion model built from the charge and its history
 /// ([`capsaicin::transient::ChargeHistory`](crate::transient::ChargeHistory)).
 #[derive(Debug, Clone, PartialEq)]
-pub struct Charges(Linearized);
+pub struct Charges {
+    output: Linearized,
+    /// `[terminal][lane]`: the time integral the terminal solves, if it does.
+    integrals: Vec<Option<IntegralState>>,
+}
+
+/// The state of a time integral, as an evaluator of a charge reports it for
+/// the internal terminal that solves it ([`Charges::set_integral`]).
+///
+/// The terminal's potential is the integral `y`, its charge is `y` itself,
+/// and its current is the residual of the integral's equation: `y - y0` where
+/// the value is fixed at `y0`, and `-x` for the integrand `x` otherwise, so
+/// that the companion of the charge makes the equation `dy/dt = x`
+/// ([`Block::evaluate_dynamic`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct IntegralState {
+    /// The integral has an initial condition: a run that starts without an
+    /// operating point starts `y` there.
+    pub initialized: bool,
+    /// The integral is held at its initial value, as an active reset holds
+    /// it: the companion of the charge stays out of the equation, and a
+    /// change of this between two time points restarts the integration rule.
+    pub held: bool,
+    /// The absolute tolerance on the integrand, when one is given: the
+    /// tolerance of the equation's residual, and per unit of time step that
+    /// of the integral. `None` leaves the solver's own tolerances.
+    pub tolerance: Option<f64>,
+}
 
 impl Charges {
     /// A zeroed output for a block of `terminals` terminals and `lanes`
     /// instances.
     pub fn new(terminals: usize, lanes: usize) -> Self {
-        Self(Linearized::new(terminals, lanes))
+        Self {
+            output: Linearized::new(terminals, lanes),
+            integrals: vec![None; terminals * lanes],
+        }
     }
 
     /// Sets every charge and capacitance to zero.
     pub fn clear(&mut self) {
-        self.0.clear();
+        self.output.clear();
+        self.integrals.fill(None);
+    }
+
+    /// The time integral `terminal` of instance `lane` solves, if it does.
+    pub fn integral(&self, terminal: usize, lane: usize) -> Option<IntegralState> {
+        self.integrals[terminal * self.lanes() + lane]
+    }
+
+    /// States that `terminal` of instance `lane` solves a time integral.
+    pub fn set_integral(&mut self, terminal: usize, lane: usize, state: IntegralState) {
+        let index = terminal * self.lanes() + lane;
+        self.integrals[index] = Some(state);
     }
 
     /// The number of terminals.
     pub fn terminals(&self) -> usize {
-        self.0.terminals()
+        self.output.terminals()
     }
 
     /// The number of instances.
     pub fn lanes(&self) -> usize {
-        self.0.lanes()
+        self.output.lanes()
     }
 
     /// The charge into `terminal` of instance `lane`, in coulombs.
     pub fn charge(&self, terminal: usize, lane: usize) -> f64 {
-        self.0.current(terminal, lane)
+        self.output.current(terminal, lane)
     }
 
     /// Sets the charge into `terminal` of instance `lane`.
     pub fn set_charge(&mut self, terminal: usize, lane: usize, charge: f64) {
-        self.0.set_current(terminal, lane, charge);
+        self.output.set_current(terminal, lane, charge);
     }
 
     /// `true` when every charge and capacitance of instance `lane` is
     /// finite.
     pub fn is_finite(&self, lane: usize) -> bool {
-        self.0.is_finite(lane)
+        self.output.is_finite(lane)
     }
 
     /// The capacitance `dQ_i / dV_j` of instance `lane`, for the charge
     /// into terminal `into` with respect to the voltage of terminal
     /// `with_respect_to`, in farads.
     pub fn capacitance(&self, into: usize, with_respect_to: usize, lane: usize) -> f64 {
-        self.0.conductance(into, with_respect_to, lane)
+        self.output.conductance(into, with_respect_to, lane)
     }
 
     /// See [`capacitance`](Self::capacitance).
@@ -329,7 +371,7 @@ impl Charges {
         lane: usize,
         capacitance: f64,
     ) {
-        self.0
+        self.output
             .set_conductance(into, with_respect_to, lane, capacitance);
     }
 }
@@ -501,6 +543,18 @@ pub trait Block {
     /// `evaluate` writes the resistive part alone, and
     /// [`evaluate_charge`](Self::evaluate_charge) the charge.
     fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized);
+
+    /// The resistive part as a time-dependent analysis sees it: every
+    /// time point of a transient after the initial one, and the small-signal
+    /// linearization of an AC analysis. [`evaluate`](Self::evaluate) gives
+    /// the initial and operating points.
+    ///
+    /// The two differ for a block that integrates over time, whose equation
+    /// at DC is not the DC form of its equation in time: see
+    /// [`IntegralState`]. The default is `evaluate`.
+    fn evaluate_dynamic(&self, v: &[f64], gmin: f64, out: &mut Linearized) {
+        self.evaluate(v, gmin, out);
+    }
 
     /// Whether the instances carry a charge, which
     /// [`evaluate_charge`](Self::evaluate_charge) then writes. `false` by
@@ -686,6 +740,20 @@ pub(crate) fn gather(x: &[f64], nodes: &[u32], terminals: usize, lanes: usize, o
     }
 }
 
+/// The rounding in the residual of a time integral's equation at the
+/// expansion point `v`: its terms, `G_ij v_j`, cancel at the solution and
+/// have the integrand's units and size, which a current tolerance says
+/// nothing about.
+pub(crate) fn rounding_floor(output: &Linearized, v: &[f64], row: usize, lane: usize) -> f64 {
+    let terms: f64 = (0..output.terminals())
+        .map(|col| (output.conductance(row, col, lane) * v[col * output.lanes() + lane]).abs())
+        .sum();
+    ROUNDINGS * f64::EPSILON * terms
+}
+
+/// The roundings of its largest terms a residual is allowed.
+const ROUNDINGS: f64 = 64.0;
+
 /// Check how far the old tangent `output` moves each current from the
 /// expansion point `expansion` to the candidate `present`, both
 /// `[terminal][instance]`: the prediction is saved to `predicted` for
@@ -696,7 +764,8 @@ pub(crate) fn predict_currents(
     present: &[f64],
     expansion: &[f64],
     predicted: &mut [f64],
-    options: &super::operating_point::Options,
+    reltol: f64,
+    absolute: &[f64],
 ) -> bool {
     let (terminals, lanes) = (output.terminals(), output.lanes());
     for lane in 0..lanes {
@@ -708,7 +777,7 @@ pub(crate) fn predict_currents(
                 current += output.conductance(row, col, lane) * (present[index] - expansion[index]);
             }
             predicted[row * lanes + lane] = current;
-            if !super::tolerance::within(current, old, options.reltol, options.abstol) {
+            if !super::tolerance::within(current, old, reltol, absolute[row * lanes + lane]) {
                 return false;
             }
         }

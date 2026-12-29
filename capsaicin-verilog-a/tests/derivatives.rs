@@ -197,6 +197,7 @@ fn shape(model: &Model, node: NodeId) -> String {
             capsaicin_verilog_a::Input::Parameter(index) => model.parameters[*index].name.clone(),
             capsaicin_verilog_a::Input::Temperature => "$temperature".to_string(),
             capsaicin_verilog_a::Input::Mfactor => "$mfactor".to_string(),
+            capsaicin_verilog_a::Input::Dynamic => "(dynamic)".to_string(),
             capsaicin_verilog_a::Input::Given(index) => {
                 format!("(given {})", model.parameters[*index].name)
             }

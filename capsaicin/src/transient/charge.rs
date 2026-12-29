@@ -290,6 +290,9 @@ pub struct ChargeHistory {
     charge: Vec<f64>,
     /// `dq/dt` at the last accepted point, `[terminal][lane]`.
     derivative: Vec<f64>,
+    /// Which time integrals were held at the last accepted point,
+    /// `[terminal][lane]`.
+    held: Vec<bool>,
 }
 
 impl Clone for ChargeHistory {
@@ -303,6 +306,7 @@ impl Clone for ChargeHistory {
             time: self.time,
             charge: self.charge.clone(),
             derivative: self.derivative.clone(),
+            held: self.held.clone(),
         }
     }
 
@@ -317,6 +321,7 @@ impl Clone for ChargeHistory {
         self.time = source.time;
         self.charge.clone_from(&source.charge);
         self.derivative.clone_from(&source.derivative);
+        self.held.clone_from(&source.held);
     }
 }
 
@@ -331,6 +336,7 @@ impl PartialEq for ChargeHistory {
             && self.time == other.time
             && self.charge == other.charge
             && self.derivative == other.derivative
+            && self.held == other.held
     }
 }
 
@@ -348,6 +354,7 @@ impl ChargeHistory {
             time: [None, None],
             charge: vec![0.0; 2 * points],
             derivative: vec![0.0; points],
+            held: vec![false; points],
         }
     }
 
@@ -472,7 +479,11 @@ impl ChargeHistory {
         // leaves some alone from carrying the last trial's values over.
         trial.linearized.clear();
         trial.charges.clear();
-        block.evaluate(v, gmin, &mut trial.linearized);
+        if coefficients.is_some() {
+            block.evaluate_dynamic(v, gmin, &mut trial.linearized);
+        } else {
+            block.evaluate(v, gmin, &mut trial.linearized);
+        }
         block.evaluate_charge(v, &mut trial.charges);
         // An evaluator can replace an output buffer. Check its shape before
         // indexing it or publishing a completed trial, even at the initial point.
@@ -493,6 +504,10 @@ impl ChargeHistory {
         for terminal in 0..self.terminals {
             for lane in 0..lanes {
                 let index = terminal * lanes + lane;
+                if is_held(&trial.charges, terminal, lane) {
+                    trial.derivative[index] = 0.0;
+                    continue;
+                }
                 let charge = trial.charges.charge(terminal, lane);
                 let last_charge = self.charge[index];
                 // A zero weight must not propagate a non-finite value from
@@ -539,6 +554,12 @@ impl ChargeHistory {
             trial.state == Some(self.state),
             "the trial must be linearized successfully from the current charge history"
         );
+        let switched = self.switches(trial);
+        for terminal in 0..self.terminals {
+            for lane in 0..self.lanes {
+                self.held[terminal * self.lanes + lane] = is_held(&trial.charges, terminal, lane);
+            }
+        }
         let state = HistoryStateId::fresh();
         let points = self.terminals * self.lanes;
         self.charge.copy_within(0..points, points);
@@ -551,12 +572,26 @@ impl ChargeHistory {
         self.derivative.copy_from_slice(&trial.derivative);
         self.time = [Some(trial.time), self.time[0]];
         // The first point is the initial point, not a step.
-        self.steps = if self.time[1].is_some() {
+        // A reset that engaged or released since the point before leaves no
+        // smooth history behind it.
+        self.steps = if self.time[1].is_some() && !switched {
             self.steps + 1
         } else {
             0
         };
         self.state = state;
+    }
+
+    /// Whether a time integral is held at `trial` and was not at the last
+    /// accepted point, or the reverse.
+    pub(super) fn switches(&self, trial: &Trial) -> bool {
+        self.time[0].is_some()
+            && (0..self.terminals).any(|terminal| {
+                (0..self.lanes).any(|lane| {
+                    self.held[terminal * self.lanes + lane]
+                        != is_held(&trial.charges, terminal, lane)
+                })
+            })
     }
 
     /// Restarts the rule at order one, with backward Euler, from the last
@@ -609,6 +644,12 @@ impl ChargeHistory {
             "the trial derivative length must match the history"
         );
     }
+}
+
+fn is_held(charges: &Charges, terminal: usize, lane: usize) -> bool {
+    charges
+        .integral(terminal, lane)
+        .is_some_and(|state| state.held)
 }
 
 #[cfg(test)]

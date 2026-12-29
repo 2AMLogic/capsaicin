@@ -20,6 +20,12 @@ pub const CAPACITOR: &str = "capsaicin-verilog-a/tests/fixtures/smoke/capacitor.
 /// The fixture whose two `case` statements select its conductance.
 pub const SELECTOR: &str = "capsaicin-verilog-a/tests/fixtures/smoke/selector.va";
 
+/// The fixtures of the time-integral operator.
+pub const INTEGRATOR: &str = "capsaicin-verilog-a/tests/fixtures/smoke/integrator.va";
+pub const RESET: &str = "capsaicin-verilog-a/tests/fixtures/smoke/reset.va";
+pub const EQUILIBRIUM: &str = "capsaicin-verilog-a/tests/fixtures/smoke/equilibrium.va";
+pub const DUAL: &str = "capsaicin-verilog-a/tests/fixtures/smoke/dual.va";
+
 pub fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()

@@ -258,6 +258,7 @@ fn emit_from(
         probe_nets: Vec::new(),
         needed: Vec::new(),
         needed_charge: Vec::new(),
+        dynamic: Default::default(),
         flow_nodes: Vec::new(),
         reads_ddt: Vec::new(),
         depends: Vec::new(),
@@ -369,6 +370,8 @@ impl fmt::Display for EmitError {
 
 /// One pass over a model that has passed the checks of [`emit`].
 struct Emitter<'a> {
+    /// Which linearization of [`Input::Dynamic`] is being written.
+    dynamic: std::cell::Cell<bool>,
     model: &'a Model,
     fields: Vec<String>,
     /// The name of each parameter's `given` flag.
@@ -567,6 +570,15 @@ impl Emitter<'_> {
 
     fn charged(&self) -> bool {
         self.charge_roots().next().is_some()
+    }
+
+    /// What `evaluate_charge` reads of the integrals beside their charges.
+    fn integral_roots(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.model
+            .integrals
+            .iter()
+            .flat_map(|i| [i.reset, i.tolerance, i.guard])
+            .flatten()
     }
 
     /// The terminal currents that read `ddt`, as the source wrote them. The
@@ -1090,7 +1102,9 @@ impl Emitter<'_> {
         let graph = &self.model.graph;
         self.needed = self.evaluation_nodes(roots, &needs_check);
         self.needed_charge = self.evaluation_nodes(
-            self.charge_roots().map(|id| (id, Demand::Value)),
+            self.charge_roots()
+                .chain(self.integral_roots())
+                .map(|id| (id, Demand::Value)),
             &needs_check,
         );
         self.flow_nodes = graph.reachable(
@@ -1783,6 +1797,13 @@ impl Emitter<'_> {
     /// temperature, as `evaluate` or `bind` reads it.
     fn input(&self, input: Input, context: Context, site: &Site) -> Result<String, EmitError> {
         Ok(match (input, context) {
+            (Input::Dynamic, Context::Evaluate) => i32::from(self.dynamic.get()).to_string(),
+            (Input::Dynamic, Context::Bind(_)) => {
+                return Err(self.unsupported(
+                    "the equation of an idt is read as an instance binds".to_owned(),
+                    site,
+                ));
+            }
             (Input::Voltage(k), Context::Evaluate) => {
                 let voltage = &self.model.voltages[k];
                 let plus = self.terminal[voltage.plus].expect("a terminal");
@@ -3800,14 +3821,6 @@ impl<'a> Emitter<'a> {
         let kept_charge = self
             .charged()
             .then(|| self.kept_slopes(self.charge_roots()));
-        let gmin = self.gmin_branches();
-        // The block is as many instances as the multiplier says, and each
-        // carries its gmin shunt.
-        let mfactor = self
-            .model
-            .mfactor
-            .map(Self::var)
-            .unwrap_or_else(|| "1.0".to_owned());
         let mut lines = Vec::new();
         lines.push(format!("impl Block for {struct_name} {{"));
         lines.push("    fn terminals(&self) -> usize {".to_owned());
@@ -3843,14 +3856,60 @@ impl<'a> Emitter<'a> {
             lines.push("    }".to_owned());
             lines.push(String::new());
         }
+        self.resistive_body(&mut lines, &mut parts, &kept, false)?;
+        if !self.model.integrals.is_empty() {
+            lines.push(String::new());
+            self.resistive_body(&mut lines, &mut parts, &kept, true)?;
+        }
+        if let Some(kept_charge) = kept_charge {
+            lines.push(String::new());
+            let (charge, charge_parts) = self.charge_body(&kept_charge)?;
+            lines.extend(charge);
+            parts.extend(charge_parts);
+        }
+        lines.push("}".to_owned());
+        if !parts.is_empty() {
+            lines.push(String::new());
+            lines.push(format!("impl {struct_name} {{"));
+            // Each part starts with the blank line that separates it.
+            lines.extend(parts.into_iter().skip(1));
+            lines.push("}".to_owned());
+        }
+        Ok(lines)
+    }
+
+    /// `evaluate`, or with `dynamic` its counterpart `evaluate_dynamic`: the
+    /// current out of each terminal and its conductances.
+    fn resistive_body(
+        &self,
+        lines: &mut Vec<String>,
+        parts: &mut Vec<String>,
+        kept: &[Vec<bool>],
+        dynamic: bool,
+    ) -> Result<(), EmitError> {
+        let terminals = &self.terminals;
+        let gmin = self.gmin_branches();
+        // The block is as many instances as the multiplier says, and each
+        // carries its gmin shunt.
+        let mfactor = self
+            .model
+            .mfactor
+            .map(Self::var)
+            .unwrap_or_else(|| "1.0".to_owned());
         // An executed but unused assignment can need only its error flag.
         lines.push("    #[allow(unused_variables)]".into());
-        lines.push(
-            "    fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {".to_owned(),
-        );
-        self.lanes_check(&mut lines, "out");
+        let name = if dynamic {
+            "evaluate_dynamic"
+        } else {
+            "evaluate"
+        };
+        lines.push(format!(
+            "    fn {name}(&self, v: &[f64], gmin: f64, out: &mut Linearized) {{"
+        ));
+        self.dynamic.set(dynamic);
+        self.lanes_check(lines, "out");
         let mut flags = NodeFlags::new(self.model.graph.len());
-        let mut units = self.write_nodes(&self.needed, &kept, "            ", &mut flags)?;
+        let mut units = self.write_nodes(&self.needed, kept, "            ", &mut flags)?;
         for (terminal, &net) in terminals.iter().enumerate() {
             let root = self.model.current_parts[net].and_then(|p| p.resistive);
             let mut current = vec![root.map(Self::var).unwrap_or_else(|| "0.0".to_owned())];
@@ -3907,31 +3966,18 @@ impl<'a> Emitter<'a> {
         invalid.sort();
         invalid.dedup();
         let method = split::Method {
-            name: "evaluate",
+            name,
             parameters: "gmin: f64, out: &mut Linearized",
             arguments: "gmin, out",
             invalidate: "support::invalidate_lane(out, lane);",
         };
         let body = split::write(&method, units, &invalid, split::PART_SIZE)
             .map_err(|what| self.unsupported(what, &self.model.site))?;
+        self.dynamic.set(false);
         lines.extend(body.lane_loop);
         parts.extend(body.parts);
         lines.push("    }".to_owned());
-        if let Some(kept_charge) = kept_charge {
-            lines.push(String::new());
-            let (charge, charge_parts) = self.charge_body(&kept_charge)?;
-            lines.extend(charge);
-            parts.extend(charge_parts);
-        }
-        lines.push("}".to_owned());
-        if !parts.is_empty() {
-            lines.push(String::new());
-            lines.push(format!("impl {struct_name} {{"));
-            // Each part starts with the blank line that separates it.
-            lines.extend(parts.into_iter().skip(1));
-            lines.push("}".to_owned());
-        }
-        Ok(lines)
+        Ok(())
     }
 
     /// `evaluate_charge`: the charge out of each terminal and its derivative
@@ -3968,6 +4014,50 @@ impl<'a> Emitter<'a> {
             }
         }
         let mut invalid = Vec::new();
+        for integral in &self.model.integrals {
+            let terminal = self.terminal[integral.net].expect("a terminal");
+            let nonzero = |id: NodeId| {
+                format!(
+                    "({} != {})",
+                    Self::var(id),
+                    zero_of(self.model.graph.node(id).ty)
+                )
+            };
+            let guard = integral.guard.map(nonzero);
+            let both = |condition: Option<String>| match (&guard, condition) {
+                (Some(guard), Some(condition)) => format!("{guard} && {condition}"),
+                (Some(guard), None) => guard.clone(),
+                (None, Some(condition)) => condition,
+                (None, None) => "true".to_owned(),
+            };
+            let initialized = match integral.initial {
+                Some(_) => both(None),
+                None => "false".to_owned(),
+            };
+            let held = match integral.reset {
+                Some(reset) => both(Some(nonzero(reset))),
+                None => "false".to_owned(),
+            };
+            let tolerance = match integral.tolerance {
+                Some(node) => format!("Some({})", Self::var(node)),
+                None => "None".to_owned(),
+            };
+            units.push(vec![
+                format!("            out.set_integral({terminal}, lane, capsaicin::newton::IntegralState {{"),
+                format!("                initialized: {initialized},"),
+                format!("                held: {held},"),
+                format!("                tolerance: {tolerance},"),
+                "            });".to_owned(),
+            ]);
+            if let Some(node) = integral.tolerance {
+                invalid.push(format!("!({0} > 0.0 && {0}.is_finite())", Self::var(node)));
+            }
+        }
+        for root in self.integral_roots() {
+            if flags.fallible[root.index()] {
+                invalid.push(format!("bad_{root}"));
+            }
+        }
         for root in self.charge_roots() {
             let mut errors = Vec::new();
             if flags.fallible[root.index()] {

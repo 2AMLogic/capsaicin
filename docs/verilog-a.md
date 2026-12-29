@@ -1150,14 +1150,14 @@ notion of a function, and they are those of the hand-inlined equations.
   other functions, declared before or after it, and the environment
   functions such as `$temperature` and `$vt`. A variable, net or branch of
   the module is `unknown_symbol`.
-- An access function, a contribution, `ddt`, `ddx`, a noise function and a
-  named block in a body are `unsupported_operation` (4.7.1); so are
+- An access function, a contribution, `ddt`, `ddx`, `idt`, a noise function
+  and a named block in a body are `unsupported_operation` (4.7.1); so are
   recursion, direct or through other functions (4.7.3), and a parameter
   declared in a function, which is the crate's limit. A function is checked
   whether or not anything calls it.
 - The statements of a function called in one operand of `?:`, `&&` or `||`
   are checked only when that operand is evaluated, as those of an `if` arm
-  are. An operation holding `ddt` or `ddx` evaluates every operand (4.2.3),
+  are. An operation holding `ddt`, `ddx` or `idt` evaluates every operand (4.2.3),
   so its calls are always checked; an operator in the arguments of a noise
   function, which are dropped, does not count. Those called in a `while`
   condition are checked at every test, the failing one included. Those
@@ -1667,7 +1667,7 @@ below.
 | `invalid_declaration` | a nonconstant parameter default, range bound or variable initialiser, `$temperature`, `$vt`, `$mfactor`, `$param_given` and `$port_connected` in one included, and `$simparam` in a range bound or variable initialiser; numeric range syntax on a string parameter; a derived nature that declares `access` or `units`; a discipline that binds one nature to both aspects or overrides an unbound one; an `abstol` that is not a numeric constant or cannot be evaluated, or a `ddt_nature` or `idt_nature` that is not a name; a nature that derives from itself | `a parameter default must be a constant expression: 'v' is a variable (LRM 3.4)` |
 | `invalid_branch` | a terminal or a branch reference that names no branch; terminals of incompatible disciplines; a net with no discipline; a generic access to an absent aspect; a contribution touching an `input` port | `'x' is not a net or a branch` |
 | `invalid_type` | a string in arithmetic or as the default of a numeric parameter; a bitwise operator over a real; a parameter that is assigned; a wrong number of arguments, or a wrong argument form: a `$strobe`, `$warning`, `$error` or `$fatal` message that does not start with a string literal, a string where `$finish`, `$stop` or `$fatal` take their number, or a name that is not a port in `$port_connected`; a based constant with an unknown digit or an unsupported width or signedness | `the operator '&' needs integer operands (LRM Table 4-2)` |
-| `unsupported_operation` | an analog operator other than `ddt` and `ddx` (`limexp`, `transition`, `idt`); a noise function other than `white_noise` and `flicker_noise` (`noise_table`, `noise_table_log`); a system task other than `$strobe`, `$warning`, `$error`, `$fatal`, `$finish` and `$stop` (`$display`, `$info`); a system function other than `$temperature`, `$vt`, `$mfactor`, `$simparam`, `$param_given` and `$port_connected`; a reduction operator, an arithmetic shift or a case equality in an analog expression; a `time` or `realtime` parameter; `ddt` in a conditional whose condition can change; a `ddx` with respect to a branch flow, or of a real remainder; a net of a discrete discipline | `'limexp' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt`; `ddx with respect to the branch flow I(a, b) is not supported: a flow is not an input of the graph, so there is no derivative with respect to one; differentiate with respect to the potential of a net, as V(a) (LRM 4.5.6)` |
+| `unsupported_operation` | an analog operator other than `ddt`, `ddx` and `idt` (`limexp`, `transition`); `idt` in a loop, an analog function or a conditional whose condition can change, or with an argument that reads `ddt`; a noise function other than `white_noise` and `flicker_noise` (`noise_table`, `noise_table_log`); a system task other than `$strobe`, `$warning`, `$error`, `$fatal`, `$finish` and `$stop` (`$display`, `$info`); a system function other than `$temperature`, `$vt`, `$mfactor`, `$simparam`, `$param_given` and `$port_connected`; a reduction operator, an arithmetic shift or a case equality in an analog expression; a `time` or `realtime` parameter; `ddt` in a conditional whose condition can change; a `ddx` with respect to a branch flow, or of a real remainder; a net of a discrete discipline | `'limexp' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt`; `ddx with respect to the branch flow I(a, b) is not supported: a flow is not an input of the graph, so there is no derivative with respect to one; differentiate with respect to the potential of a net, as V(a) (LRM 4.5.6)` |
 | `implicit_equation` | a flow read in an expression (`I(a, b)`, `flow(a, b)`) where nothing contributes to the branch anywhere, a probe, or where a contribution fixes its potential; a port probe `I(<p>)` and a port branch's flow; a nonzero contribution to a potential, which would fix a branch voltage; a zero one under a condition that can change during the simulation, or to ground; a circular dependency between branch flow equations or a source type that can switch to or from a short during the simulation | `a flow such as I(a, b) cannot be read in an expression: nothing contributes to the branch anywhere in the module, so it is a probe whose flow the circuit determines, and that needs an implicit equation`; `a contribution to the potential V(p, n) fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'` |
 
 The circuit determines a probe's flow (5.4.2.1). The resistor of the LRM,
@@ -2197,6 +2197,80 @@ whose direct path would need it converges through the stepping aids.
 `evaluate_charge`, as they are in every analysis but a noise analysis
 (4.6.4), and the power and exponent the source reads are not evaluated.
 The noise contribution of a circuit is not computed here.
+
+#### The time integral `idt`
+
+The five forms of 4.5.4 (Table 4-18) lower: `idt(x)`, `idt(x, ic)`,
+`idt(x, ic, assert)`, `idt(x, ic, assert, abstol)` and
+`idt(x, ic, assert, nature)`. A nature stands for its own `abstol`, or the
+one it inherits. The `abstol` is a constant expression and may read
+parameters; unlike 4.5.14, a varying one is refused rather than held at its
+starting value. One that is not positive is a diagnostic, or an invalid lane
+when a parameter decides it.
+
+Each occurrence adds an internal terminal to the block, named `idt#0`,
+`idt#1` and so on, whose potential `y` is the integral. A circuit gives it a
+node, as it does any internal node. Its current is the residual of the
+equation, with no `gmin` and no multiplier:
+
+| Analysis | Reset nonzero | Reset zero or absent |
+|---|---|---|
+| DC and the initial point, with `ic` | `y - ic` | `y - ic` |
+| DC and the initial point, without `ic` | — | `-x` |
+| AC and transient | `y - ic` | `ddt(y) - x` |
+
+The DC forms are what `Block::evaluate` writes and the others
+`Block::evaluate_dynamic`, which AC and the time points after the initial
+one use. The charge `y` goes through the same companion as any charge
+(trapezoidal or Gear-2); where the reset holds `y`, `Charges` marks the
+integral held and its companion stays out. In a conditional on literals and
+parameters, the integral of an untaken arm is zero.
+
+In a transient:
+
+- A reset that engages or releases in a step longer than a thousandth of the
+  step ceiling rejects the step. The step that switches it is taken without
+  an error estimate and restarts the rule at order one, as a breakpoint
+  does.
+- The integrand's `abstol`, when given, is the tolerance of the equation's
+  residual, and times the step that of `y`. Without one the solver's own
+  tolerances apply.
+- Under `uic`, `y` starts at `ic`, evaluated at the `.ic` voltages, and at
+  zero without one. Each run starts its own history.
+
+Limits:
+
+- Without `ic`, the circuit must drive `x` to zero at DC. If it does not, the
+  operating point fails with a singular Jacobian. It also does when the
+  derivative of `x` with respect to `y` vanishes at the initial guess, as
+  `x = in - y^3` from zero.
+- A reset that reads the integral's own value, such as a self-resetting ramp,
+  has no solution at the switching point, and the transient fails there.
+- Event control is not parsed, so the LRM's ramp generator, which resets
+  from `@(timer)`, does not lower.
+- The full PSP non-quasi-static module is not yet generated or validated
+  (#250).
+
+The fixtures `integrator.va`, `reset.va`, `equilibrium.va` and `dual.va`
+under `capsaicin-verilog-a/tests/fixtures/smoke/` are held by
+`capsaicin-verilog-a-devices/tests/idt.rs` against the decks in
+`tests/idt_decks`, which compile the same files with the pinned
+OpenVAF-Reloaded and run them in ngspice-47. Regenerate them, from
+`capsaicin-verilog-a-devices`, with
+`OPENVAF=<openvaf-r> NGSPICE=../tools/oracle/ngspice tests/idt_decks/update_expected.sh`,
+and compare with `cargo test -p capsaicin-verilog-a-devices --test idt`.
+Recorded 2026-12-29. The comparisons are to `1e-5` relative in AC, and in
+transient to `1e-4` V without a reset (largest measured difference `6e-7` V)
+and `2e-3` V with one (`4.4e-4` V), leaving out the 3 us about each switch.
+
+**The reference does not implement the reset.** OpenVAF-Reloaded v24.0.2mob
+compiles `idt` with `assert`, but in ngspice-47 the reset fixture reads 0 V
+while the reset is active where `ic` is due, its AC response there is
+`0.25 - jw 0.25` where `d ic` is `0.25`, and the dual fixture's transient
+aborts with `Timestep too small` at the switching time. The reset cases are
+therefore compared with circuits of ngspice's own elements that solve the
+same equations (`reset_held_ac.sp`, `reset_tran_*.sp`, `dual_tran_*.sp`),
+beside the direct tests of the LRM's behaviour.
 
 #### Internal nodes, shorts and the flow read
 

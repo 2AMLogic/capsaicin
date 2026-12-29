@@ -1509,6 +1509,7 @@ mod tests {
             NodeKind::Input(Input::Parameter(index)) => model.parameters[*index].name.clone(),
             NodeKind::Input(Input::Temperature) => "$temperature".to_string(),
             NodeKind::Input(Input::Mfactor) => "$mfactor".to_string(),
+            NodeKind::Input(Input::Dynamic) => "(dynamic)".to_string(),
             NodeKind::Input(Input::Given(index)) => {
                 format!("(given {})", model.parameters[*index].name)
             }

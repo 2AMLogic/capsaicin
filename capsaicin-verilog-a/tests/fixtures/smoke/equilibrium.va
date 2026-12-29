@@ -1,0 +1,13 @@
+// A smoke-test model of the time-integral operator idt (LRM 4.5.4). Written
+// for this repository: none of it is copied from a PDK or another simulator.
+`include "disciplines.va"
+
+// idt without an initial condition: feedback drives the integrand to zero at
+// DC, where the integral y satisfies y + y^3 = V(in).
+module smoke_equilibrium(in, out);
+  inout in, out;
+  electrical in, out;
+  parameter real k = 1000.0 from (0:inf);
+
+  analog I(out) <+ V(out) - idt(k * (V(in) - V(out) - V(out) * V(out) * V(out)));
+endmodule
