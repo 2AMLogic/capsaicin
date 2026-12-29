@@ -223,36 +223,23 @@ cp "$ORACLE_HOME/locks/pdks-$pin_ref.lock" "$WORK/foreign/locks/"
 fail 'an install directory not built by the script is refused' oracle "$WORK/foreign" --version
 has 'the refusal names the directory' "$WORK/foreign/ngspice-$ver"
 
-# The pin is written in exactly one config file. Untracked files are
-# searched too, so this holds before a commit. Like the version search below,
-# it covers the places a second config could live (tools/ and the workflows),
-# not docs/: a measured number names the oracle it was measured with, so the
-# committed profile (docs/profile.md and the reports under docs/profile/)
-# records the pin it ran under, as the repo's rule on performance claims
-# requires. A record of a measurement is not a second config.
-files=$(git -C "$REPO" grep --untracked -l -F "$pin_ref" -- tools .github/workflows || true)
-holds 'the pin is named in exactly one file' test "$files" = "tools/oracle/ngspice.lock"
-# The version number it resolves to is written in no config under tools/ or
-# the workflows: both read it from the pin. Docs are not searched: a measured
-# number names its reference version, as the repo's rule on performance claims
-# requires, so docs/ and the README do write it. The number is looked for in
-# version context (the word ngspice, version, release or a leading v, then
-# the number), not as a bare token: a bare match would also hit an issue
-# reference ("#" plus the same digits) and fail for a reason unrelated to
-# the pin.
+# Search tracked and untracked configuration. The expected tables, like
+# measured results in docs/, record which pin produced their measurements.
+config_paths=(tools .github/workflows ':(exclude,glob)tools/oracle/expected/*.txt')
+pin_hits() { git -C "$REPO" grep --untracked -l -F "$pin_ref" -- "${config_paths[@]}" || true; }
+holds 'the pin is named in exactly one config file' test "$(pin_hits)" = "tools/oracle/ngspice.lock"
+# Search for the release in version context, to allow unrelated issue numbers.
 ver_re="\b(ngspice|version|release|v)[ -]*${ver//./\\.}([^0-9]|$)"
-version_hits() { git -C "$REPO" grep --untracked -l -i -E "$ver_re" -- tools .github/workflows || true; }
+version_hits() { git -C "$REPO" grep --untracked -l -i -E "$ver_re" -- "${config_paths[@]}" || true; }
 holds 'the version number appears in no config' test -z "$(version_hits)"
-# The search is itself under test: the number written into a config file is
-# found, so the case above fails on it. Each probe is looked for among the
-# hits, not as the only hit, so a real violation fails that case alone. The
-# probes are untracked and removed at once.
+# Plant a second pin and release in each configuration tree, including
+# untracked files as a contributor would see them before committing.
 for dir in tools .github/workflows; do
   probe=$REPO/$dir/version-probe
-  printf 'key: oracle-ngspice-%s\n' "$ver" >"$probe"
-  hits=$(version_hits)
+  printf 'key: oracle-ngspice-%s\nPDKS_REF=%s\n' "$ver" "$pin_ref" >"$probe"
+  holds "the version search finds the number written under $dir" grep -Fxq "$dir/version-probe" <<<"$(version_hits)"
+  holds "the pin search finds a second pin under $dir" grep -Fxq "$dir/version-probe" <<<"$(pin_hits)"
   rm -f "$probe"
-  holds "the version search finds the number written under $dir" grep -Fxq "$dir/version-probe" <<<"$hits"
 done
 
 # --- summary --------------------------------------------------------------------

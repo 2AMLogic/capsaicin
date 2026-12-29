@@ -18,14 +18,16 @@ graph, in its currents and conductances and in its charges and
 capacitances; `tests/transient.rs` runs the capacitor over prescribed
 waveforms through `capsaicin::transient::ChargeHistory`; `tests/oracle.rs`
 and `tests/transient_oracle.rs` run decks built on the blocks against the
-pinned ngspice, in the operating point and in time. `tests/potential.rs` runs the voltage-contributing devices in
-circuits, against ngspice with the OpenVAF build of the same source in the
-operating point and in time, and against closed forms in AC;
-`tests/psp_block/compare.rs`
-is not a test of this crate: `tools/oracle/psp-device` in the repository
-copies it beside the block it generates from the pinned PSP source, outside
-the repository, and compiles it there.
-`tests/mom_block/compare.rs` is compiled the same way by
-`tools/oracle/mom-device`, beside the two MoM capacitor blocks.
+pinned ngspice, in the operating point and in time. `tests/potential.rs`
+runs the voltage-contributing devices in circuits, against ngspice with the
+OpenVAF build of the same source in the operating point and in time, and
+against closed forms in AC.
+
+`tools/oracle/psp-device` copies the comparisons in `tests/psp_block/`
+beside the block it generates from the pinned PSP source, then compiles and
+runs them outside the repository.
+`tools/oracle/mom-device` does the same with `tests/mom_block/compare.rs`,
+beside the two MoM capacitor blocks.
+
 `docs/verilog-a.md` in the repository describes the emitted interface and
 its conventions.
