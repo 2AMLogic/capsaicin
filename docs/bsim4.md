@@ -2151,12 +2151,13 @@ card's `tnom`: `vth`, `vgsteff`, `vdsat`, `vdseff`, `isub`, `id`, `gm`,
 for `vdsat` and `4.0e-8` for `vth`; at `Vds = -0.1 V`, `Vgs = -0.5 V`,
 `Vbs = 0 V` the oracle prints `id = 8.923079461e-11 A`. The `_ss`,
 `_ff`, `_sf` and `_fs` copies hold the same instances at the other
-corners, within `2.3e-5`, `1.1e-5`, `1.3e-5` and `2.1e-5`. On every
-instance and corner the currents, the conductances and `vgsteff` carry
-one common factor of about `1.5e-5` while `vth` agrees to `4e-8`; it is
-not located (a candidate is the poly-gate depletion of the card's
-`ngate = 3.6e19`, of which the first term of the oracle's bandgap limit
-is modelled). To print the error of every observable:
+corners, within `2.3e-5`, `1.1e-5`, `1.3e-5` and `2.1e-5`. These are the
+errors of the increment that added the decks, when every instance and
+corner carried one common factor of about `1.5e-5` on the currents, the
+conductances and `vgsteff`. Re-measured on 2026-12-29, the decks at the
+five corners have `vgsteff`, `id` and the conductances within `7.7e-7`,
+`isub` within `5.4e-6` and `vth` within `7e-16`. To print the error of every
+observable:
 `CAPSAICIN_BSIM4_REPORT=1 cargo test -p capsaicin --test bsim4_oracle --
 --nocapture`.
 
@@ -2377,7 +2378,7 @@ hold the 25 instances at −40 °C and 125 °C. The shift is `-98.98` and
 within `3.6e-6` and `6.2e-6` (`isub`) at `1e-3`: `id` within `6.6e-7` and
 `4.3e-7`, `vth` to `7e-16`. So the card is held at the three temperatures
 and its corners; the common factor on its currents that the 25 °C deck
-records is still not located.
+once carried is no longer there.
 
 ### The pinned sky130 `nfet_01v8` card (ngspice-47, 2026-12-16)
 
@@ -2918,7 +2919,8 @@ What the oracle settled, recorded here and held by the decks:
   junction current (#121), gives `5.302784e-1 V`, `1.26e-3`. The guard of
   the body junctions does not see the block, as it does not see the
   resistors of the 10 V pair. The decks keep their forward body bias at
-  0.3 V, where they agree within `9.2e-5`.
+  0.3 V, where they agree within `9.2e-5`. The `_forward_body` decks below
+  hold 0.5 V.
 
 The DC core is unchanged. The model-card reader (`capsaicin-modelcard`)
 follows a call to a subcircuit that is a series link, one resistor between
@@ -2955,6 +2957,31 @@ FET within `1.4e-5`, the p-channel ones within `7e-6`; the six above
 `3.4e-5` are the `gmbs` of `nfet_06v0_dss` at the forward body bias, at
 five corners and two temperatures. They need `CAPSAICIN_PDK_GF180MCU` and
 are skipped without it.
+
+**A forward body bias of 0.5 V** (2026-12-29). The core has the junction
+current now ("The source and drain junction diodes"), and
+`pinned_gf180mcu_<device>_forward_body` holds the six wrappers at the bias
+the decks above stop short of, with the `_<corner>`, `_cold` and `_hot`
+copies. A `_dss` FET has 40 instances and a 5 V wrapper 25: the default
+size, `L = 10 µm`, a 1 µm width at a short length, two fingers, `m = 2` and,
+on the `_dss` FETs, a second length (0.7 µm, 0.55 µm on `pfet_06v0_dss`)
+and a 5 µm source block at the default and at that length; the drain at
+0.1 V and at the supply, the gate at the supply and at 1.2 V, and the off state at the supply on the
+drain. The p-channel signs reverse. The junction is large here: on
+`nfet_03v3_dss` at its default size, −40 °C, `Vds = 0.1 V` and
+`Vgs = 3.3 V`, `ibs` is `4.34e-4 A` beside an `id` of `7.03e-4 A`. The 42
+decks hold `ibs`, `ibd`, `gbs` and `gbd` beside the nine quantities: 19,110
+values, 18,180 above the floors, within `1.07e-5` at `1e-3`. The DC core is
+unchanged.
+
+Where a junction conducts more than the block in front of it, the
+comparison's iteration at a held junction current diverges. So where
+`gbs` times the source resistance plus `gbd` times the drain resistance
+exceeds 0.5 at the port biases, it solves the two drops by Newton's
+method with every current at the biases they leave
+(`behind_conducting_junctions`;
+`conducting_junctions_balance_behind_large_resistances` holds it without a
+PDK).
 
 ### The default grid at the catalogue's geometry (ngspice-47, 2026-12-21)
 

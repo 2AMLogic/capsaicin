@@ -28,6 +28,10 @@ changed, and why it matters. The format is set out in
   reverse operation down to a drain bias of -10 V, where the drain junction
   conducts behind the wrapper's resistors. The comparison stopped at -0.5 V
   before (#120).
+- The pinned gf180mcu 5 V and `_dss` FETs are compared with ngspice at a
+  forward body bias of 0.5 V, junction currents included, across five
+  corners and three temperatures. The comparison stopped at 0.3 V before
+  (#120).
 - Verilog-A branches with a contributed voltage, `V(a, b) <+ x`, and reads
   of the current through such a branch, a short included. The generated
   block states the currents the circuit solves for (`Block::flows`). This is
