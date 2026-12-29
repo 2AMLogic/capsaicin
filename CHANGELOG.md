@@ -8,6 +8,14 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- The Verilog-A compiler lowers `@(initial_step)` initializers whose values
+  can be reconstructed on every evaluation, including literal-name
+  `$simparam` reads with explicitly supplied initial values.
+  `-D__VAMS_COMPACT_MODELING__` selects compact-model source variants
+  such as VBIC 1.3 (#601).
+- `tools/oracle/sg13-hbt` generates the pinned SG13G2 VBIC 1.3 block and
+  compares its npn and pnp DC terminal currents with ngspice running the
+  OpenVAF build of the same source (#601).
 - The Verilog-A time integral `idt`, in all its forms: an initial condition,
   a reset, and an absolute tolerance or a nature. Generated blocks solve it at
   the operating point, linearize it for AC and integrate it in a transient.

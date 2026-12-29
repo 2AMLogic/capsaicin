@@ -431,6 +431,8 @@ requirements as `sg13-passives`, whose source pinning it reuses. It builds
 VBIC 1.3 with openvaf-r and with capsaicin's own compiler, under the same
 macros, and compares collector, base, emitter and substrate currents of an
 npn and a pnp on a DC grid at 27 °C, within 1e-15 A plus 1e-9 relative.
+The generated block uses the deck's initial `gmin` and the VBIC
+fallbacks for `scale`, `shrink` and `pnjmaxi`.
 The model card is in the script; it is not the PDK's. `--keep` and
 `--pdk PATH` are as above. There is no committed table of values: each run
 compares with a live ngspice. The x86-64 `models` job runs it.

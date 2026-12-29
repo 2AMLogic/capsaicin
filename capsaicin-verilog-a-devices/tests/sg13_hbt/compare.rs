@@ -8,7 +8,7 @@ pub use capsaicin_verilog_a_devices::support;
 
 use capsaicin::mna::Circuit;
 use capsaicin::newton::{OperatingPoint, Options};
-use support::{Argument, Constants, Simparam};
+use support::{Argument, Constants};
 use vbic13_4t::{Vbic134t, Vbic134tInstance};
 
 fn main() {
@@ -23,14 +23,9 @@ fn main() {
         let name = *Vbic134t::PARAMETERS.iter().find(|n| **n == key).unwrap();
         (name, value.parse::<f64>().unwrap().into())
     }));
-    let simparams = vec![Simparam {
-        name: "gmin".into(),
-        value: 1e-12,
-    }];
     let instance = Vbic134tInstance::bind(300.15, &card).unwrap();
     let mut block = Vbic134t::from_instances(&[instance]).unwrap();
     block.constants = Constants::CODATA_2014;
-    block.simparams = simparams;
 
     let names = Vbic134t::TERMINAL_NAMES;
     assert_eq!(names[..4], ["c", "b", "e", "s"]);
@@ -43,7 +38,7 @@ fn main() {
         .nonlinear("dut", names);
     let assembly = circuit.assemble().unwrap();
     let options = Options {
-        gmin: 0.0, // The model reads gmin through $simparam, as under ngspice.
+        gmin: 0.0, // The block already includes the model's initial gmin.
         reltol: 1e-12,
         vntol: 1e-13,
         abstol: 1e-15,

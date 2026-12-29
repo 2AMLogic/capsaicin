@@ -1334,6 +1334,8 @@ stands in. The command, from a checkout of that revision:
 ```sh
 cargo run -p capsaicin-verilog-a --example emit -- \
   -D__OPENVAF__ -D__VAMS_COMPACT_MODELING__ \
+  --initial-simparam scale=1 --initial-simparam shrink=0 \
+  --initial-simparam gmin=1e-12 --initial-simparam pnjmaxi=1 \
   -I<include> --module vbic13_4t \
   <IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/vbic_1p3/vbic_1p3.va
 ```
@@ -1349,7 +1351,7 @@ so the device is always npn. `__NGSPICE__` and `__XYCE__` are not selected.
 
 | Construct | Under | Now |
 |---|---|---|
-| `@(initial_step)` | every selection but `insideADMS` | lowers (below) |
+| `@(initial_step)` | every selection but `insideADMS` | lowers with the explicit initial simulator parameters above |
 | the macro `__VAMS_COMPACT_MODELING__`, a reserved name | as a `-D` argument | a caller may configure it ([Configuration](#configuration)) |
 | `$limit` (14 calls, 8 under `__XYCE__`) | `__NGSPICE__` or `__XYCE__` | `unsupported_operation`; without those macros the source assigns the voltages directly, so this selection does not need it |
 | `@(initial_model)`, `@(initial_instance)` | `insideADMS` | `unsupported_statement`; they are not events of the LRM |
@@ -1358,16 +1360,22 @@ With the selection above there is no diagnostic, and `$vt` lowered already.
 `-DthreeTerminal` (`vbic13`) and `-DfiveTerminal` (`vbic13_5t`) also emit;
 neither of those blocks is compiled or compared.
 
-**`@(initial_step)`.** The statement is lowered in place and runs at every
-evaluation, because a block keeps no variables between evaluations. So that
-this computes what the first evaluation computed, the statement must depend
-on nothing that changes during a simulation: a signal read, a read of a
-variable that can change, a contribution, `ddt`, `idt`, and an enclosing
-loop or a condition that can change are `unsupported_operation`. A variable
-that the event statement assigns and another statement assigns again takes
-its value in source order at each evaluation. `initial_step` with a list of
-analyses, lists of events and every other event remain
-`unsupported_statement`.
+**`@(initial_step)`.** The compiler reconstructs the initial values at
+each evaluation because the generated block keeps no variables between
+evaluations. Each variable assigned by an event must get all its assignments
+within that same event. Expressions, including conditions, must depend
+only on values fixed for the analysis. The compiler reports
+`unsupported_operation` for competing assignments, signal reads,
+contributions, system tasks, `ddt`, `idt`, nested initial events and
+events enclosed by a loop or varying condition. An analysis list, an
+event list and other event types produce `unsupported_statement`.
+
+A literal-name `$simparam` inside the event needs an explicit analysis-start
+value from `emit --initial-simparam NAME=VALUE` or
+`Lowerer::lower_with_initial_simparams`. The compiler embeds this value
+in the initializer. Outside the event, `$simparam` continues to read
+its runtime inputs. For the oracle deck, `gmin` is 1e-12 and `scale`,
+`shrink` and `pnjmaxi` take the model's fallbacks.
 
 **Against the oracle.** `tools/oracle/sg13-hbt` generates the block outside
 the repository, compiles it, and compares the four terminal currents with

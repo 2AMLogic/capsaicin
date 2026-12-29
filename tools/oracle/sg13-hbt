@@ -41,6 +41,9 @@ DISCIPLINE = VA / "mosvar/discipline.h"
 INPUTS = [VA / "vbic_1p3", DISCIPLINE]
 # openvaf-r predefines these; the source selects text by both.
 MACROS = ("__OPENVAF__", "__VAMS_COMPACT_MODELING__")
+# At the start of each oracle operating point, gmin is set by the deck
+# and the other three parameters take the model's fallbacks.
+INITIAL_SIMPARAMS = {"scale": 1.0, "shrink": 0.0, "gmin": 1e-12, "pnjmaxi": 1.0}
 COMPARE = ROOT / "capsaicin-verilog-a-devices/tests/sg13_hbt/compare.rs"
 
 CARD = dict(
@@ -94,11 +97,14 @@ def generate(work, source, repo, rev):
     dest = src / (MODULE + ".rs")
     # The include path is relative, so the header names no run's directory.
     shutil.copytree(include, source / "include")
+    initial = []
+    for name, value in INITIAL_SIMPARAMS.items():
+        initial.extend(("--initial-simparam", f"{name}={value}"))
     with dest.open("w") as rust:
         emit = subprocess.run(
             ["cargo", "run", "-q", "--manifest-path", ROOT / "Cargo.toml",
              "-p", "capsaicin-verilog-a", "--example", "emit", "--",
-             *("-D" + m for m in MACROS), "-Iinclude",
+             *("-D" + m for m in MACROS), "-Iinclude", *initial,
              "--repository", repo, "--revision", rev,
              "--command", "tools/oracle/sg13-hbt",
              "--notice", LICENSE, "--module", MODULE, SOURCE],
@@ -141,7 +147,9 @@ def measure(work, args):
         vc, vb = kind * vce, kind * vbe
         run = work / f"dc_{kind}_{vbe}_{vce}"
         passives.deck(
-            run, "vbic", {"TYPE": kind, "VC": vc, "VB": vb, "MODEL": model}, ngspice
+            run, "vbic",
+            {"TYPE": kind, "VC": vc, "VB": vb, "MODEL": model, "GMIN": INITIAL_SIMPARAMS["gmin"]},
+            ngspice,
         )
         [[_, *currents]] = passives.table(run, "dc.txt", 5)
         key = ("npn" if kind == 1 else "pnp", vbe, vce)

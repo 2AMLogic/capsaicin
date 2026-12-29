@@ -143,7 +143,7 @@ fn a_pinned_source_is_emitted_with_where_it_comes_from() {
     let header = header.join("\n");
     assert!(
         header.contains(
-            "generated from `src/m.va` of `owner/name` at\n//! `0123456789abcdef` by the `emit` example of `capsaicin-verilog-a` with the preprocessor arguments `-Isrc` and laid out"
+            "generated from `src/m.va` of `owner/name` at\n//! `0123456789abcdef` by the `emit` example of `capsaicin-verilog-a` with the compiler arguments `-Isrc` and laid out"
         ),
         "{header}"
     );
