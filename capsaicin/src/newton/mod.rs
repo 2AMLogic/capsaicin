@@ -84,7 +84,7 @@ pub mod tolerance;
 #[cfg(test)]
 mod tests;
 
-pub use block::{Block, Charges, IntegralState, Limiter, Linearized};
+pub use block::{Block, Charges, DelayedGain, IntegralState, Limiter, Linearized};
 pub(crate) use operating_point::SmallSignal;
 pub use operating_point::{
     Attempt, Converged, NonConvergence, OperatingPoint, Options, Path, Reason, SetupError,

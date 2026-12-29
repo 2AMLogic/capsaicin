@@ -19,6 +19,7 @@
 //! | AC current, each of real and imaginary part against the magnitude | `1e-5` | `1e-14` A |
 //! | `tran_switch` node voltages | `1e-3` | `5e-3` V |
 //! | `tran_switch` source currents | `1e-3` | `2e-5` A |
+//! | `tran_phase` source currents | `1e-3` | `1e-6` A |
 //!
 //! The current floor is the round-off of a current that is a difference of
 //! two node voltages over a series resistance, in either simulator.
@@ -49,6 +50,7 @@ const ATOL: f64 = 1e-14;
 /// for source currents, peaks of 5 mA.
 const TRANSIENT_VOLTAGE: Tolerance = Tolerance::new(5e-3, 1e-3);
 const TRANSIENT_CURRENT: Tolerance = Tolerance::new(2e-5, 1e-3);
+const PHASE_CURRENT: Tolerance = Tolerance::new(1e-6, 1e-3);
 
 fn exact() -> Options {
     Options {
@@ -129,6 +131,7 @@ fn compare_static(name: &str, deck: &Deck, expected: &str) -> Vec<String> {
 fn static_decks_match_the_oracle() {
     let mut failures = Vec::new();
     let mut compared = 0;
+    let mut sky130_npns = 0;
     for path in decks() {
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
         let deck = match read(&path) {
@@ -153,6 +156,13 @@ fn static_decks_match_the_oracle() {
             failures.extend(found.into_iter().take(200));
         }
         compared += 1;
+        if name.starts_with("pdk_sky130_npn_") {
+            sky130_npns += 1;
+            eprintln!("{name}: compared DC and AC");
+        }
+    }
+    if std::env::var_os("CAPSAICIN_PDK_SKY130").is_some() {
+        assert_eq!(sky130_npns, 3, "expected all three pinned SKY130 NPN cards");
     }
     assert!(compared >= 24, "only {compared} decks compared");
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
@@ -266,5 +276,34 @@ fn the_switching_transient_matches_the_oracle() {
             );
         }
         assert!(comparison.passed(), "{name} {method:?}");
+    }
+}
+
+/// Compare the lagged and control collector currents, and their common
+/// base drive, throughout both edges and the intervening settled bias.
+#[test]
+fn excess_phase_transient_matches_the_oracle() {
+    let deck = read(&decks_dir().join("tran_phase.sp")).unwrap();
+    let reference = raw::read_file(decks_dir().join("tran_phase.raw")).unwrap();
+    let lagged = reference.signal("i(vc)").unwrap();
+    let control = reference.signal("i(vc0)").unwrap();
+    assert_eq!(lagged.get(0), control.get(0));
+    // The difference the phase makes must be resolved by the comparison.
+    assert!((0..reference.n_points).any(|i| {
+        let value = lagged.get(i).re;
+        (value - control.get(i).re).abs()
+            > 50.0 * (PHASE_CURRENT.atol + PHASE_CURRENT.rtol * value.abs())
+    }));
+    let options = CompareOptions {
+        signals: Some(["i(vc)", "i(vc0)", "i(vb)"].map(str::to_owned).to_vec()),
+        default: PHASE_CURRENT,
+        ..Default::default()
+    };
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let actual = run(&deck, method);
+        let stop = reference.scale().get(reference.n_points - 1).re;
+        assert!((actual.times().last().unwrap() / stop - 1.0).abs() < 1e-12);
+        let comparison = compare(&reference, &plot(&actual), &options).unwrap();
+        assert!(comparison.passed(), "{method:?}: {comparison:#?}");
     }
 }

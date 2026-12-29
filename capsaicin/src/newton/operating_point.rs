@@ -420,11 +420,20 @@ pub(crate) struct SmallSignal {
     slots: Vec<u32>,
     conductance: Vec<f64>,
     capacitance: Vec<f64>,
+    delayed: Vec<DelayedStamp>,
+}
+
+/// The four slots of a controlled-current stamp, in ++, +-, -+, -- order.
+#[derive(Debug, PartialEq)]
+struct DelayedStamp {
+    slots: [u32; 4],
+    gain: f64,
+    delay: f64,
 }
 
 impl SmallSignal {
-    /// Stamps every instance as `G + j omega C` into the slots assembly
-    /// reserved, on top of what the matrix holds. Allocates nothing.
+    /// Stamps `G + j omega C` and the phase correction for any delayed
+    /// gain into the slots assembly reserved. Allocates nothing.
     pub(crate) fn stamp_ac(&self, omega: f64, m: &mut Matrix<Complex>) {
         for ((&slot, &g), &c) in self
             .slots
@@ -433,6 +442,15 @@ impl SmallSignal {
             .zip(&self.capacitance)
         {
             m.add(slot, Complex::new(g, omega * c));
+        }
+        for stamp in &self.delayed {
+            let (sin, cos) = (omega * stamp.delay).sin_cos();
+            let correction = Complex::new(cos - 1.0, -sin) * stamp.gain;
+            let [pp, pn, np, nn] = stamp.slots;
+            m.add(pp, correction);
+            m.add(pn, -correction);
+            m.add(np, -correction);
+            m.add(nn, correction);
         }
     }
 }
@@ -903,6 +921,17 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                 .slots
                 .extend(group.placed.slots.iter().copied());
             for lane in 0..lanes {
+                if let Some(branch) = group.placed.block.delayed_gain(lane, &output) {
+                    let slot =
+                        |row, col| group.placed.slots[(lane * terminals + row) * terminals + col];
+                    let [p, n] = branch.output;
+                    let [a, b] = branch.input;
+                    small_signal.delayed.push(DelayedStamp {
+                        slots: [slot(p, a), slot(p, b), slot(n, a), slot(n, b)],
+                        gain: branch.gain,
+                        delay: branch.delay,
+                    });
+                }
                 for row in 0..terminals {
                     for col in 0..terminals {
                         small_signal

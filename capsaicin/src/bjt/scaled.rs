@@ -47,6 +47,8 @@ pub(super) struct Scaled {
     pub bx: Depletion,
     pub substrate: Depletion,
     pub tf: f64,
+    /// Excess-phase delay in seconds, set by the nominal forward transit time.
+    pub delay: f64,
     pub xtf: f64,
     /// `1 / (1.44 vtf)`.
     pub inverse_vtf: f64,
@@ -257,6 +259,7 @@ impl Scaled {
             bx: part(1.0 - xcjc),
             substrate,
             tf,
+            delay: value("tf", 0.0) * value("ptf", 0.0).to_radians(),
             xtf: value("xtf", 0.0),
             inverse_vtf: inverse(1.44 * value("vtf", 0.0)),
             itf,
@@ -297,6 +300,7 @@ impl Scaled {
             ("re", self.re),
             ("rc", self.rc),
             ("tf", self.tf),
+            ("ptf", self.delay),
             ("tr", self.tr),
             ("itf", self.itf),
         ];

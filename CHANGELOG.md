@@ -8,6 +8,9 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- The Gummel-Poon bipolar transistor supports forward excess phase in AC
+  and transient. The two SKY130 5.5 V NPN cards and the 11 V NPN card now
+  load and match ngspice-47 in DC and AC (#616).
 - `capsaicin::bsim4::Dc::junction_charges` gives the depletion charge and
   capacitance of the BSIM4 source and drain junctions, with the capacitance
   checked against ngspice-47 on self-authored cards and on sky130 and
@@ -36,8 +39,7 @@ changed, and why it matters. The format is set out in
 - The built-in Gummel-Poon bipolar transistor (`level = 1` `npn` and `pnp`),
   `capsaicin::bjt`, checked against ngspice in DC, AC and transient. Bandgap
   and temperature-sensor circuits on the sky130 `pnp`, gf180mcu and SG13G2
-  `pnpMPA` cards can now be solved; cards with excess phase (`ptf`), such as
-  the sky130 `npn`, are refused (#599).
+  `pnpMPA` cards can now be solved (#599).
 - The Verilog-A time integral `idt`, in all its forms: an initial condition,
   a reset, and an absolute tolerance or a nature. Generated blocks solve it at
   the operating point, linearize it for AC and integrate it in a transient.

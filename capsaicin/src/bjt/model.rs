@@ -219,8 +219,8 @@ pub enum Polarity {
 /// let card = Model::new(Polarity::Pnp, [("is", 1e-17), ("va", 80.0), ("kf", 1e-12)])?;
 /// assert_eq!(card.get("vaf"), Some(80.0));
 /// assert_eq!(
-///     Model::new(Polarity::Npn, [("ptf", 20.0)]),
-///     Err(BjtError::Invalid { name: "ptf", value: 20.0 })
+///     Model::new(Polarity::Npn, [("ptf", -1.0)]),
+///     Err(BjtError::Invalid { name: "ptf", value: -1.0 })
 /// );
 /// assert_eq!(
 ///     Model::new(Polarity::Npn, [("rco", 100.0)]),
@@ -245,7 +245,7 @@ impl Model {
     ///
     /// [`BjtError`] for a parameter the model does not implement, one given
     /// twice, a level other than 1, or a value out of range. In particular
-    /// excess phase (`ptf`), the separate saturation currents `ibe` and
+    /// negative excess phase (`ptf`), the separate saturation currents `ibe` and
     /// `ibc`, `tlev` other than 0 and `dcap` other than 2 are refused.
     pub fn new<'a>(
         polarity: Polarity,
@@ -264,12 +264,12 @@ impl Model {
                 "is" | "nf" | "nr" | "ne" | "nc" | "ns" | "vje" | "vjc" | "vjs" => value > 0.0,
                 "iss" | "bf" | "br" | "vaf" | "var" | "ikf" | "ikr" | "ise" | "isc" | "rb"
                 | "irb" | "rbm" | "re" | "rc" | "cje" | "cjc" | "cjs" | "tf" | "xtf" | "vtf"
-                | "itf" | "tr" | "kf" => value >= 0.0,
+                | "itf" | "tr" | "kf" | "ptf" => value >= 0.0,
                 "nkf" => value > 0.0 && value <= 1.0,
                 "mje" | "mjc" | "mjs" => (0.0..1.0).contains(&value),
                 "fc" => (0.0..=0.95).contains(&value),
                 "xcjc" => (0.0..=1.0).contains(&value),
-                "ptf" | "ibe" | "ibc" | "tlev" => value == 0.0,
+                "ibe" | "ibc" | "tlev" => value == 0.0,
                 "tlevc" => value == 0.0 || value == 1.0,
                 "dcap" => value == 2.0,
                 "eg" => value >= 0.1,

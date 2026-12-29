@@ -1,7 +1,7 @@
 //! The bipolar transistors of a circuit as one [`Block`].
 
 use crate::diode::Environment;
-use crate::newton::{Block, Charges, Limiter, Linearized};
+use crate::newton::{Block, Charges, DelayedGain, Limiter, Linearized};
 
 use super::equations::junction;
 use super::model::{BjtError, Instance, Model, Polarity};
@@ -63,6 +63,7 @@ pub struct BjtBlock {
     substrate_sign: f64,
     limiters: Vec<Limiter>,
     has_charge: bool,
+    has_delay: bool,
 }
 
 impl BjtBlock {
@@ -134,6 +135,7 @@ impl BjtBlock {
         ];
         Ok(Self {
             has_charge: scaled.iter().any(Scaled::has_charge),
+            has_delay: scaled.iter().any(|s| s.delay > 0.0),
             sign,
             substrate_node,
             substrate_sign,
@@ -273,6 +275,81 @@ impl Block for BjtBlock {
                     slope(out, lane, row, BI, EI, sign * drop * p * gx.be);
                     slope(out, lane, row, BI, CI, sign * drop * p * gx.bc);
                 }
+            }
+        }
+    }
+
+    fn delayed_gain(&self, lane: usize, out: &Linearized) -> Option<DelayedGain> {
+        let delay = self.scaled[lane].delay;
+        (delay > 0.0).then(|| DelayedGain {
+            output: [CI, EI],
+            input: [BI, EI],
+            // At fixed Vbc the emitter column isolates the transport slope.
+            gain: -out.conductance(CI, EI, lane),
+            delay,
+        })
+    }
+
+    fn transient_states(&self) -> usize {
+        if self.has_delay {
+            2
+        } else {
+            0
+        }
+    }
+
+    fn update_transient(
+        &self,
+        v: &[f64],
+        previous: Option<(f64, &[f64])>,
+        state: &mut [f64],
+        out: &mut Linearized,
+    ) {
+        let lanes = out.lanes();
+        let (current, velocity) = state.split_at_mut(lanes);
+        for (lane, s) in self.scaled.iter().enumerate() {
+            if s.delay == 0.0 {
+                current[lane] = 0.0;
+                velocity[lane] = 0.0;
+                continue;
+            }
+            let at = |terminal: usize| v[terminal * lanes + lane];
+            let transport =
+                s.transport(self.sign * (at(BI) - at(EI)), self.sign * (at(BI) - at(CI)));
+            let (forward, slope_be) = transport.forward;
+            let qb = transport.qb;
+            let input = forward / qb.value;
+            let Some((step, last)) = previous else {
+                current[lane] = input;
+                velocity[lane] = 0.0;
+                continue;
+            };
+
+            // See docs/bjt.md#excess-phase for the ngspice-47 probe.
+            // Backward differences for y + tau y' + tau² y''/3 = input.
+            // Carry y and tau y' across accepted points. Normalizing both
+            // times first keeps the coefficients finite even for a tiny tau.
+            let scale = step.max(s.delay);
+            let h = step / scale;
+            let tau = s.delay / scale;
+            let den = tau * tau + 3.0 * h * (h + tau);
+            let follow = 3.0 * h * h / den;
+            let memory = tau * (tau + 3.0 * h) / den;
+            let drift = h * tau / den;
+            let change = input - last[lane];
+            let coast = drift * last[lanes + lane];
+            current[lane] = last[lane] + follow * change + coast;
+            velocity[lane] = 3.0 * drift * change + tau * tau / den * last[lanes + lane];
+
+            // DC already stamped the undelayed forward transport. Replace
+            // that component, including its base-charge derivatives.
+            let correction = coast - memory * change;
+            let be = -memory * (slope_be - input * qb.be) / qb.value;
+            let bc = memory * input * qb.bc / qb.value;
+            for (row, sign) in [(CI, 1.0), (EI, -1.0)] {
+                add(out, lane, row, sign * self.sign * correction);
+                slope(out, lane, row, BI, EI, sign * be);
+                slope(out, lane, row, BI, CI, sign * bc);
             }
         }
     }

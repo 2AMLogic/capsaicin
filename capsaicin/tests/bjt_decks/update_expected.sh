@@ -33,6 +33,12 @@ for deck in *.sp; do
     echo "$name: skipped, $missing is not set" >&2
     continue
   fi
+  card=$(sed -n 's/^\* npn-card: //p' <<<"$text")
+  if [[ -n "$card" ]]; then
+    model=$(bash npn_card.sh "$card")
+    marker="* npn-card: $card"
+    text="${text/"$marker"/"$model"}"
+  fi
   if grep -q '^\.tran ' "$deck"; then
     printf '%s\n' "$text" >"$TMP/$deck"
     (cd "$TMP" && "$NGSPICE" -b -r "$name.raw" "$deck" >"$name.log" 2>&1) \
@@ -81,7 +87,15 @@ PY
     grep -iE 'error|warn' "$TMP/$name.out" >&2
     exit 1
   fi
-  if grep -iE "unrecognized|warning.*(model|param)" "$TMP/$name.out" >&2; then
+  if [[ "$name" == pdk_sky130_npn_* ]]; then
+    # ngspice-47 diagnoses precisely these fields of the pinned NPN cards.
+    # Compare the whole warning list so a new ignored parameter fails.
+    diff -u <(printf '%s\n' 'Warning: Model issue' \
+      'unrecognized parameter (dcap) - ignored' \
+      'unrecognized parameter (gap1) - ignored' \
+      'unrecognized parameter (gap2) - ignored') \
+      <(sed -nE '/unrecognized|warning.*(model|param)/I{s/^Warning: Model issue on line [0-9]+ :$/Warning: Model issue/;p;}' "$TMP/$name.out")
+  elif grep -iE "unrecognized|warning.*(model|param)" "$TMP/$name.out" >&2; then
     echo "$name: the oracle did not take the deck as written" >&2
     exit 1
   fi

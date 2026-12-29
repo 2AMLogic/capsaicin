@@ -87,9 +87,8 @@ pub(super) struct Group<'a> {
 impl<'a> Group<'a> {
     pub(super) fn new(placed: Placed<'a>, rule: Rule) -> Self {
         let (terminals, lanes) = (placed.terminals, placed.lanes);
-        let history = ChargeHistory::new(terminals, lanes, rule);
+        let (history, trial) = ChargeHistory::for_block(placed.block, lanes, rule);
         let staged_history = history.clone();
-        let trial = Trial::new(terminals, lanes);
         let whole_trial = trial.clone();
         let points = terminals * lanes;
         Self {

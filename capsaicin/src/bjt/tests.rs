@@ -253,7 +253,7 @@ fn what_the_model_does_not_implement_is_refused_by_name() {
         );
     }
     for (name, value) in [
-        ("ptf", 20.0),
+        ("ptf", -1.0),
         ("ibe", 1e-16),
         ("ibc", 1e-16),
         ("tlev", 1.0),
@@ -314,4 +314,78 @@ fn a_minimum_base_resistance_needs_a_base_resistance() {
             if matches!(**error, BjtError::Invalid { name: "rbm", .. })),
         "{error:?}"
     );
+}
+
+#[test]
+fn excess_phase_leaves_dc_and_zero_phase_behavior_intact() {
+    for polarity in [Polarity::Npn, Polarity::Pnp] {
+        for invalid in [-0.1, f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            assert!(matches!(
+                Model::new(polarity, [("ptf", invalid)]),
+                Err(BjtError::Invalid { name: "ptf", .. })
+            ));
+        }
+        let make =
+            |params: &[(&str, f64)]| block(&[(&card(polarity, params), Instance::default())]);
+        let omitted = make(&[]);
+        let zero = make(&[("ptf", 0.0)]);
+        let phase = make(&[("ptf", 20.0)]);
+        assert_eq!(omitted, zero);
+        let mut dc = Linearized::new(7, 1);
+        let mut with_phase = dc.clone();
+        for (_, v) in BIASES {
+            let v = v.map(|x| if polarity == Polarity::Npn { x } else { -x });
+            zero.evaluate(&v, 1e-12, &mut dc);
+            phase.evaluate(&v, 1e-12, &mut with_phase);
+            assert_eq!(dc, with_phase);
+        }
+    }
+}
+
+#[test]
+fn excess_phase_trials_read_only_accepted_current_and_slope() {
+    use crate::transient::{ChargeHistory, Rule, Trial};
+
+    for polarity in [Polarity::Npn, Polarity::Pnp] {
+        let sign = if polarity == Polarity::Npn { 1.0 } else { -1.0 };
+        let model = card(polarity, &[("ptf", 20.0)]);
+        let device = block(&[(&model, Instance::default())]);
+        let bias = |b| [1.0, b, 0.0, 0.0, 1.0, b, 0.0].map(|x| sign * x);
+        for rule in [Rule::Trapezoidal, Rule::Gear2] {
+            let mut history = ChargeHistory::new(7, 1, rule);
+            let mut trial = Trial::new(7, 1);
+            history.linearize(&device, 0.0, &bias(0.65), 1e-12, &mut trial);
+            let initial = trial.current(4, 0);
+            history.accept(&trial);
+            history.linearize(&device, 5e-12, &bias(0.65), 1e-12, &mut trial);
+            assert_eq!(trial.current(4, 0), initial);
+            history.linearize(&device, 9e-12, &bias(0.68), 1e-12, &mut trial);
+            history.accept(&trial);
+
+            let accepted = history.clone();
+            // Discard a long step. Its current and velocity would both
+            // change the shorter retry.
+            history.linearize(&device, 2e-10, &bias(0.75), 1e-12, &mut trial);
+            history.linearize(&device, 2e-11, &bias(0.69), 1e-12, &mut trial);
+            let mut fresh = Trial::new(7, 1);
+            accepted.linearize(&device, 2e-11, &bias(0.69), 1e-12, &mut fresh);
+            assert_eq!(trial, fresh);
+            assert_eq!(history, accepted);
+
+            // With the history fixed, the implicit tangent must predict a
+            // change of each internal voltage for either polarity.
+            for col in [4, 5, 6] {
+                let slope = trial.conductance(4, col, 0);
+                let at = |delta| {
+                    let mut v = bias(0.69);
+                    v[col] += delta;
+                    let mut shifted = Trial::new(7, 1);
+                    history.linearize(&device, 2e-11, &v, 1e-12, &mut shifted);
+                    shifted.current(4, 0)
+                };
+                let numeric = (at(1e-7) - at(-1e-7)) / 2e-7;
+                assert!((slope - numeric).abs() < 1e-10 + 1e-6 * slope.abs());
+            }
+        }
+    }
 }

@@ -14,9 +14,10 @@
 //! ([`AcAnalysis::around`]): every block is evaluated once, at the
 //! solution voltages and with the options' gmin, into the conductances
 //! `dI_i/dV_j` and the capacitances `dQ_i/dV_j` of its instances, and each
-//! frequency stamps those as `G + j omega C` on top of the linear stamps,
-//! the way the Newton iteration stamps `G`. Without an operating point a
-//! nonlinear circuit is refused.
+//! frequency stamps those as `G + j omega C` on top of the linear stamps.
+//! A block can also identify a component of `G` with a transport delay,
+//! which the sweep rotates by its phase at each frequency. A nonlinear
+//! circuit requires an operating point.
 //!
 //! ```
 //! use capsaicin::ac::{AcAnalysis, FrequencyGrid, Spacing};
@@ -164,7 +165,8 @@ impl<'a, S: SparseLu<Value = Complex>> AcAnalysis<'a, S> {
     /// small-signal model of its nonlinear instances: every block is
     /// evaluated once, at the solution voltages and with the options' gmin,
     /// into the conductances and the capacitances each frequency then stamps
-    /// as `G + j omega C` beside the linear stamps. A linear circuit's
+    /// as `G + j omega C`, with a phase rotation for any delayed gain.
+    /// A linear circuit's
     /// operating point is accepted too, and adds nothing.
     ///
     /// # Errors
