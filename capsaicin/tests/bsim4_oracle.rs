@@ -170,8 +170,8 @@
 //! The cold decks hold their 0.5 V forward body or reversed drain bias, with
 //! the junction currents and conductances beside the channel quantities. The 16
 //! V n-channel decks of the `ff` and `sf` corners and of −40 °C take `x24` at
-//! 15 V, where the lifted body's junction conducts, under `reltol=1e-8`, and
-//! leave out `x27` at 16 V (`docs/bsim4.md`). The two `*_squares` decks
+//! 15 V and `x27` at 16 V, where the lifted body's junction conducts, under
+//! `reltol=1e-8` (`docs/bsim4.md`). The two `*_squares` decks
 //! repeat the `nfet_03v3` and `nfet_01v8` instances with diffusion squares
 //! on the wrapper.
 //!
@@ -208,7 +208,13 @@
 //! 0.3 V. Each device is held at the five corners and at −40 °C, 27 °C and
 //! 125 °C. The `_forward_body` decks of the six wrappers take 0.5 V, where
 //! the junction current of the core crosses the blocks, and hold `ibs`,
-//! `ibd`, `gbs` and `gbd` too (`behind_conducting_junctions`).
+//! `ibd`, `gbs` and `gbd` too (`behind_conducting_junctions`). The
+//! `pinned_gf180mcu_<device>_forward_body` decks of the five standard
+//! devices, `nfet_03v3`, `pfet_03v3`, `nfet_06v0`, `pfet_06v0` and
+//! `nfet_06v0_nvt`, take the instances of the card's own deck at the body
+//! 0.5 V forward of the source, at the corners and temperatures of that deck,
+//! and hold the junction quantities beside the nine: the 4.5 cards carry the
+//! current of their zero-area junction there and the 4.6 cards gmin alone.
 //!
 //! The `pinned_<pdk>_<device>_grid` decks hold every device of the
 //! `device-oracle` catalogue at its default geometry on the default grid
@@ -3051,17 +3057,27 @@ const SEVEN_DECK_FAMILIES: [(&str, &str, &str, &[&str]); 2] = [
             "nfet_03v3",
             "nfet_03v3_bins",
             "nfet_03v3_dss",
+            "nfet_03v3_dss_forward_body",
+            "nfet_03v3_forward_body",
             "nfet_05v0",
+            "nfet_05v0_forward_body",
             "nfet_06v0_current",
             "nfet_06v0_dss",
+            "nfet_06v0_dss_forward_body",
+            "nfet_06v0_forward_body",
             "nfet_10v0_asym",
             "nfet_10v0_asym_bias",
             "pfet_03v3",
             "pfet_03v3_bins",
             "pfet_03v3_dss",
+            "pfet_03v3_dss_forward_body",
+            "pfet_03v3_forward_body",
             "pfet_05v0",
+            "pfet_05v0_forward_body",
             "pfet_06v0",
             "pfet_06v0_dss",
+            "pfet_06v0_dss_forward_body",
+            "pfet_06v0_forward_body",
             "pfet_10v0_asym",
             "pfet_10v0_asym_bias",
         ],
@@ -3191,6 +3207,9 @@ fn every_deck_has_an_expected_file_that_lists_what_it_observes() {
         "pinned_gf180mcu_nfet_06v0_nvt.sp",
         "pinned_gf180mcu_nfet_06v0_nvt_cold.sp",
         "pinned_gf180mcu_nfet_06v0_nvt_hot.sp",
+        "pinned_gf180mcu_nfet_06v0_nvt_forward_body.sp",
+        "pinned_gf180mcu_nfet_06v0_nvt_forward_body_cold.sp",
+        "pinned_gf180mcu_nfet_06v0_nvt_forward_body_hot.sp",
         "version_defaults.sp",
         "stress_effect.sp",
         "stress_effect_temperature.sp",
