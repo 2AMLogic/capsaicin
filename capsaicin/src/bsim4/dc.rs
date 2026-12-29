@@ -34,9 +34,9 @@ pub const THERMAL_VOLTAGE_PER_KELVIN: f64 = 8.617087e-5;
 
 // BSIM4.5 and 4.6 electrostatic constants measured from the oxide and
 // depletion capacitances and the DIBL length (see docs/bsim4.md).
-const ORACLE_CHARGE: f64 = 1.60219e-19; // C
-const ORACLE_EPS0: f64 = 8.85418e-12; // F/m
-const ORACLE_EPS_SI: f64 = 1.03594e-10; // F/m
+pub(super) const ORACLE_CHARGE: f64 = 1.60219e-19; // C
+pub(super) const ORACLE_EPS0: f64 = 8.85418e-12; // F/m
+pub(super) const ORACLE_EPS_SI: f64 = 1.03594e-10; // F/m
 
 const NARROW_STEP: f64 = 1.0e-8;
 
@@ -156,38 +156,38 @@ pub struct LeakageConductances {
 
 /// The quantities that depend on the instance geometry and the temperature
 /// but not on the bias: section 1.3 and the doping terms of 2.2 and 2.4.
-struct Sized {
-    leff: f64,
-    weffp: f64,
-    weffcj: f64,
-    phis: f64,
-    sqrt_phis: f64,
+pub(super) struct Sized {
+    pub(super) leff: f64,
+    pub(super) weffp: f64,
+    pub(super) weffcj: f64,
+    pub(super) phis: f64,
+    pub(super) sqrt_phis: f64,
     /// The zero-body-bias depletion capacitance per unit area (3.1.6a).
-    cdep0: f64,
+    pub(super) cdep0: f64,
     /// The zero-body-bias characteristic length (2.4.10, 5.7.10).
-    lt0: f64,
-    vbi: f64,
+    pub(super) lt0: f64,
+    pub(super) vbi: f64,
     /// `type · vth0`: the threshold of the equivalent n-channel device.
-    vth0: f64,
+    pub(super) vth0: f64,
     /// The flat-band voltage of the equivalent n-channel device: `vfb`
     /// when the card gives it, else from `vth0` (2.1.4).
-    vfb: f64,
+    pub(super) vfb: f64,
     /// The body-effect coefficients as the oracle holds them for this
     /// card: written, or the default of the one the card omits while it
     /// writes the other, or the pair (2.2.8) to (2.2.12) derive when it
     /// writes neither (`Dc::body_coefficients`).
-    k1: f64,
+    pub(super) k1: f64,
     /// The card's `k2` and `eta0` with the shifts the stress effect gives
     /// them for this instance.
-    k2: f64,
-    eta0: f64,
+    pub(super) k2: f64,
+    pub(super) eta0: f64,
 }
 
 /// The quantities of the threshold model that the current needs too.
-struct Body<const TRACK: bool> {
-    vbs_eff: Tangent<TRACK>,
-    xdep: Tangent<TRACK>,
-    lt: Tangent<TRACK>,
+pub(super) struct Body<const TRACK: bool> {
+    pub(super) vbs_eff: Tangent<TRACK>,
+    pub(super) xdep: Tangent<TRACK>,
+    pub(super) lt: Tangent<TRACK>,
 }
 
 /// What the oracle adds to the square of a threshold stress factor before
@@ -231,9 +231,9 @@ struct TerminalNodes {
 /// two junction diodes.
 #[derive(Clone, Copy)]
 pub(super) struct Intrinsic {
-    vds: f64,
-    vgs: f64,
-    vbs: f64,
+    pub(super) vds: f64,
+    pub(super) vgs: f64,
+    pub(super) vbs: f64,
     pub(super) junctions: [f64; 2],
 }
 
@@ -477,7 +477,7 @@ impl Dc {
     /// (2.3.3): that of the evaluation, and at `tempmod` 2 and 3 that of
     /// the card's `tnom` ((2.21) of the BSIM4.8.0 manual: the shift has no
     /// temperature dependence there; `temperature_model_later*.sp`).
-    fn pocket_dits_thermal_voltage(&self) -> f64 {
+    pub(super) fn pocket_dits_thermal_voltage(&self) -> f64 {
         if self.params.tempmod >= 2 {
             THERMAL_VOLTAGE_PER_KELVIN * (self.params.tnom + KELVIN)
         } else {
@@ -491,7 +491,7 @@ impl Dc {
         (p.epsrox * ORACLE_EPS0) / p.toxe()
     }
 
-    fn sign(&self) -> f64 {
+    pub(super) fn sign(&self) -> f64 {
         match self.polarity {
             Polarity::Nmos => 1.0,
             Polarity::Pmos => -1.0,
@@ -988,7 +988,7 @@ impl Dc {
     /// The effective channel length and width (1.3.1 to 1.3.9) and the
     /// quantities derived from the doping (2.2.7, 2.4.2), on a card
     /// already scaled to the instance.
-    fn size(&self, inst: &Instance) -> Result<Sized, Unsupported> {
+    pub(super) fn size(&self, inst: &Instance) -> Result<Sized, Unsupported> {
         let p = &self.params;
         // The cards write dopings in cm⁻³; the equations are in metres.
         let ndep = p.ndep * 1.0e6;
@@ -1755,7 +1755,7 @@ impl Dc {
     /// The body bias seen by the model (2.5.8 to 2.5.10), the depletion
     /// width (2.4.5) and the characteristic length `lt` (2.4.4), for an
     /// n-channel device.
-    fn body<const TRACK: bool>(&self, s: &Sized, vbs: Tangent<TRACK>) -> Body<TRACK> {
+    pub(super) fn body<const TRACK: bool>(&self, s: &Sized, vbs: Tangent<TRACK>) -> Body<TRACK> {
         let p = &self.params;
         let delta1 = 0.001;
         const DEFAULT_MIN_VBC: f64 = -30.0;
@@ -1814,7 +1814,7 @@ impl Dc {
     /// The subthreshold swing factor (3.2.3) and what else the threshold
     /// and the gate overdrive need of it: the short-channel factor of the
     /// `cdsc` term.
-    fn swing_factor<const TRACK: bool>(
+    pub(super) fn swing_factor<const TRACK: bool>(
         &self,
         s: &Sized,
         b: &Body<TRACK>,
@@ -1839,7 +1839,7 @@ impl Dc {
     /// The threshold voltage of the equivalent n-channel device, (2.5.5)
     /// with the pocket-implant DITS term (2.3.3) and the temperature term
     /// (12.1.1).
-    fn vth_n<const TRACK: bool>(
+    pub(super) fn vth_n<const TRACK: bool>(
         &self,
         s: &Sized,
         b: &Body<TRACK>,
@@ -1915,7 +1915,11 @@ impl Dc {
     /// Vgs - Vfb - Φs` and `a = εox² / (2 q NGATE εsi Toxe²)`, for a
     /// positive `Vgvo`. The bandgap limit measured in `docs/bsim4.md`
     /// applies to this depletion before it is subtracted from the overdrive.
-    fn poly_gate_drop<const TRACK: bool>(&self, s: &Sized, vgs: Tangent<TRACK>) -> Tangent<TRACK> {
+    pub(super) fn poly_gate_drop<const TRACK: bool>(
+        &self,
+        s: &Sized,
+        vgs: Tangent<TRACK>,
+    ) -> Tangent<TRACK> {
         let vgvo = vgs - s.vfb - s.phis;
         if self.params.ngate <= 1.0e18 || vgvo.value <= 0.0 {
             return Tangent::from(0.0);
@@ -2879,7 +2883,7 @@ fn frame_sign(vds: f64) -> f64 {
 
 /// Smooth positive continuation of `1 + t` for the KETA and PVAG factors.
 /// The value and slope match at `t = -0.9` (see the probes in `docs/bsim4.md`).
-fn limited_one_plus<const TRACK: bool>(t: Tangent<TRACK>) -> Tangent<TRACK> {
+pub(super) fn limited_one_plus<const TRACK: bool>(t: Tangent<TRACK>) -> Tangent<TRACK> {
     if t.value >= -0.9 {
         1.0 + t
     } else {
@@ -2935,15 +2939,15 @@ struct GateOverdrive<const TRACK: bool> {
 
 /// The subthreshold swing factor (3.2.3): its sum, the short-channel
 /// factor of its `cdsc` term and the slope of the limit below 0.5.
-struct Swing<const TRACK: bool> {
-    n: Tangent<TRACK>,
-    factor: Tangent<TRACK>,
+pub(super) struct Swing<const TRACK: bool> {
+    pub(super) n: Tangent<TRACK>,
+    pub(super) factor: Tangent<TRACK>,
 }
 
 /// The threshold and the DIBL contribution to its drain slope.
-struct Threshold<const TRACK: bool> {
-    vth: Tangent<TRACK>,
-    dibl_slope: f64,
+pub(super) struct Threshold<const TRACK: bool> {
+    pub(super) vth: Tangent<TRACK>,
+    pub(super) dibl_slope: f64,
 }
 
 /// The normalized gate-overdrive numerator and the rounding of the sum

@@ -1,0 +1,448 @@
+//! The intrinsic gate and channel charges of the charge-thickness model,
+//! `capmod = 2`: chapter 7 of the BSIM4.5.0 manual (7.2 for the methodology,
+//! 7.3 for the charge thickness, 7.4.3 for the charges). Where the manual
+//! leaves a choice open, what ngspice-47 does is measured and recorded in
+//! `docs/bsim4.md`, "The intrinsic charges and capacitances".
+
+use super::dc::{
+    limited_one_plus, Dc, Unsupported, KELVIN, ORACLE_CHARGE, ORACLE_EPS0, ORACLE_EPS_SI,
+    THERMAL_VOLTAGE_PER_KELVIN,
+};
+use super::params::Instance;
+use super::tangent::Tangent;
+
+type Dual = Tangent<true>;
+
+/// The smallest `ckappas` or `ckappad` the oracle keeps, in volts.
+const CKAPPA_FLOOR: f64 = 0.02;
+
+/// The intrinsic charges of one instance and their derivatives, both in the
+/// terminal order drain, gate, source, body of an instance line.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TerminalCharges {
+    /// The charge of each terminal in coulombs, as the oracle's `@m[qd]`,
+    /// `@m[qg]`, `@m[qs]` and `@m[qb]` on an n-channel card; a p-channel
+    /// card carries the opposite sign. The four sum to zero.
+    pub charge: [f64; 4],
+    /// `capacitance[i][j]`: the derivative of `charge[i]` in the voltage of
+    /// terminal `j`, in farads, the other three held. Rows and columns sum
+    /// to zero.
+    pub capacitance: [[f64; 4]; 4],
+}
+
+impl Dc {
+    /// The intrinsic terminal charges and quasi-static capacitances at the
+    /// applied voltages `vds`, `vgs` and `vbs`, all relative to the external
+    /// source. They are those of the intrinsic device at the voltages its
+    /// terminal resistances and substrate network leave it, multiplied by
+    /// `nf` and `m`. Overlap, fringing and junction charge are not included
+    /// ([`Dc::junction_charges`] has the last).
+    pub fn terminal_charges(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        vbs: f64,
+    ) -> Result<TerminalCharges, Unsupported> {
+        let dc = self.for_current(inst)?;
+        let p = &dc.params;
+        if p.capmod != 2 {
+            return Err(Unsupported("a capacitance model other than capmod = 2"));
+        }
+        let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
+        // The source and drain exchange roles below zero drain bias.
+        let reverse = at.vds < 0.0;
+        let mut result = TerminalCharges::default();
+        // One pass for the voltage of the drain, the gate and the body.
+        for (column, seed) in [
+            (0, [1.0, 0.0, 0.0]),
+            (1, [0.0, 1.0, 0.0]),
+            (3, [0.0, 0.0, 1.0]),
+        ] {
+            let mut vd = Dual::new(at.vds, seed[0]);
+            let mut vg = Dual::new(at.vgs, seed[1]);
+            let mut vb = Dual::new(at.vbs, seed[2]);
+            if reverse {
+                (vg, vb) = (vg - vd, vb - vd);
+                vd = -vd;
+            }
+            let [mut qd, qg, mut qs, qb] = dc.forward_charges(inst, vd, vg, vb)?;
+            if reverse {
+                (qd, qs) = (qs, qd);
+            }
+            for (row, q) in [qd, qg, qs, qb].into_iter().enumerate() {
+                let scale = inst.m * inst.nf.max(1.0);
+                result.charge[row] = dc.sign() * scale * q.value;
+                result.capacitance[row][column] = scale * q.slope;
+            }
+        }
+        for row in &mut result.capacitance {
+            row[2] = -(row[0] + row[1] + row[3]);
+        }
+        if result
+            .capacitance
+            .iter()
+            .flatten()
+            .chain(&result.charge)
+            .any(|v| !v.is_finite())
+        {
+            return Err(Unsupported("a non-finite terminal charge or capacitance"));
+        }
+        Ok(result)
+    }
+
+    /// The charges of the gate overlap and outer fringing capacitances (7.5)
+    /// and their derivatives, at the biases and in the terminal order of
+    /// [`Dc::terminal_charges`], multiplied by `nf` and `m`. They belong to
+    /// the physical source and drain, so nothing is exchanged below zero
+    /// drain bias.
+    pub fn overlap_charges(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        vbs: f64,
+    ) -> Result<TerminalCharges, Unsupported> {
+        let dc = self.for_current(inst)?;
+        let p = &dc.params;
+        if p.capmod != 2 {
+            return Err(Unsupported("a capacitance model other than capmod = 2"));
+        }
+        let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
+        let (length, width) = dc.charge_dimensions(inst)?;
+        let coxe = dc.coxe();
+        // Appendix A, note 6 and (7.5.1).
+        let computed = |lightly_doped: f64| {
+            if p.dlc_given && p.dlc > 0.0 {
+                (p.dlc * coxe - lightly_doped).max(0.0)
+            } else {
+                0.6 * p.xj * coxe
+            }
+        };
+        let cgso = if p.cgso_given {
+            p.cgso
+        } else {
+            computed(p.cgsl)
+        };
+        let cgdo = if p.cgdo_given {
+            p.cgdo
+        } else {
+            computed(p.cgdl)
+        };
+        let dwc = if p.dwc_given { p.dwc } else { p.wint };
+        let cgbo = if p.cgbo_given {
+            p.cgbo
+        } else {
+            2.0 * dwc * coxe
+        };
+        let cf = if p.cf_given {
+            p.cf
+        } else {
+            2.0 * p.epsrox * ORACLE_EPS0 / std::f64::consts::PI * (4.0e-7 / p.toxe()).ln_1p()
+        };
+        // The oracle floors both coefficients (`docs/bsim4.md`).
+        let ckappas = p.ckappas.max(CKAPPA_FLOOR);
+        let ckappad = if p.ckappad_given {
+            p.ckappad.max(CKAPPA_FLOOR)
+        } else {
+            ckappas
+        };
+        // (7.5.2) to (7.5.5): the charge per unit width between the gate and
+        // one diffusion, and its derivative in the voltage across them.
+        let side = |v: f64, fixed: f64, lightly_doped: f64, kappa: f64| {
+            let v = Dual::new(v, 1.0);
+            let shifted = v + 0.02;
+            let overlap = 0.5 * (shifted - (shifted * shifted + 0.08).sqrt());
+            let depletion = 0.5 * kappa * ((1.0 - 4.0 * overlap / kappa).sqrt() - 1.0);
+            v * (fixed + cf) + (v - overlap - depletion) * lightly_doped
+        };
+        let scale = dc.sign() * inst.m * inst.nf.max(1.0);
+        let source = side(at.vgs, cgso, p.cgsl, ckappas);
+        let drain = side(at.vgs - at.vds, cgdo, p.cgdl, ckappad);
+        let body = cgbo * length;
+        let (qs, qd) = (width * source.value, width * drain.value);
+        let qb = body * (at.vgs - at.vbs);
+        let cs = inst.m * inst.nf.max(1.0) * width * source.slope;
+        let cd = inst.m * inst.nf.max(1.0) * width * drain.slope;
+        let cb = inst.m * inst.nf.max(1.0) * body;
+        Ok(TerminalCharges {
+            charge: [
+                -scale * qd,
+                scale * (qs + qd + qb),
+                -scale * qs,
+                -scale * qb,
+            ],
+            capacitance: [
+                [cd, -cd, 0.0, 0.0],
+                [-cd, cs + cd + cb, -cs, -cb],
+                [0.0, -cs, cs, 0.0],
+                [0.0, -cb, 0.0, cb],
+            ],
+        })
+    }
+
+    /// The length and width of the charge model: (1.3.5) to (1.3.9) with the
+    /// C-V reductions.
+    fn charge_dimensions(&self, inst: &Instance) -> Result<(f64, f64), Unsupported> {
+        let p = &self.params;
+        let le = inst.l + p.xl;
+        let we = inst.w / inst.nf.max(1.0) + p.xw;
+        let or = |given: bool, own: f64, dc: f64| if given { own } else { dc };
+        let (l_lln, w_lwn) = (le.powf(p.lln), we.powf(p.lwn));
+        let dl = or(p.dlc_given, p.dlc, p.lint)
+            + or(p.llc_given, p.llc, p.ll) / l_lln
+            + or(p.lwc_given, p.lwc, p.lw) / w_lwn
+            + or(p.lwlc_given, p.lwlc, p.lwl) / (l_lln * w_lwn);
+        let (l_wln, w_wwn) = (le.powf(p.wln), we.powf(p.wwn));
+        let dw = or(p.dwc_given, p.dwc, p.wint)
+            + or(p.wlc_given, p.wlc, p.wl) / l_wln
+            + or(p.wwc_given, p.wwc, p.ww) / w_wwn
+            + or(p.wwlc_given, p.wwlc, p.wwl) / (l_wln * w_wwn);
+        let (length, width) = (le - 2.0 * dl, we - 2.0 * dw);
+        let positive = |v: f64| v.is_finite() && v > 0.0;
+        if !positive(length) || !positive(width) {
+            return Err(Unsupported(
+                "invalid effective length or width of the charge model",
+            ));
+        }
+        Ok((length, width))
+    }
+
+    /// The charges `[qd, qg, qs, qb]` of one finger of the equivalent
+    /// n-channel device in forward operation, on a card already scaled to
+    /// the instance.
+    fn forward_charges(
+        &self,
+        inst: &Instance,
+        vds: Dual,
+        vgs: Dual,
+        vbs: Dual,
+    ) -> Result<[Dual; 4], Unsupported> {
+        let p = &self.params;
+        let s = self.size(inst)?;
+        let (length, width) = self.charge_dimensions(inst)?;
+        let vt = self.vt();
+        let b = self.body(&s, vbs);
+        let vbseff = b.vbs_eff;
+        let swing = self.swing_factor(&s, &b, vds);
+        let vth = self.vth_n(&s, &b, vds, &swing)?.vth;
+        let k1ox = s.k1 * p.toxe() / p.toxm();
+        let k2ox = s.k2 * p.toxe() / p.toxm();
+        if !(k1ox > 0.0 && p.moin > 0.0 && p.noff > 0.0) {
+            return Err(Unsupported(
+                "k1, moin or noff outside the positive range of the charge model",
+            ));
+        }
+
+        // (7.2.14): the flat-band voltage from the threshold at zero bias.
+        let zero = Dual::from(0.0);
+        let b0 = self.body(&s, zero);
+        let swing0 = self.swing_factor(&s, &b0, zero);
+        // The zero-bias threshold holds `(k1ox - k1) sqrt(Phis) sqrt(1 +
+        // lpeb/Leff)`; that and a further `k1 sqrt(Phis)` come out of it.
+        let body_term = (k1ox - s.k1) * (1.0 + p.lpeb / s.leff).sqrt() + s.k1;
+        let mut vfbzb =
+            self.vth_n(&s, &b0, zero, &swing0)?.vth.value - s.phis - body_term * s.sqrt_phis;
+        // The oracle leaves the pocket-implant DITS shift out of it.
+        if p.dvtp0 > 0.0 {
+            vfbzb -= swing0.n.value
+                * self.pocket_dits_thermal_voltage()
+                * (2.0 * p.dvtp0 / s.leff).ln_1p();
+        }
+
+        // (7.2.13): the smoothed flat-band voltage, on the gate voltage less
+        // the poly-gate depletion.
+        let vgse = vgs - self.poly_gate_drop(&s, vgs);
+        let v0 = vfbzb - vgse + vbseff - 0.02;
+        let vgbacc = 0.5 * (v0 + (v0 * v0 + 0.08 * vfbzb.abs()).sqrt());
+        let vfbeff = vfbzb - vgbacc;
+
+        // (7.3.1) to (7.3.3): the oxide in series with the charge layer.
+        let coxp = p.epsrox * ORACLE_EPS0 / p.toxp();
+        let series = |thickness: Dual| {
+            let centroid = ORACLE_EPS_SI / thickness;
+            coxp * centroid / (coxp + centroid)
+        };
+        let ndep = p.ndep * 1.0e6;
+        // The oracle takes the Debye length at the nominal temperature.
+        let vt_nom = THERMAL_VOLTAGE_PER_KELVIN * (p.tnom + KELVIN);
+        let debye = (ORACLE_EPS_SI * vt_nom / (ORACLE_CHARGE * ndep)).sqrt();
+        let xmax = debye / 3.0;
+        let delta = 1.0e-3 * p.toxp();
+        let field = (vgse - vbseff - vfbzb) * (1.0e-8 / p.toxp());
+        let exponent = p.acde * (p.ndep / 2.0e16).powf(-0.25) * field;
+        let xdc = if exponent.value > 34.0 {
+            Dual::from(xmax * 34.0_f64.exp())
+        } else {
+            xmax * exponent.exp()
+        };
+        let x0 = xmax - xdc - delta;
+        let xdc = xmax - 0.5 * (x0 + (x0 * x0 + 4.0 * delta * xmax).sqrt());
+        let area = width * length;
+        let cacc = area * series(xdc);
+
+        // (7.2.9): the overdrive of the charge model.
+        let noff_nvt = p.noff * vt * swing.n;
+        let x = (vgse - vth - p.voffcv) / noff_nvt;
+        let vgsteff = if x.value > 34.0 {
+            noff_nvt * x
+        } else {
+            noff_nvt * x.exp().ln_1p()
+        };
+
+        // (7.3.4) to (7.3.7): the inversion layer.
+        let flat_band = (s.vth0 - s.vfb - s.phis).max(0.0);
+        let field = (vgsteff + 4.0 * flat_band) * (1.0e-8 / (2.0 * p.toxp()));
+        let xinv = 1.9e-9 / (1.0 + field.powf(0.7));
+        let cinv = area * series(xinv);
+        let body_charge = vgsteff * (vgsteff + 2.0 * k1ox * s.sqrt_phis);
+        let phi = vt * (body_charge / (p.moin * k1ox * k1ox * vt)).ln_1p();
+        let t = vgsteff - phi - 0.001;
+        let gst = 0.5 * (t + (t * t + 0.004 * vgsteff).sqrt());
+
+        // (7.2.8), (7.2.10): the bulk charge factor, without the gate-bias
+        // term of the current's.
+        let r = s.leff / (s.leff + 2.0 * (p.xj * b.xdep).sqrt());
+        let f_doping = (1.0 + p.lpeb / s.leff).sqrt() * k1ox / (2.0 * (s.phis - vbseff).sqrt())
+            + k2ox
+            - p.k3b * s.phis * p.toxe() / (s.weffp + p.w0);
+        let abulk = 1.0 + f_doping * (p.a0 * r + p.b0 / (s.weffp + p.b1));
+        let abulk = if abulk.value < 0.1 {
+            (0.2 - abulk) / (3.0 - 20.0 * abulk)
+        } else {
+            abulk
+        };
+        let abulk =
+            abulk / limited_one_plus(p.keta * vbseff) * (1.0 + (p.clc / length).powf(p.cle));
+
+        // (7.4.3): the drain voltage that smooths into saturation.
+        let vdsat = gst / abulk;
+        let v1 = vdsat - vds - 0.02;
+        let vcveff = vdsat - 0.5 * (v1 + (v1 * v1 + 0.08 * vdsat).sqrt());
+
+        let qacc = cacc * vgbacc;
+        // (7.4.3) `Qsub0`, linear where the voltage across it is negative
+        // (`docs/bsim4.md`).
+        let across = vgse - vfbeff - vbseff - vgsteff;
+        let qsub = if across.value < 0.0 {
+            -cacc * across
+        } else {
+            let root = (1.0 + 4.0 * across / (k1ox * k1ox)).sqrt();
+            cacc * (-0.5 * k1ox * k1ox) * (root - 1.0)
+        };
+
+        // `abulk vcveff` and the mean overdrive along the channel; the
+        // latter vanishes only with the former, far below threshold.
+        let tv = abulk * vcveff;
+        let mean = gst - 0.5 * tv + 1.0e-20;
+        let qinv = -cinv * (gst - 0.5 * tv + tv * tv / (12.0 * mean));
+        let one_m = 1.0 - abulk;
+        let dqsub = cinv * (0.5 * one_m * vcveff - one_m * tv * vcveff / (12.0 * mean));
+        let qd = if p.xpart > 0.5 {
+            -0.5 * cinv * (gst - 1.5 * tv + 0.25 * tv * tv / mean)
+        } else if p.xpart < 0.5 {
+            // 40/60: the manual's cubic over `2 mean²`.
+            let u = tv / mean;
+            let g = gst / mean;
+            -0.5 * cinv * mean * (g * g * g - (5.0 / 3.0) * g * g * u + g * u * u - 0.2 * u * u * u)
+        } else {
+            0.5 * qinv
+        };
+        let qs = qinv - qd;
+        let qb = qacc + qsub + dqsub;
+        Ok([qd, -(qinv + qb), qs, qb])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::params::{Params, Polarity};
+    use super::*;
+
+    /// Relative and absolute tolerance, in farads, of a capacitance against
+    /// the central difference of its charges over `2 STEP`.
+    const RTOL: f64 = 1.0e-5;
+    const FLOOR: f64 = 1.0e-19;
+    const STEP: f64 = 1.0e-6;
+
+    type Model = fn(&Dc, &Instance, f64, f64, f64) -> Result<TerminalCharges, Unsupported>;
+
+    fn check(model: Model, dc: &Dc, sign: f64) {
+        let inst = Instance {
+            w: 2.0e-6,
+            l: 0.5e-6,
+            nf: 2.0,
+            m: 3.0,
+            ..Instance::default()
+        };
+        // Accumulation to strong inversion, both regions of the drain, at
+        // reverse drain bias and with the body biased either way.
+        for vds in [-1.2, -0.3, 0.05, 0.3, 1.2] {
+            for vgs in [-2.0, -0.7, 0.1, 0.55, 1.6] {
+                for vbs in [-0.9, 0.2] {
+                    let v = [sign * vds, sign * vgs, sign * vbs];
+                    let at = |v: [f64; 3]| model(dc, &inst, v[0], v[1], v[2]).unwrap();
+                    let here = at(v);
+                    let scale = here.charge.iter().fold(0.0_f64, |a, q| a.max(q.abs()));
+                    assert!(here.charge.iter().sum::<f64>().abs() <= 1e-12 * scale);
+                    for k in 0..4 {
+                        let row: f64 = here.capacitance[k].iter().sum();
+                        let column: f64 = here.capacitance.iter().map(|r| r[k]).sum();
+                        assert!(row.abs() <= 1e-26 && column.abs() <= 1e-26, "{v:?}");
+                    }
+                    for (axis, column) in [(0, 0), (1, 1), (2, 3)] {
+                        let shifted = |h: f64| {
+                            let mut v = v;
+                            v[axis] += h;
+                            at(v).charge
+                        };
+                        let (high, low) = (shifted(STEP), shifted(-STEP));
+                        for row in 0..4 {
+                            let want = (high[row] - low[row]) / (2.0 * STEP);
+                            let got = here.capacitance[row][column];
+                            assert!(
+                                (got - want).abs() <= RTOL * want.abs() + FLOOR,
+                                "{v:?} c[{row}][{column}]: {got:e}, difference {want:e}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn capacitances_are_the_derivatives_of_conserved_charges() {
+        for (polarity, sign) in [(Polarity::Nmos, 1.0), (Polarity::Pmos, -1.0)] {
+            for xpart in [0.0, 0.5, 1.0] {
+                let mut p = Params::with_polarity(polarity);
+                for (name, value) in [
+                    ("xpart", xpart),
+                    ("ngate", 1.0e20),
+                    ("cgsl", 1.5e-10),
+                    ("cgdl", 2.5e-10),
+                ] {
+                    assert!(p.set(name, value));
+                }
+                let dc = Dc::new(p, polarity, 27.0);
+                check(Dc::terminal_charges, &dc, sign);
+                check(Dc::overlap_charges, &dc, sign);
+            }
+        }
+    }
+
+    #[test]
+    fn a_capacitance_model_other_than_2_is_refused() {
+        let inst = Instance {
+            w: 1.0e-6,
+            l: 1.0e-6,
+            ..Instance::default()
+        };
+        for (name, value) in [("capmod", 0.0), ("capmod", 1.0)] {
+            let mut p = Params::default();
+            assert!(p.set(name, value));
+            let dc = Dc::new(p, Polarity::Nmos, 27.0);
+            assert!(dc.terminal_charges(&inst, 0.1, 0.5, 0.0).is_err());
+        }
+    }
+}

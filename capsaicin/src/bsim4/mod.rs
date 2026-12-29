@@ -17,19 +17,23 @@
 //! `bsim4_decks/aborted/`, both current entry points name the parameter
 //! that prevents evaluation.
 //! The depletion charge and capacitance of the source and drain junctions
-//! (10.2, 12.6) are [`Dc::junction_charges`]. The gate and channel charges
-//! and capacitances of chapter 7 follow under #121.
+//! (10.2, 12.6) are [`Dc::junction_charges`]; the intrinsic gate and channel
+//! charges and capacitances of chapter 7 (`capmod = 2`) are
+//! [`Dc::terminal_charges`], and those of the gate overlap and fringing
+//! [`Dc::overlap_charges`].
 //!
 //! The reference is the BSIM4.5.0 manual (BSIM Group, UC Berkeley, 2005,
 //! `docs/sources.md`, row "BSIM4.5.0 manual"). The Berkeley reference code
 //! and the oracle's BSIM4 sources are not opened for this model
 //! (`CONTRIBUTING.md`, the licence boundary).
 
+mod charge;
 pub mod dc;
 mod junction;
 pub mod params;
 mod tangent;
 
+pub use charge::TerminalCharges;
 pub use dc::{Dc, OperatingPoint, Unsupported};
 pub use junction::JunctionCharge;
 pub use params::{Instance, Params, Polarity, Release};
