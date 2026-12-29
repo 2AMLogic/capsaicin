@@ -175,7 +175,7 @@
 //! assert!((out.current(0, 1) - 2.5e-4).abs() < 1e-15);
 //! ```
 
-use crate::mna::{Assembly, NO_SLOT};
+use crate::mna::{Assembly, Matrix, NO_SLOT};
 
 use super::limiting::{apply_limiters, fet, junction};
 use super::operating_point::SetupError;
@@ -460,6 +460,25 @@ pub trait Block {
         self.terminals()
     }
 
+    /// The number of trailing terminals that are branch flows: unknowns of
+    /// the circuit that no node has, such as the current of a voltage the
+    /// device sets. None by default.
+    ///
+    /// The circuit connects each to a name of its own, which nothing else
+    /// connects to and which is not the ground
+    /// ([`OperatingPoint::block`](super::OperatingPoint::block) checks
+    /// this). For such a terminal the "voltage" the evaluator reads is the
+    /// flow, in amperes, and the "current" it writes is the residual of the
+    /// flow's equation, zero at a solution: for `v(a) - v(b) = e`, the
+    /// residual `v(a) - v(b) - e` in volts, with its derivatives as the
+    /// conductances. Its charge is what the equation differentiates in time,
+    /// such as the flux of an inductor with its sign. The current the flow
+    /// carries is written into the device's other terminals. The iteration
+    /// weighs the unknown as a current and the residual as a voltage.
+    fn flows(&self) -> usize {
+        0
+    }
+
     /// Pairs of terminals shorted together in `lane`. Either terminal can
     /// supply the shared circuit node. Both orders describe the same connection.
     /// The default is an empty slice.
@@ -559,6 +578,13 @@ impl<'a> Placed<'a> {
     ) -> Result<Self, SetupError> {
         let nonlinear = &assembly.nonlinear;
         let terminals = block.terminals();
+        let flows = block.flows();
+        let first_flow = terminals.saturating_sub(flows);
+        if flows > terminals.saturating_sub(block.ports()) {
+            return Err(SetupError::FlowCount { flows, terminals });
+        }
+        // How many times anything connects to each unknown, for the flows.
+        let uses = (flows > 0).then(|| connections(assembly));
         for (index, &instance) in instances.iter().enumerate() {
             if instances[..index].contains(&instance) {
                 return Err(SetupError::InstancePlacedTwice(instance));
@@ -576,9 +602,16 @@ impl<'a> Placed<'a> {
                     block: terminals,
                 });
             }
+            if let Some(uses) = &uses {
+                for (terminal, &node) in nodes.iter().enumerate().skip(first_flow) {
+                    if node == NO_SLOT || uses[node as usize] != 1 {
+                        return Err(SetupError::FlowTerminal { instance, terminal });
+                    }
+                }
+            }
             for &(a, b) in block.shorts(index) {
                 for terminal in [a, b] {
-                    if terminal >= terminals {
+                    if terminal >= first_flow {
                         return Err(SetupError::ShortTerminal { instance, terminal });
                     }
                 }
@@ -662,6 +695,21 @@ impl<'a> Placed<'a> {
         apply_limiters(self.block.limiters(), self.lanes, present, expansion)
     }
 
+    /// The terminals before the first flow.
+    pub fn first_flow(&self) -> usize {
+        self.terminals - self.block.flows()
+    }
+
+    /// Marks in `flows`, one entry per unknown, those that are flows of this
+    /// block's instances.
+    pub fn mark_flows(&self, flows: &mut [bool]) {
+        for lane in 0..self.lanes {
+            for terminal in self.first_flow()..self.terminals {
+                flows[self.node(lane, terminal) as usize] = true;
+            }
+        }
+    }
+
     /// The slot of `A[t_row][t_col]` of `lane`.
     pub fn slot(&self, lane: usize, row: usize, col: usize) -> u32 {
         self.slots[(lane * self.terminals + row) * self.terminals + col]
@@ -671,6 +719,46 @@ impl<'a> Placed<'a> {
     pub fn node(&self, lane: usize, terminal: usize) -> u32 {
         self.nodes[lane * self.terminals + terminal]
     }
+}
+
+/// How many terminals and linear elements connect to each unknown.
+fn connections(assembly: &Assembly) -> Vec<usize> {
+    let mut uses = vec![0; assembly.dimension()];
+    let nonlinear = &assembly.nonlinear;
+    for instance in 0..nonlinear.len() {
+        for &node in nonlinear.terminals(instance) {
+            if node != NO_SLOT {
+                uses[node as usize] += 1;
+            }
+        }
+    }
+    // A linear element other than a current source writes a matrix entry in
+    // the row or the column of each node it touches, shared with no
+    // nonlinear instance's own pair unless it joins the same two nodes, in
+    // which case it uses each of them too. Count it from its stamp.
+    let mut matrix: Matrix<f64> = assembly.matrix();
+    matrix.clear();
+    assembly.stamp_dc_passives(&mut matrix);
+    assembly.stamp_controlled(&mut matrix);
+    let ones = vec![1.0; assembly.voltage_sources.len()];
+    assembly
+        .voltage_sources
+        .stamp_scaled(&ones, 1.0, &mut matrix);
+    let values = matrix.values();
+    for (row, col, slot) in matrix.pattern().entries() {
+        if values[slot as usize] != 0.0 {
+            uses[row as usize] += 1;
+            uses[col as usize] += 1;
+        }
+    }
+    let capacitors = assembly.capacitors.current.iter().map(|s| [s.p, s.m]);
+    let sources = assembly.current_sources.slots.iter().map(|s| [s.p, s.m]);
+    for node in capacitors.chain(sources).flatten() {
+        if node != NO_SLOT {
+            uses[node as usize] += 1;
+        }
+    }
+    uses
 }
 
 /// Reads every instance's terminal voltages out of the solution into the
@@ -691,12 +779,15 @@ pub(crate) fn gather(x: &[f64], nodes: &[u32], terminals: usize, lanes: usize, o
 /// `[terminal][instance]`: the prediction is saved to `predicted` for
 /// comparison with the device evaluation at the candidate, and the result
 /// says whether every current is within tolerance of the one before.
+/// The row of a flow, one of the last `flows`, is a voltage and is weighed
+/// as one.
 pub(crate) fn predict_currents(
     output: &Linearized,
     present: &[f64],
     expansion: &[f64],
     predicted: &mut [f64],
     options: &super::operating_point::Options,
+    flows: usize,
 ) -> bool {
     let (terminals, lanes) = (output.terminals(), output.lanes());
     for lane in 0..lanes {
@@ -708,7 +799,8 @@ pub(crate) fn predict_currents(
                 current += output.conductance(row, col, lane) * (present[index] - expansion[index]);
             }
             predicted[row * lanes + lane] = current;
-            if !super::tolerance::within(current, old, options.reltol, options.abstol) {
+            let absolute = options.residual_tolerance(row >= terminals - flows);
+            if !super::tolerance::within(current, old, options.reltol, absolute) {
                 return false;
             }
         }

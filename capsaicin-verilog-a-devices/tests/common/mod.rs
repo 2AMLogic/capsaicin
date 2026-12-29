@@ -11,6 +11,8 @@ use capsaicin_verilog_a::{Config, FsProvider, Lowerer, Model, Parser, Preprocess
 use capsaicin_verilog_a_devices::Argument;
 
 /// The resistor fixture, from the repository root.
+#[allow(dead_code)]
+pub const POTENTIAL: &str = "capsaicin-verilog-a/tests/fixtures/smoke/potential.va";
 pub const RESISTOR: &str = "capsaicin-verilog-a/tests/fixtures/smoke/resistor.va";
 /// The diode fixture, from the repository root.
 pub const DIODE: &str = "capsaicin-verilog-a/tests/fixtures/smoke/diode.va";

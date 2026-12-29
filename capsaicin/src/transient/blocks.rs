@@ -30,6 +30,14 @@ use super::charge::{ChargeHistory, Trial};
 use super::TransientAnalysis;
 use super::{slope_change, voltage_source_unknowns, Coefficients, Rule, StepStart, TranError};
 
+/// The unknowns that `flows` marks as a block's flows.
+pub(super) fn flow_unknowns(flows: &[bool]) -> impl Iterator<Item = usize> + '_ {
+    flows
+        .iter()
+        .enumerate()
+        .filter_map(|(k, &flow)| flow.then_some(k))
+}
+
 /// The Newton iterations one trial point may take: the oracle's `itl4`,
 /// its transient time-point iteration limit (ngspice-47 manual,
 /// section 11.1.2). A point that needs more is a rejected trial.
@@ -95,16 +103,21 @@ impl<'a> Group<'a> {
     /// `halves` differs from `whole` as the two charges differ. Convert the
     /// voltage tolerance to coulombs with the largest terminal capacitance
     /// in the row. The integrated current tolerance supplies a floor even
-    /// where the differential capacitance vanishes.
+    /// where the differential capacitance vanishes. The row of a flow holds
+    /// a flux, against a current: its tolerance is the current one times the
+    /// largest inductance, above the integrated voltage tolerance.
     pub(super) fn charge_states<'s>(
         &'s self,
         before: &'s [f64],
         after: &'s [f64],
         vntol: f64,
         current_floor: f64,
+        abstol: f64,
+        voltage_floor: f64,
     ) -> impl Iterator<Item = (f64, f64, f64, f64, Option<usize>)> + 's {
         let whole = self.whole_trial.charges();
         let halves = self.trial.charges();
+        let first_flow = self.placed.first_flow();
         (0..self.placed.lanes).flat_map(move |lane| {
             (0..self.placed.terminals).filter_map(move |row| {
                 let node = self.placed.node(lane, row);
@@ -134,7 +147,11 @@ impl<'a> Group<'a> {
                     old,
                     new,
                     new - (q - q_half),
-                    (vntol * capacitance).max(current_floor),
+                    if row < first_flow {
+                        (vntol * capacitance).max(current_floor)
+                    } else {
+                        (abstol * capacitance).max(voltage_floor)
+                    },
                     Some(node as usize),
                 ))
             })
@@ -229,6 +246,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                     &group.expansion,
                     &mut group.predicted,
                     &self.newton_options,
+                    group.placed.block.flows(),
                 );
             }
             // The solution's voltages, limited where a limiter applied, are
@@ -263,7 +281,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                             output.current(row, lane),
                             group.predicted[row * lanes + lane],
                             self.newton_options.reltol,
-                            self.newton_options.abstol,
+                            self.newton_options
+                                .residual_tolerance(row >= group.placed.first_flow()),
                         );
                     }
                     let node = group.placed.node(lane, row);
@@ -349,7 +368,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             if !next.is_finite() {
                 return Err(Reason::NonFinite { instance: None });
             }
-            let absolute = if k < node_count {
+            let absolute = if k < node_count && !self.flows[k] {
                 self.newton_options.vntol
             } else {
                 self.newton_options.abstol
@@ -367,7 +386,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// resistor across a source, which is proportional to the duration.
     pub(super) fn predict_restart_currents_blocks(&mut self) -> Result<(), TranError> {
         let a = self.assembly;
-        let mut branches = voltage_source_unknowns(a).peekable();
+        let flows = flow_unknowns(&self.flows);
+        let mut branches = voltage_source_unknowns(a).chain(flows).peekable();
         if branches.peek().is_none() {
             return Ok(());
         }
@@ -411,11 +431,11 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         if !self.solve_slope_change(t, h)? {
             return Ok(());
         }
-        for branch in voltage_source_unknowns(a) {
+        for branch in voltage_source_unknowns(a).chain(flow_unknowns(&self.flows)) {
             self.predicted[branch] = self.update[branch];
         }
         let solved = self.solve_slope_change(t, 0.5 * h)?;
-        for branch in voltage_source_unknowns(a) {
+        for branch in voltage_source_unknowns(a).chain(flow_unknowns(&self.flows)) {
             let change = if solved {
                 2.0 * self.update[branch] - self.predicted[branch]
             } else {

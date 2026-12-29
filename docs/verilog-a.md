@@ -996,11 +996,12 @@ What each construct does:
 | `$fatal [ (n [, message...]) ]` | a system task | no argument, a number, or a number then a message in the form of `$strobe` (9.7.3). Like `$finish`, and it ends the simulation as an implicit `$finish` does |
 | `$simparam` in a parameter default | resolved at binding from the simulation parameters given there, else the fallback | lowers; a call with no fallback and no supplied name is a bind error |
 | `$mfactor`, `$param_given`, `$port_connected` in a parameter default, a range bound or an initialiser, and `$simparam` in a range bound or an initialiser | as above | `invalid_declaration`: a constant expression holds constant numbers and parameters only (3.4), and these read the instance or the simulator. The value keeps its type as a deferred one, so the uses that follow still check |
-| `V(a, b) <+ 0.0` | a contribution | a collapse when the branch ends as a zero-potential source. The emitter binds the final source type per instance ("The interface" below). A condition that can change, a short to ground and a nonzero potential contribution are `implicit_equation` |
-| `I(NOII)` in an expression | a signal access | the retained flow of the branch, zero here because its noise contribution is zero outside noise analysis. A probe, or the flow of a branch whose potential a contribution fixes, is `implicit_equation` ("Branches, voltages and contributions") |
+| `V(a, b) <+ x` | a contribution | the branch is a potential source whose flow the circuit solves for ("Branches, voltages and contributions"). `V(a, b) <+ 0.0` whose flow nothing reads is a collapse instead. The emitter binds the final source type per instance ("The interface" below). A source type switched under a condition that can change, and an unread zero to ground, are `implicit_equation` |
+| `I(NOII)` in an expression | a signal access | the retained flow of the branch, zero here because its noise contribution is zero outside noise analysis. A probe, a flow of a branch with no contribution, is `implicit_equation` ("Branches, voltages and contributions") |
 
-In a parameter default the four are refused, as `$temperature` is, and
-the PSP uses each of them in the analog block alone.
+In a parameter default `$mfactor`, `$param_given` and `$port_connected`
+are refused, as `$temperature` is. The PSP uses each of the four in the
+analog block alone.
 
 **The instance inputs and the noise functions (#522).** `Inputs` carries
 what an instance adds to the voltages and the parameters: `given`, whether
@@ -1223,11 +1224,13 @@ The model's three zero potential contributions
 `` `ifdef __NQSMOD1__ ``, `__NQSMOD2__` and `__RGATEMOD__`, which this
 command does not define, so this run says nothing about them.
 
-#### What R3_CMC and MOSVAR are still refused for
+#### R3_CMC and MOSVAR
 
-**Status, 2026-12-28 (#564).** `$simparam` in a parameter default now
-lowers, so `r3_cmc.va` gives two diagnostics, both `implicit_equation` at
-lines 753 and 758, and `mosvar.va` one.
+**Status, 2026-12-29 (#563, #564).** The same front end reads `r3_cmc.va`
+and `mosvar.va` of the same revision, at
+`ihp-sg13g2/libs.tech/verilog-a/r3_cmc/` and `mosvar/`. Neither gives a
+diagnostic, and both emit. [`pdk-models.md`](pdk-models.md) section 6 has
+the commands. The files are not committed, so CI cannot check this.
 
 **Status, 2026-12-28 (#549).** The same front end reads `r3_cmc.va` and
 `mosvar.va` of the same revision, at
@@ -1240,8 +1243,8 @@ out of that issue's scope, was `$simparam` in a parameter default
 (`invalid_declaration`, four in R3_CMC, accepted since #564) and
 contributions that fix a branch potential or the flow read of such a branch
 (`implicit_equation`: two in R3_CMC, one in MOSVAR);
-[`pdk-models.md`](pdk-models.md) section 6 lists what is left now. The files are not committed, so CI cannot check
-this; the commands, from a checkout of that revision, are
+the status above says what is left now. The commands that resolve the two
+files, from a checkout of that revision, are
 
 ```sh
 cargo run -p capsaicin-verilog-a --example resolve -- \
@@ -1294,22 +1297,40 @@ contributions (see the oracle deck below). The result uses the direction
 of the access and excludes parallel branches. Inside the model the read is
 per instance. The circuit-facing contribution applies the multiplier once
 (LRM 6.3.6). A dependency cycle between flow equations, or a flow the
-circuit determines for a probe, a potential source or a port branch,
+circuit determines for a probe or a port branch,
 produces a positioned `implicit_equation` diagnostic. So does a read in or
 through a `while` loop if resolving the read would split the loop's
 computations. A voltage input shared with an independent flow equation
 can be evaluated before the loop, wherever the source first names it.
 `ddx` of an expression that reads a flow is `unsupported_operation`: the
 flow is a probe of its own, which `ddx` holds fixed (LRM 4.5.6), and the
-graph keeps no node for it apart from its branch equation.
+graph keeps no node for it apart from its branch equation. The flow of a
+potential source is the exception to all of this: it is an input of the
+graph, read as it is, and `ddx` with respect to a potential holds it fixed.
 
-**Shorts.** Switching a branch between flow and potential discards the
-previous value (LRM 5.6.1.3). The nodes share a potential when the final
-source is `V(a, b) <+ 0.0`. `Model::collapses` records the final condition
-per branch. The circuit chooses its unknowns before solving, so a
-condition that can change during a simulation produces a positioned
-`implicit_equation` diagnostic. A short to ground or a nonzero potential
-contribution produces the same diagnostic kind.
+**Potential sources.** A contribution to the potential makes the branch a
+potential source (LRM 5.4.2.2). Contributions accumulate, and switching a
+branch between flow and potential discards the previous value (5.6.1.3).
+The flow of such a branch is an unknown of the circuit (`Model::unknowns`,
+read as `Input::Flow`), with one equation: the branch potential less the
+contributed potential, or where the branch ends as a flow source, the
+unknown less the contributed flow. The contributed potential may read any
+potential and any flow, its own branch's included, and may differentiate
+them in time, as `V <+ L * ddt(I)` does. A read of the flow, `I(b)`, is the
+unknown in the direction of the access, so it excludes parallel branches.
+The unknown is the flow of one instance, and the circuit receives it times
+`$mfactor`. Which source type a branch ends as may depend on parameters,
+so that one block holds instances of both, and must not depend on anything
+that can change during a simulation, which is a positioned
+`implicit_equation` diagnostic.
+
+**Shorts.** A potential source whose every contribution is a literal
+`0.0` and whose flow nothing reads is not an unknown: its two nets are one
+node. `Model::collapses` records the final condition per branch, and the
+circuit chooses its unknowns before solving, so a condition that can change
+during a simulation produces the same diagnostic kind, as does such a short
+to ground, since a block has no terminal for the ground.
+
 Two base natures cannot declare one access name, and a net or branch of
 that name hides the access function (3.13.2). A pair
 of nets of incompatible disciplines, a net with no discipline, a parameter as a terminal,
@@ -1668,14 +1689,15 @@ below.
 | `invalid_branch` | a terminal or a branch reference that names no branch; terminals of incompatible disciplines; a net with no discipline; a generic access to an absent aspect; a contribution touching an `input` port | `'x' is not a net or a branch` |
 | `invalid_type` | a string in arithmetic or as the default of a numeric parameter; a bitwise operator over a real; a parameter that is assigned; a wrong number of arguments, or a wrong argument form: a `$strobe`, `$warning`, `$error` or `$fatal` message that does not start with a string literal, a string where `$finish`, `$stop` or `$fatal` take their number, or a name that is not a port in `$port_connected`; a based constant with an unknown digit or an unsupported width or signedness | `the operator '&' needs integer operands (LRM Table 4-2)` |
 | `unsupported_operation` | an analog operator other than `ddt` and `ddx` (`limexp`, `transition`, `idt`); a noise function other than `white_noise` and `flicker_noise` (`noise_table`, `noise_table_log`); a system task other than `$strobe`, `$warning`, `$error`, `$fatal`, `$finish` and `$stop` (`$display`, `$info`); a system function other than `$temperature`, `$vt`, `$mfactor`, `$simparam`, `$param_given` and `$port_connected`; a reduction operator, an arithmetic shift or a case equality in an analog expression; a `time` or `realtime` parameter; `ddt` in a conditional whose condition can change; a `ddx` with respect to a branch flow, or of a real remainder; a net of a discrete discipline | `'limexp' is not supported: the lowering reads the mathematical functions of LRM 4.3 and ddt`; `ddx with respect to the branch flow I(a, b) is not supported: a flow is not an input of the graph, so there is no derivative with respect to one; differentiate with respect to the potential of a net, as V(a) (LRM 4.5.6)` |
-| `implicit_equation` | a flow read in an expression (`I(a, b)`, `flow(a, b)`) where nothing contributes to the branch anywhere, a probe, or where a contribution fixes its potential; a port probe `I(<p>)` and a port branch's flow; a nonzero contribution to a potential, which would fix a branch voltage; a zero one under a condition that can change during the simulation, or to ground; a circular dependency between branch flow equations or a source type that can switch to or from a short during the simulation | `a flow such as I(a, b) cannot be read in an expression: nothing contributes to the branch anywhere in the module, so it is a probe whose flow the circuit determines, and that needs an implicit equation`; `a contribution to the potential V(p, n) fixes a branch voltage, which is not supported: contribute to a flow, as 'I(a, b) <+ ...;'` |
+| `implicit_equation` | a flow read in an expression (`I(a, b)`, `flow(a, b)`) where nothing contributes to the branch anywhere, a probe; a port probe `I(<p>)` and a port branch's flow; a source type that switches between potential and flow, or to or from a short, under a condition that can change during the simulation; a zero potential contribution to ground whose flow nothing reads; a circular dependency between flow source equations | `a flow such as I(a, b) cannot be read in an expression: nothing contributes to the branch anywhere in the module, so it is a probe whose flow the circuit determines, and that needs an implicit equation`; `the branch changes between a potential and a flow source under a condition that can change during the simulation: the switch must be decided when the instance binds` |
 
-The circuit determines a probe's flow (5.4.2.1). The resistor of the LRM,
-`V(path) <+ r * I(path)`, therefore produces two
-diagnostics here, a potential contribution and the read of a potential
-source's flow; the resistor of this repository's fixture,
-`I(res) <+ V(res) / r`, is the form the stage lowers. A run reports the same problem at the same
-place once, keeps the invocation chain for every distinct macro expansion
+The circuit determines a probe's flow (5.4.2.1), and a probe is refused.
+The flow of a potential source is not a probe: the resistor of the LRM,
+`V(path) <+ r * I(path)`, lowers, its flow an unknown of the circuit
+(`Model::unknowns`), and so does the flow source of this repository's
+resistor fixture, `I(res) <+ V(res) / r`, which adds no unknown.
+
+A run reports the same problem at the same place once, keeps the invocation chain for every distinct macro expansion
 at that place and stops at 100 distinct diagnostics.
 
 ### The generated devices
@@ -1764,7 +1786,19 @@ terminal. A terminal reads its net's potential and writes into it the
 current out of the net as [`Model::currents`] gives it, positive into the
 device as `Block` asks. The circuit connects other devices to the ports
 alone and solves for the potential of an internal node as for any node.
-A module with no internal node has ports only. The conductance `dI_i/dV_j` is
+A module with no internal node has ports only.
+
+**Flows.** The last `FLOWS` terminals, which `Block::flows` states, are the
+flows of the potential sources, named `flow(b)` or `flow(a, b)`. The
+circuit connects each to a name of its own, which nothing else touches and
+which is not the ground: its value there is the flow in amperes. The block
+writes the residual of the flow's equation into that row, in volts for a
+potential source, and the charge the equation differentiates. The iteration
+weighs the unknown with `abstol` and the residual with `vntol`, and the
+operating point, the transient analysis and AC stamp the rows as any other.
+The block places no gmin across a potential source.
+
+The conductance `dI_i/dV_j` is
 `Jacobian::conductance[net i][net j]`.
 
 **Shorts.** A branch shorts its two terminals when the final source type

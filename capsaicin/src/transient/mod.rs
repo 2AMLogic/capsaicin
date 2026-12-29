@@ -645,6 +645,9 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     /// without nonlinear instances, whose steps solve the linear system
     /// once.
     groups: Vec<Group<'a>>,
+    /// Which unknowns are flows of a block, weighed and predicted as the
+    /// currents of voltage sources are.
+    flows: Vec<bool>,
     /// The right-hand side of the Newton update, `b - J x`.
     newton_rhs: Vec<f64>,
     /// The update of one Newton iteration.
@@ -841,6 +844,10 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 .map_err(setup)?;
             groups.push(Group::new(placed_block, rule));
         }
+        let mut flows = vec![false; assembly.dimension()];
+        for group in &groups {
+            group.placed.mark_flows(&mut flows);
+        }
         if placed.iter().any(Option::is_none) {
             let unplaced = placed
                 .iter()
@@ -906,6 +913,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             jump: None,
             half_jump: None,
             groups,
+            flows,
             newton_rhs: vec![0.0; n],
             update: vec![0.0; n],
             newton_options,
@@ -1387,7 +1395,9 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             if self.solved[..nodes]
                 .iter()
                 .zip(&self.predicted)
-                .all(|(now, before)| (now - before).abs() <= self.tran.vntol)
+                .zip(&self.flows)
+                // A flow is a current, which no jump test reads.
+                .all(|((now, before), &flow)| flow || (now - before).abs() <= self.tran.vntol)
             {
                 self.stage_trial(StepStart::Staged);
                 return self.solve_jump_pass(t, h);
@@ -1573,6 +1583,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                     &self.predicted,
                     self.tran.vntol,
                     h * self.tran.abstol,
+                    self.tran.abstol,
+                    h * self.tran.vntol,
                 )
             });
         for (old, whole, halves, absolute, unknown) in capacitors.chain(inductors).chain(charges) {
@@ -1606,7 +1618,9 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         // through the value after it. Nothing else reads these currents of
         // an earlier point, and the published point keeps its own.
         if s.depth == 0 {
-            for branch in voltage_source_unknowns(self.assembly) {
+            for branch in
+                voltage_source_unknowns(self.assembly).chain(blocks::flow_unknowns(&self.flows))
+            {
                 s.x_prev[branch] = self.predicted[branch];
             }
         }
@@ -1712,7 +1726,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         let mut largest = 0.0;
         let mut worst = None;
         for i in 0..self.solved.len() {
-            let weight = if i < nodes {
+            let weight = if i < nodes && !self.flows[i] {
                 self.tran.reltol * self.state.x[i].abs() + self.tran.vntol
             } else {
                 self.tran.reltol * self.state.x[i].abs() + self.tran.abstol
