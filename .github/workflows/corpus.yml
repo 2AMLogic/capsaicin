@@ -42,6 +42,10 @@ on:
       - capsaicin/src/bsim4/**
       - capsaicin/tests/bsim4_oracle.rs
       - capsaicin/tests/bsim4_decks/**
+      - capsaicin/src/bjt/**
+      - capsaicin/tests/bjt_oracle.rs
+      - capsaicin/tests/bjt_support/**
+      - capsaicin/tests/bjt_decks/**
       - capsaicin-modelcard/**
       - capsaicin-netlist/**
       - Cargo.toml
@@ -59,6 +63,10 @@ on:
       - capsaicin/src/bsim4/**
       - capsaicin/tests/bsim4_oracle.rs
       - capsaicin/tests/bsim4_decks/**
+      - capsaicin/src/bjt/**
+      - capsaicin/tests/bjt_oracle.rs
+      - capsaicin/tests/bjt_support/**
+      - capsaicin/tests/bjt_decks/**
       - capsaicin-modelcard/**
       - capsaicin-netlist/**
       - Cargo.toml
@@ -141,6 +149,13 @@ jobs:
         run: |
           eval "$(cargo run -q -p capsaicin-corpus -- env --home "$CAPSAICIN_CORPUS_HOME")"
           CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test -p capsaicin --test bsim4_oracle
+
+      # The pdk_* decks of the bipolar harness read one card of each PDK the
+      # same way, and CAPSAICIN_BJT_REQUIRE_PDK fails a skip.
+      - name: Compare the PDK bipolar cards against the oracle references
+        run: |
+          eval "$(cargo run -q -p capsaicin-corpus -- env --home "$CAPSAICIN_CORPUS_HOME")"
+          CAPSAICIN_BJT_REQUIRE_PDK=1 cargo test -p capsaicin --test bjt_oracle
 
       - name: Run every CI-gate deck
         run: cargo run -q -p capsaicin-corpus -- run --ci --home "$CAPSAICIN_CORPUS_HOME" --ngspice tools/oracle/ngspice --json corpus-report.json
