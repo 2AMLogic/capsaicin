@@ -1335,6 +1335,9 @@ fn behind(
     if rd == 0.0 && rs == 0.0 {
         return ports;
     }
+    if rs == 0.0 && type_sign * ports.0 < 0.0 {
+        return behind_a_conducting_drain(dc, inst, type_sign, rd, ports);
+    }
     // The gate-induced leakage and the junction currents cross the resistors
     // too. They are small beside what moves them, so solve at fixed values
     // and take them from the result until the drop they make settles.
@@ -1355,6 +1358,74 @@ fn behind(
         leakage = next;
     }
     panic!("the gate-induced leakage behind the resistors of the wrapper did not settle");
+}
+
+/// A drain junction carrying many times the channel current behind a large
+/// resistance, where an iteration at a held junction current diverges: the
+/// solved drain voltage still drops exactly the current into the drain.
+#[test]
+fn a_conducting_drain_junction_balances_behind_a_large_resistance() {
+    let deck = "junction_terminal_resistance.sp";
+    let circuit = parse(&decks_dir().join(deck));
+    let (params, polarity, inst) = single(resolve(&circuit, None, deck, &circuit.devices[0]));
+    let dc = Dc::new(params, polarity, 27.0);
+    let type_sign = match polarity {
+        Polarity::Nmos => 1.0,
+        Polarity::Pmos => -1.0,
+    };
+    let (rd, port) = (1e4, -2.0 * type_sign);
+    // The gate is below the drain port, so the channel is off.
+    let ports = (port, -3.0 * type_sign, 0.0);
+    let (vds, vgs, vbs) = behind(&dc, &inst, type_sign, (rd, 0.0), ports);
+    assert_eq!((vgs, vbs), (ports.1, ports.2));
+    let point = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+    assert!(point.ibd.abs() * rd > port.abs() / 2.0 && point.gbd * rd > 1.0);
+    let into_drain = point.id + type_sign * (point.igidl - point.ibd);
+    let error = (port - vds) - rd * into_drain;
+    assert!(error.abs() <= 1e-9, "the drop misses by {error:e} V");
+}
+
+/// [`behind`] in reverse operation with a resistor on the drain alone. The
+/// drain junction is then forward biased and can carry many times the
+/// channel current, with a conductance far above that of the resistor, so
+/// an iteration at a held junction current diverges. The drain voltage of
+/// the MOSFET is the unknown instead. The current into the drain (channel,
+/// gate-induced leakage and junction) rises with it, so the drop across the
+/// resistor brackets one root between the port and the source, which is
+/// bisected. The substrate current leaves through the operating drain, the
+/// source here, and crosses no resistor.
+fn behind_a_conducting_drain(
+    dc: &Dc,
+    inst: &Instance,
+    type_sign: f64,
+    rd: f64,
+    (vds, vgs, vbs): (f64, f64, f64),
+) -> (f64, f64, f64) {
+    // The drop the resistor lacks at the drain voltage `u`, signed so that
+    // it is positive at the port and negative at the source.
+    let excess = |u: f64| {
+        let point = dc
+            .evaluate(inst, u, vgs, vbs)
+            .unwrap_or_else(|e| panic!("behind the drain resistor of the wrapper: {e}"));
+        let into_drain = point.id + type_sign * (point.igidl - point.ibd);
+        type_sign * (rd * into_drain - (vds - u))
+    };
+    let (mut port, mut source) = (vds, 0.0);
+    assert!(
+        excess(port) <= 0.0 && excess(source) >= 0.0,
+        "no bracket for the drain behind {rd:e} ohm at vds = {vds}, vgs = {vgs}, vbs = {vbs}"
+    );
+    loop {
+        let mid = 0.5 * (port + source);
+        if mid == port || mid == source {
+            return (mid, vgs, vbs);
+        }
+        if excess(mid) < 0.0 {
+            port = mid;
+        } else {
+            source = mid;
+        }
+    }
 }
 
 /// [`behind`] with the currents that enter the drain and the source and
