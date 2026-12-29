@@ -23,15 +23,13 @@
 # CAPSAICIN_ORACLE_HOME, which must lie outside the repository, and removes
 # that directory and no other, unless --keep is given.
 #
-# What the command sets for itself, so that it succeeds from a default
-# shell: rustfmt lays out the 7 MB file on one stack, more than the default
-# 8 MB, so it runs with an unlimited stack; rustc dies with a segmentation
-# fault on the file's debug information and is killed for memory when it
-# optimizes the file, so the crate is built with debug information off and
-# unoptimized, whatever the environment asks for (CARGO_PROFILE_DEV_DEBUG
-# and CARGO_PROFILE_TEST_DEBUG override the profile of a manifest); and
-# rustfmt reads the configuration the command writes, so no rustfmt.toml
-# above the working directory changes the output.
+# What the command sets for itself: the crate is built unoptimized and
+# without debug information, the quickest of its builds, whatever the
+# environment asks for (CARGO_PROFILE_DEV_DEBUG and CARGO_PROFILE_TEST_DEBUG
+# override the profile of a manifest); the block also builds optimized and
+# with debug information (docs/profile/psp-compile.md). And rustfmt reads
+# the configuration the command writes, so no rustfmt.toml above the
+# working directory changes the output.
 #
 # The comparison is tests/psp_block/compare.rs of
 # capsaicin-verilog-a-devices, compiled against the crate: the deck
@@ -80,8 +78,7 @@ generate() {
       --repository "$PSP_REPO" --revision "$PSP_REF" --command "$COMMAND" \
       --notice "$WORK/statement" \
       --module "$MODULE" "$PSP_DIR/psp103.va" 2>"$WORK/emit.err" \
-      | (ulimit -s unlimited 2>/dev/null || ulimit -s "$(ulimit -H -s)"
-         exec rustfmt --edition 2021 --config-path "$CRATE/rustfmt.toml")
+      | rustfmt --edition 2021 --config-path "$CRATE/rustfmt.toml"
   )
 }
 

@@ -1329,6 +1329,36 @@ fn behind(
     if rd == 0.0 && rs == 0.0 {
         return ports;
     }
+    // The gate-induced leakage crosses the resistors too. It is small beside
+    // what moves it, so solve at a fixed leakage and take it from the result
+    // until the drop it makes settles.
+    let tolerance = 1e-11 * ports.0.abs().max(1e-3);
+    let mut leakage = (0.0, 0.0);
+    for _ in 0..50 {
+        let biases = behind_leaking(dc, inst, type_sign, (rd, rs), ports, leakage);
+        let point = dc
+            .evaluate(inst, biases.0, biases.1, biases.2)
+            .unwrap_or_else(|e| panic!("behind the resistors of the wrapper: {e}"));
+        let moved = (point.igidl - leakage.0).abs() * rd + (point.igisl - leakage.1).abs() * rs;
+        if moved <= tolerance {
+            return biases;
+        }
+        leakage = (point.igidl, point.igisl);
+    }
+    panic!("the gate-induced leakage behind the resistors of the wrapper did not settle");
+}
+
+/// [`behind`] with the gate-induced drain and source leakage held at the
+/// magnitudes `(gidl, gisl)`: each enters its terminal and leaves through the
+/// body.
+fn behind_leaking(
+    dc: &Dc,
+    inst: &Instance,
+    type_sign: f64,
+    (rd, rs): (f64, f64),
+    ports: (f64, f64, f64),
+    (gidl, gisl): (f64, f64),
+) -> (f64, f64, f64) {
     let (vds, vgs, vbs) = ports;
     // The MOSFET's terminal biases for a channel current `x` into its
     // drain and a substrate current `isub`.
@@ -1339,7 +1369,8 @@ fn behind(
         } else {
             (x, x - type_sign * isub)
         };
-        let source = out_of_source * rs;
+        let into_drain = into_drain + type_sign * gidl;
+        let source = (out_of_source - type_sign * gisl) * rs;
         (vds - into_drain * rd - source, vgs - source, vbs - source)
     };
     // The operating point at `x`. The substrate current crosses the
@@ -1478,7 +1509,7 @@ fn behind(
 }
 
 #[test]
-fn a_refused_port_seed_can_have_a_supported_loaded_point() {
+fn a_leaking_port_seed_reaches_a_loaded_point_without_leakage() {
     let deck = "junction_terminal_resistance.sp";
     let circuit = parse(&decks_dir().join(deck));
     let (mut params, polarity, inst) = single(resolve(&circuit, None, deck, &circuit.devices[0]));
@@ -1486,17 +1517,14 @@ fn a_refused_port_seed_can_have_a_supported_loaded_point() {
     params.set("bgidl", 1e8);
     let dc = Dc::new(params, polarity, inst.temp);
     let ports = (2.5, 1.5, 0.0);
-    assert_eq!(
-        dc.evaluate(&inst, ports.0, ports.1, ports.2),
-        Err(Unsupported(
-            "gate-induced drain leakage (agidl) behind a terminal resistance"
-        ))
-    );
+    let seed = dc.evaluate(&inst, ports.0, ports.1, ports.2).unwrap();
+    assert!(seed.igidl > 1e-6, "the port seed leaks");
 
     let rd = 1e5;
     let (d, g, b) = behind(&dc, &inst, 1.0, (rd, 0.0), ports);
     let point = dc.evaluate(&inst, d, g, b).unwrap();
     assert_eq!((g, b), (ports.1, ports.2));
+    assert_eq!(point.igidl, 0.0);
     assert!((ports.0 - d - rd * (point.id + point.isub)).abs() < 1e-9);
     // With this 100 kohm resistor in series with m1's drain, ngspice-47
     // gives the following drain voltage and zero GIDL at the loaded point.
@@ -3440,6 +3468,8 @@ fn operating_point_parameters_match_the_oracle() {
                         (id, 1e-12)
                     }
                     "isub" => (point.isub, 1e-12),
+                    "igidl" => (point.igidl, 1e-12),
+                    "igisl" => (point.igisl, 1e-12),
                     "gm" => (gm, 1e-14),
                     "gds" => (gds, 1e-14),
                     "gmbs" => (gmb, 1e-14),
@@ -4219,10 +4249,15 @@ fn junction_currents_through_terminal_and_body_paths_are_refused() {
 /// The pinned oracle's active leakage probes differ from their controls by
 /// more than the committed tolerance. Refuse each at all DC entry points,
 /// while holding its adjacent zero-leakage control to the reference.
+/// Gate-induced leakage behind a terminal resistance and through the
+/// substrate network, each probe beside its zero-leakage control: the
+/// source-coefficient rules of 4.5 and 4.6, each geometry term, poly-gate
+/// depletion and the body node. `leakage/gate_induced_leakage.sp` carries
+/// its own control block, which printed the committed values.
 #[test]
-fn gate_induced_leakage_outside_the_observable_tolerance_is_refused() {
+fn gate_induced_leakage_behind_resistances_matches_the_oracle() {
     let deck = "gate_induced_leakage.sp";
-    let directory = decks_dir().join("refused");
+    let directory = decks_dir().join("leakage");
     let circuit = parse(&directory.join(deck));
     let library = Library::load(directory.join("gate_induced_leakage.lib")).unwrap();
     let reference = directory.join("gate_induced_leakage.expected");
@@ -4231,49 +4266,28 @@ fn gate_induced_leakage_outside_the_observable_tolerance_is_refused() {
     let rows = expected(&text);
     assert_eq!(circuit.devices.len(), 40);
     assert_eq!(rows.len(), 3 * circuit.devices.len());
-    for (pair, values) in circuit
-        .devices
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .zip(rows.as_chunks::<6>().0)
-    {
-        let [(active, parameter, want), (_, _, gidl), (_, _, gisl), (control, control_parameter, control_want), (_, _, control_gidl), (_, _, control_gisl)] =
-            values;
-        assert_eq!(parameter, control_parameter);
-        assert!(gidl.abs() + gisl.abs() > 0.0);
-        assert_eq!((*control_gidl, *control_gisl), (0.0, 0.0));
-        assert!((want - control_want).abs() > rtol * want.abs());
-        for (device, oracle, refused) in [(&pair[0], active, true), (&pair[1], control, false)] {
-            let fets = resolve(&circuit, Some(&library), deck, device);
-            assert_eq!(&fets[0].oracle, oracle);
-            let (params, polarity, inst) = single(fets);
-            let [d, g, s, b] = &device.nodes;
-            assert_eq!(s, "0");
-            let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
-            let dc = Dc::new(params, polarity, inst.temp);
-            let result = dc.evaluate(&inst, vds, vgs, vbs);
-            if refused {
-                for result in [
-                    result.map(|_| ()),
-                    dc.drain_current(&inst, vds, vgs, vbs).map(|_| ()),
-                    dc.vth(&inst, vds, vgs, vbs).map(|_| ()),
-                ] {
-                    assert!(
-                        matches!(result, Err(Unsupported(reason)) if reason.starts_with("gate-induced")),
-                        "{oracle}: {result:?}"
-                    );
-                }
-            } else {
-                let point = result.unwrap_or_else(|e| panic!("{oracle}: {e}"));
-                let (got, floor) = match parameter.as_str() {
-                    "id" => (point.id.abs(), 1e-12),
-                    "gds" if vds < 0.0 => (point.gds + point.gm + point.gmb, 1e-14),
-                    "gds" => (point.gds, 1e-14),
-                    _ => unreachable!(),
-                };
-                check(deck, oracle, parameter, got, *control_want, floor, rtol);
-            }
+    for (device, values) in circuit.devices.iter().zip(rows.as_chunks::<3>().0) {
+        let fets = resolve(&circuit, Some(&library), deck, device);
+        let oracle = values[0].0.clone();
+        assert_eq!(fets[0].oracle, oracle);
+        let (params, polarity, inst) = single(fets);
+        let [d, g, s, b] = &device.nodes;
+        assert_eq!(s, "0");
+        let (vds, vgs, vbs) = (circuit.nodes[d], circuit.nodes[g], circuit.nodes[b]);
+        let dc = Dc::new(params, polarity, inst.temp);
+        let point = dc
+            .evaluate(&inst, vds, vgs, vbs)
+            .unwrap_or_else(|e| panic!("{oracle}: {e}"));
+        for (_, parameter, want) in values {
+            let (got, floor) = match parameter.as_str() {
+                "id" => (point.id.abs(), 1e-12),
+                "gds" if vds < 0.0 => (point.gds + point.gm + point.gmb, 1e-14),
+                "gds" => (point.gds, 1e-14),
+                "igidl" => (point.igidl, 1e-12),
+                "igisl" => (point.igisl, 1e-12),
+                other => panic!("{deck}: {other} is not compared"),
+            };
+            check(deck, &oracle, parameter, got, *want, floor, rtol);
         }
     }
 }

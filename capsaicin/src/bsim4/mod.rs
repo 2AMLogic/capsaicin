@@ -4,7 +4,8 @@
 //! threshold voltage of chapter 2, the gate overdrive and channel charge
 //! of chapter 3, the bulk charge factor, mobility, series resistance,
 //! `Vdsat`, `Vdseff` and drain current of chapter 5, the output
-//! conductance of 5.7, the substrate current of chapter 6, the
+//! conductance of 5.7, the substrate current and the gate-induced drain and
+//! source leakage of chapter 6, the
 //! temperature mapping of chapter 12 (`tempmod` 0 and 1), the stress
 //! effect of chapter 13 and the substrate-resistance network of 8.3.2
 //! (`rbodymod` 1 and 2), with `gm`, `gds` and `gmb` from the current

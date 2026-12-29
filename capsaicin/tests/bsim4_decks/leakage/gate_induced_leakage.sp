@@ -7,7 +7,7 @@
 * m29/m30: a small drain leakage raises the intrinsic body through the substrate network.
 * m31-m38: poly-gate depletion enables leakage, with zero-prefactor and undoped-gate controls.
 * m39/m40: equal leakage currents shift the common body at zero drain voltage.
-* reltol: 1e-3
+* reltol: 2e-4
 .include "gate_induced_leakage.lib"
 .model c1 nmos version=4.5 rsh=1e7 vth0=0.3 level=54 toxe=4e-9 toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.275 k2=0 lpe0=0 k3=0 eta0=0 etab=0 dvt0=0 dvt0w=0 ua=0 ub=0 uc=0 ud=0 up=0 rdsw=0 rdswmin=0 prwg=0 prwb=0 a0=1 ags=0 b0=0 b1=0 keta=0 pclm=1e-6 pdiblc1=0 pdiblc2=0 alpha0=0.0 a1=0 a2=1 delta=0.01 vsat=2e7 pscbe1=1e8 pscbe2=0 paramchk=0 jss=0 jsd=0 agidl=1e-11 bgidl=1e6 cgidl=0.1 egidl=0
 m1 d1 g1 0 b1 c1 w=10u l=1u nrd=0 nrs=1 as=10p ad=10p
