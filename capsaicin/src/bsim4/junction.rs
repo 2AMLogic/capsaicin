@@ -120,10 +120,7 @@ impl Diode {
             current -= tunnel.current * (value - 1.0);
             conductance -= tunnel.current * derivative * slope;
         }
-        (
-            current + JUNCTION_GMIN * v,
-            conductance + JUNCTION_GMIN,
-        )
+        (current + JUNCTION_GMIN * v, conductance + JUNCTION_GMIN)
     }
 
     /// The forward knee, where the exponential characteristic carries
@@ -289,8 +286,8 @@ impl Dc {
         if (area.is_none() && used(0)) || (perimeter.is_none() && used(1)) {
             return Err(unknown);
         }
-        let zero_geometry = area.is_some_and(|a| a == 0.0)
-            && perimeter.is_some_and(|length| length <= 0.0);
+        let zero_geometry =
+            area.is_some_and(|a| a == 0.0) && perimeter.is_some_and(|length| length <= 0.0);
         // Where no density uses an unknown dimension it can still decide
         // between the two saturation currents of an empty junction.
         if !zero_geometry
@@ -334,8 +331,8 @@ impl Dc {
         // Trap-assisted tunnelling. The 4.5.0 path reads no drain-side
         // emission coefficient of it; the 4.6 path does, and `jtweff`.
         let ratio = self.temp_k / tnom - 1.0;
-        let width_factor = if later && p.jtweff != 0.0 {
-            1.0 + p.jtweff / weffcj
+        let width_factor = if later && p.jtweff > 0.0 {
+            1.0 + (p.jtweff / weffcj).sqrt()
         } else {
             1.0
         };
@@ -473,7 +470,8 @@ mod tests {
                     let slope = (diode.current(v + h).0 - diode.current(v - h).0) / (2.0 * h);
                     let got = diode.current(v).1;
                     assert!(
-                        (got - slope).abs() <= 1.0e-4 * slope.abs() + 1.0e-9 * got.abs().max(1.0e-6),
+                        (got - slope).abs()
+                            <= 1.0e-4 * slope.abs() + 1.0e-9 * got.abs().max(1.0e-6),
                         "diomod {diomod} at {celsius} C, {v} V: {got} against {slope}"
                     );
                 }

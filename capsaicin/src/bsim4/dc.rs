@@ -5992,12 +5992,10 @@ mod tests {
     /// with as = ad = 10 um² on the intrinsic card with `rsh = 10`. In
     /// ngspice-47 the source junction carries `3.221959135e-4 A` at 125 C,
     /// and its drop across the 10 ohm of the source diffusion resistance
-    /// moves the intrinsic source: `id` falls from `9.861282967370481e-4 A`
-    /// to `9.780667195038171e-4 A` and `vth` rises from `1.770032708937488e-1 V`
-    /// to `1.777214311659651e-1 V`. A current the core does not model, at
-    /// that size, is refused at every entry point.
+    /// takes `id` to `9.780667195038171e-4 A` and `vth` to
+    /// `1.777214311659651e-1 V`.
     #[test]
-    fn a_junction_current_that_moves_a_terminal_is_refused() {
+    fn a_junction_current_moves_its_terminal_as_the_oracle_does() {
         let inst = Instance {
             nrs: 1.0,
             nrd: 1.0,
@@ -6009,47 +6007,27 @@ mod tests {
         let mut dc = intrinsic_card();
         dc.params.set("rsh", 10.0);
         dc.temp_k = inst.temp + KELVIN;
-        let reason = Unsupported(
-            "a body junction current across the resistance of its terminal, which is not modelled",
-        );
-        for rdsmod in [0.0, 1.0] {
-            dc.params.set("rdsmod", rdsmod);
-            assert_eq!(dc.evaluate(&inst, 0.5, 1.5, 0.5), Err(reason.clone()));
-            assert_eq!(dc.drain_current(&inst, 0.5, 1.5, 0.5), Err(reason.clone()));
-            assert_eq!(dc.vth(&inst, 0.5, 1.5, 0.5), Err(reason.clone()));
+        let point = dc.evaluate(&inst, 0.5, 1.5, 0.5).unwrap();
+        for (got, want) in [
+            (point.id, 9.780_667_195_038_17e-4),
+            (point.vth, 1.777214311659651e-1),
+            (point.ibs, 3.221959135e-4),
+        ] {
+            assert!((got / want - 1.0).abs() < 1e-6, "{got:e} {want:e}");
         }
-        // In the cold the oracle's `1e-14 A` diode of the written zeros
-        // conducts more at the same forward bias, the thermal voltage being
-        // the smaller: 2.7e-4 A at 0.485 V at -40 C, a move of 2.7e-3 V.
-        let cold = Instance {
-            nrs: 1.0,
-            nrd: 1.0,
-            ps: 0.0,
-            pd: 0.0,
-            temp: -40.0,
-            ..Instance::default()
-        };
-        dc.temp_k = cold.temp + KELVIN;
-        assert_eq!(dc.evaluate(&cold, 0.5, 1.5, 0.5), Err(reason));
+        assert_eq!(dc.drain_current(&inst, 0.5, 1.5, 0.5), Ok(point.id));
     }
 
-    /// A junction current whose drop across the resistance of its terminal
-    /// moves no observable by more than half the tolerance leaves the card
-    /// evaluated. On the same card at 27 C, with 10 um² on each junction,
+    /// The junction current behind 10 ohm of diffusion resistance moves the
+    /// intrinsic source. On the card at 27 C with 10 um² on each junction,
     /// ngspice-47 prints `id = 1.528180695826215e-3 A` and
-    /// `vth = 2.106861586782921e-1 V` at (0.5, 1.5, 0.5) V against
-    /// `1.528186068141541e-3 A` and `2.106858483486918e-1 V` without the
-    /// areas, and at (0.5, 1.5, 0.3) V `1.482928024176948e-3 A` and
-    /// `vth = 2.522355963298407e-1 V` against `1.482928026528539e-3 A` and
-    /// `2.522355962192794e-1 V`: moves of `3.5e-6` and `1.6e-9`. The core,
-    /// which leaves the junction current out, is held to both within
-    /// `1e-5`; with the areas and perimeters written as zero at the first
-    /// bias, `id = 1.528132369961439e-3 A` and `vth = 2.106889501909887e-1 V`,
-    /// within `1e-4`; and at zero and reverse bias the written zeros leave
-    /// the digits where they were (`1.421649459962197e-3 A` against
-    /// `1.421649459962245e-3 A`).
+    /// `vth = 2.106861586782921e-1 V` at (0.5, 1.5, 0.5) V, and
+    /// `1.482928024176948e-3 A` and `2.522355963298407e-1 V` at
+    /// (0.5, 1.5, 0.3) V; with the areas and perimeters written as zero the
+    /// `1e-14 A` diode of its 4.5.0 path carries
+    /// `ibs = 1.376726018799477e-6 A` at the first.
     #[test]
-    fn a_junction_current_that_barely_moves_a_terminal_is_held() {
+    fn a_small_junction_current_behind_a_resistance_is_the_oracle_s() {
         let areas = Instance {
             nrs: 1.0,
             nrd: 1.0,
@@ -6064,86 +6042,29 @@ mod tests {
             pd: 0.0,
             ..Instance::default()
         };
-        let omitted = Instance {
-            nrs: 1.0,
-            nrd: 1.0,
-            ..Instance::default()
-        };
-        for rdsmod in [0.0, 1.0] {
-            let mut dc = intrinsic_card();
-            dc.params.set("rsh", 10.0);
-            dc.params.set("rdsmod", rdsmod);
-            for inst in [&areas, &written] {
-                for bias in [(0.5, 1.5, 0.0), (0.5, 1.5, 0.5), (0.5, 1.5, 0.3)] {
-                    assert_eq!(
-                        dc.evaluate(inst, bias.0, bias.1, bias.2),
-                        dc.evaluate(&omitted, bias.0, bias.1, bias.2),
-                        "rdsmod={rdsmod}, {bias:?}"
-                    );
-                    assert_eq!(
-                        dc.vth(inst, bias.0, bias.1, bias.2),
-                        dc.vth(&omitted, bias.0, bias.1, bias.2)
-                    );
-                }
-            }
-            if rdsmod == 0.0 {
-                let held = dc.evaluate(&areas, 0.5, 1.5, 0.5).unwrap();
-                assert!((held.id / 1.528180695826215e-3 - 1.0).abs() < 1e-5);
-                assert!((held.vth / 2.106861586782921e-1 - 1.0).abs() < 1e-5);
-                let held = dc.evaluate(&areas, 0.5, 1.5, 0.3).unwrap();
-                assert!((held.id / 1.482928024176948e-3 - 1.0).abs() < 1e-5);
-                assert!((held.vth / 2.522355963298407e-1 - 1.0).abs() < 1e-5);
-                // The written zeros select the oracle's `1e-14 A` diode in
-                // its 4.5.0 path: `ibs = 1.376726018799477e-6 A` there, a
-                // move of `3.5e-5`.
-                let held = dc.evaluate(&written, 0.5, 1.5, 0.5).unwrap();
-                assert!((held.id / 1.528132369961439e-3 - 1.0).abs() < 1e-4);
-                assert!((held.vth / 2.106889501909887e-1 - 1.0).abs() < 1e-4);
-            }
-        }
-        // A terminal without a resistance is not moved by its junction,
-        // however large its current; the same junction behind the 10 ohm of
-        // its diffusion resistance, at a forward body bias of 0.7 V, is.
-        let bare = intrinsic_card();
-        assert!(bare.evaluate(&areas, 0.5, 1.5, 0.7).is_ok());
-        let mut source_only = intrinsic_card();
-        source_only.params.set("rsh", 10.0);
-        let unmoved = Instance {
-            nrs: 0.0,
-            ad: 0.0,
-            ..areas.clone()
-        };
-        let moved = Instance {
-            ad: 0.0,
-            ..areas.clone()
-        };
-        assert!(source_only.evaluate(&unmoved, 0.5, 1.5, 0.7).is_ok());
-        let reason = Unsupported(
-            "a body junction current across the resistance of its terminal, which is not modelled",
-        );
-        assert_eq!(source_only.evaluate(&moved, 0.5, 1.5, 0.7), Err(reason));
+        let mut dc = intrinsic_card();
+        dc.params.set("rsh", 10.0);
+        let near =
+            |got: f64, want: f64| assert!((got / want - 1.0).abs() < 1e-6, "{got:e} {want:e}");
+        let held = dc.evaluate(&areas, 0.5, 1.5, 0.5).unwrap();
+        near(held.id, 1.528180695826215e-3);
+        near(held.vth, 2.106861586782921e-1);
+        let held = dc.evaluate(&areas, 0.5, 1.5, 0.3).unwrap();
+        near(held.id, 1.482928024176948e-3);
+        near(held.vth, 2.522355963298407e-1);
+        let held = dc.evaluate(&written, 0.5, 1.5, 0.5).unwrap();
+        near(held.id, 1.528132369961439e-3);
+        near(held.ibs, 1.376726018799477e-6);
     }
 
     #[test]
-    fn gate_edge_junction_behind_resistance_is_refused_and_gidl_is_not() {
-        // ngspice-47: with jswgs = 1e-9 the m10 device at Vbs = 0.5 V carries
-        // 1.999946 mA and id = 936.402 uA; with agidl = 1e-5, bgidl = 1e8 at
-        // (2.5, 0.5, -0.5) V igidl = 3.404309 mA and gds moves by 4.26 %.
+    fn gate_induced_leakage_is_solved_behind_a_resistance() {
         let inst = Instance {
             nrs: 1.0,
             nrd: 1.0,
             ..Instance::default()
         };
-        let junction =
-            Unsupported("a gate-edge junction current (jswgs, jswgd) behind a terminal resistance");
         for rdsmod in [0.0, 1.0] {
-            for name in ["jswgs", "jswgd"] {
-                let mut dc = intrinsic_card();
-                dc.params.set("rsh", 10.0);
-                dc.params.set("rdsmod", rdsmod);
-                dc.params.set(name, 1.0e-9);
-                assert_eq!(dc.evaluate(&inst, 0.5, 1.5, 0.5), Err(junction.clone()));
-            }
             // Gate-induced leakage is in the solve (`leakage/` decks hold
             // the values). A gate below the drain alone leaks at the drain,
             // whichever way the channel conducts.
@@ -9213,7 +9134,9 @@ mod tests {
                 ("id", op.id, lifted.id),
                 ("isub", op.isub, lifted.isub),
             ] {
-                same(what, a, b, 1.0e-11);
+                // The junction of a side node, reverse or barely forward,
+                // moves the body by under a nanovolt.
+                same(what, a, b, 1.0e-9);
             }
             for (what, a, b) in [
                 ("gm", op.gm, lifted.gm),
@@ -9620,12 +9543,7 @@ mod tests {
         }
     }
 
-    /// What is not held to the oracle is refused: a negative resistance of
-    /// the scalable network, and a forward-biased body junction whose
-    /// current, which the DC core does not model, would move the intrinsic
-    /// body through the network. That current is the oracle's zero-area
-    /// diode, a decade per 60 mV and larger at a colder temperature; a card
-    /// of the 4.6 line has none. A third value of `rbodymod` is not refused
+    /// A negative resistance of the scalable network is refused. A third value of `rbodymod` is not refused
     /// but reset to 0, as the oracle resets it: the card without a network.
     #[test]
     fn the_substrate_network_refuses_what_is_not_held_to_the_oracle() {
@@ -9677,55 +9595,6 @@ mod tests {
                 reason
             );
         }
-
-        let net = network(&[]);
-        let reason = Unsupported(
-            "a body junction behind the substrate-resistance network, whose current is not modelled",
-        );
-        // The source junction at 0.7 V, and the drain junction of the same
-        // bias in reverse operation.
-        for (vds, vgs, vbs) in [(3.0, 1.5, 0.7), (-0.7, 1.5, 0.0)] {
-            assert_eq!(
-                net.vth(&inst, vds, vgs, vbs).unwrap_err(),
-                reason,
-                "Vbs = {vbs}"
-            );
-            assert_eq!(net.drain_current(&inst, vds, vgs, vbs).unwrap_err(), reason);
-            assert_eq!(
-                net.evaluate(&inst, vds, vgs, vbs).map(|_| ()).unwrap_err(),
-                reason
-            );
-        }
-        // 0.5 V at 27 C is held. The diode is smaller at a hotter
-        // temperature: 0.65 V is refused at 27 C and held at 125 C, and the
-        // 0.5 V is refused at -40 C.
-        assert!(net.evaluate(&inst, 3.0, 1.5, 0.5).is_ok());
-        assert!(net.evaluate(&inst, -0.5, 1.5, 0.0).is_ok());
-        assert!(net.evaluate(&inst, 3.0, 1.5, 0.65).is_err());
-        let hot = Dc {
-            temp_k: 125.0 + KELVIN,
-            ..net.clone()
-        };
-        assert!(hot.evaluate(&inst, 3.0, 1.5, 0.65).is_ok());
-        let cold = Dc {
-            temp_k: -40.0 + KELVIN,
-            ..net.clone()
-        };
-        assert_eq!(cold.vth(&inst, 3.0, 1.5, 0.5).unwrap_err(), reason);
-        assert_eq!(
-            cold.evaluate(&inst, 3.0, 1.5, 0.5).map(|_| ()).unwrap_err(),
-            reason
-        );
-        // Without the network the junction current does not reach these
-        // observables, and the oracle's 4.6 path has no zero-area diode.
-        let mut bare = intrinsic_card();
-        bare.params.set("alpha0", 1.0e-6);
-        bare.params.set("beta0", 10.0);
-        assert!(bare.evaluate(&inst, 3.0, 1.5, 0.7).is_ok());
-        assert!(bare.evaluate(&inst, -0.7, 1.5, 0.0).is_ok());
-        let mut later = network(&[]);
-        later.params.set("version", 4.6);
-        assert!(later.evaluate(&inst, 3.0, 1.5, 0.7).is_ok());
     }
     /// The network of five equal resistances at `value` ohms.
     fn equal_network(value: f64) -> Dc {
@@ -9749,9 +9618,9 @@ mod tests {
     /// digits by every entry point, the second in reverse operation too,
     /// and are those of the card without the network at the lifted body
     /// bias. At 12 V on the 50 ohm network the node carries `6.8 mA` in the
-    /// oracle and its body sits `0.085 V` lower: refused.
+    /// oracle, which the body solve draws from it.
     #[test]
-    fn the_junction_of_a_lifted_body_is_judged_at_its_side_node() {
+    fn the_junction_of_a_lifted_body_sits_at_its_side_node() {
         let inst = Instance {
             as_: 0.0,
             ad: 0.0,
@@ -9810,12 +9679,12 @@ mod tests {
             )
             .unwrap();
         for (what, a, b, roundoff) in [
-            ("vth", op.vth, lifted.vth, 1.0e-11),
-            ("vgsteff", op.vgsteff, lifted.vgsteff, 1.0e-11),
-            ("vdsat", op.vdsat, lifted.vdsat, 1.0e-11),
-            ("vdseff", op.vdseff, lifted.vdseff, 1.0e-11),
-            ("id", op.id, lifted.id, 1.0e-11),
-            ("isub", op.isub, lifted.isub, 1.0e-11),
+            ("vth", op.vth, lifted.vth, 1.0e-9),
+            ("vgsteff", op.vgsteff, lifted.vgsteff, 1.0e-9),
+            ("vdsat", op.vdsat, lifted.vdsat, 1.0e-9),
+            ("vdseff", op.vdseff, lifted.vdseff, 1.0e-9),
+            ("id", op.id, lifted.id, 1.0e-9),
+            ("isub", op.isub, lifted.isub, 1.0e-9),
             ("gm", op.gm, lifted.gm, 1.0e-5),
             ("gds", op.gds, lifted.gds, 1.0e-5),
             ("gmbs", op.gmb, lifted.gmb, 1.0e-5),
@@ -9880,33 +9749,11 @@ mod tests {
             near(&format!("reverse {what}"), got, oracle, tolerance);
         }
 
+        // On the 50 ohm network the node conducts: the oracle's carries
+        // `6.8 mA` and its body sits lower than the lift alone leaves it.
         let fifty = equal_network(50.0);
-        let reason = Unsupported(
-            "a body junction behind the substrate-resistance network, whose current is not modelled",
-        );
-        assert_eq!(fifty.vth(&inst, 12.0, 5.0, 0.0).unwrap_err(), reason);
-        assert_eq!(
-            fifty.drain_current(&inst, 12.0, 5.0, 0.0).unwrap_err(),
-            reason
-        );
-        assert_eq!(
-            fifty
-                .evaluate(&inst, 12.0, 5.0, 0.0)
-                .map(|_| ())
-                .unwrap_err(),
-            reason
-        );
-        // A bias beyond the exponential's range is not estimated, whatever
-        // the network: at the 1 mΩ floor the oracle's junction carries
-        // `2.9 A` at 1.5 V and lowers its body by `7e-4 V`.
-        let floored = equal_network(0.0);
-        assert_eq!(
-            floored
-                .evaluate(&inst, 3.0, 1.5, 1.5)
-                .map(|_| ())
-                .unwrap_err(),
-            reason
-        );
+        let op = fifty.evaluate(&inst, 12.0, 5.0, 0.0).unwrap();
+        assert!(op.ibs > 1.0e-3, "{}", op.ibs);
     }
 
     /// A card whose substrate current lifts the intrinsic body by volts
@@ -9995,7 +9842,13 @@ mod tests {
         let core = dc
             .core_n::<false>(inst, vds.into(), vgs, body.into(), None)
             .expect("the intrinsic point");
-        body - vbs - resistance * core.isub
+        let network = dc.substrate_network(inst).unwrap().unwrap();
+        let diodes = dc.diodes(inst).unwrap();
+        let [source, drain] = Dc::junction_voltages(Some(network), &diodes, vds, vbs, body);
+        let response = network.junction_response();
+        let drawn =
+            response[0] * diodes[0].current(source).0 + response[1] * diodes[1].current(drain).0;
+        body - vbs + drawn - resistance * core.isub
     }
 
     /// The damped Newton the solve of the body used before it bracketed its
@@ -10182,13 +10035,21 @@ mod tests {
         };
         let (vds, vgs, vbs) = (20.0, 5.0, -2.0);
         let dc = peak_card(-40.0);
-        let solved = dc.body_node(&inst, vds, vgs, vbs).unwrap();
+        // The solve of the substrate current alone: the junction current of
+        // the side nodes moves the root by 3e-10 V and hides the crossing.
+        let solved = dc.loaded_body_node(&inst, vds, vgs, vbs, None).unwrap();
+        let residual_at = |body: f64| {
+            let core = dc
+                .core_n::<false>(&inst, vds.into(), vgs, body.into(), None)
+                .unwrap();
+            body - vbs - dc.body_resistance(&inst).unwrap().unwrap() * core.isub
+        };
         assert!((solved - 5.4208610253e-1).abs() <= 1e-9);
-        let residual = body_residual(&dc, &inst, vds, vgs, vbs, solved);
+        let residual = residual_at(solved);
         assert!(residual.abs() <= 1.0e-9 * (1.0 + solved.abs()));
         // Neither adjacent bias meets the ordinary tolerance of the solve.
         let tolerance = 1.0e-13 * (1.0 + solved.abs());
-        let above = body_residual(&dc, &inst, vds, vgs, vbs, solved.next_up());
+        let above = residual_at(solved.next_up());
         assert!(
             above.abs() > tolerance && above.signum() != residual.signum(),
             "the residual moves {above} {residual} between adjacent biases"
@@ -10339,12 +10200,11 @@ mod tests {
     /// fraction would read as another model, the core's answer for that
     /// model is the other one: for the geometry units, the temperature
     /// model, the substrate network, and for the junction diode and the
-    /// perimeter, which move the bulk current alone and are refused behind
-    /// a terminal resistance rather than evaluated as another model. A
+    /// perimeter, which move the junction currents. A
     /// `geomod` fraction moves no answer of the core beyond the junction
     /// bound it takes from a layout the instance leaves open.
     /// `selector_fraction_unit.sp`, `selector_fraction_tempmod.sp`,
-    /// `selector_fraction_body.sp` and `refused/selector_fraction_junction.sp`
+    /// `selector_fraction_body.sp` and `junction_probes/selector_fraction_junction.sp`
     /// hold each fraction beside its control to the oracle's digits.
     #[test]
     fn the_other_integer_selectors_are_read_as_the_oracle_reads_them() {
@@ -10674,9 +10534,8 @@ mod tests {
         }
         assert_eq!(point(&body(1.5), &inst), scalable, "rbodymod = 1.5");
 
-        // `diomod` and `permod` move the bulk current alone: behind the
-        // terminal resistances the core refuses the breakdown of 0 and 2,
-        // and the isolation sidewall of `permod = 0`, and evaluates 1.
+        // `diomod` and `permod` move the junction currents: the breakdown of
+        // 0 and 2, and the isolation sidewall of `permod = 0`.
         let external: &[(&str, f64)] = &[
             ("rdsmod", 1.0),
             ("rsw", 50.0),
@@ -10684,9 +10543,6 @@ mod tests {
             ("prwg", 0.0),
             ("paramchk", 0.0),
         ];
-        let refused = Unsupported(
-            "a body junction current across the resistance of its terminal, which is not modelled",
-        );
         let diode = |diomod: f64| {
             let mut extra = external.to_vec();
             extra.extend([
@@ -10709,20 +10565,9 @@ mod tests {
         };
         let ordinary = point(&diode(1.0), &junction);
         for value in [0.0, 2.0, 0.4, -0.4, 1.5] {
-            let dc = diode(value);
-            assert_eq!(
-                dc.evaluate(&junction, 3.0, 1.5, -0.3),
-                Err(refused.clone()),
-                "diomod = {value}"
-            );
-            assert_eq!(
-                dc.vth(&junction, 3.0, 1.5, -0.3),
-                Err(refused.clone()),
-                "diomod = {value}"
-            );
-            assert_eq!(
-                dc.drain_current(&junction, 3.0, 1.5, -0.3),
-                Err(refused.clone()),
+            assert_ne!(
+                point(&diode(value), &junction),
+                ordinary,
                 "diomod = {value}"
             );
         }
@@ -10752,20 +10597,9 @@ mod tests {
         };
         let isolated = point(&perimeter(1.0), &edge);
         for value in [0.0, 0.4, -0.4] {
-            let dc = perimeter(value);
-            assert_eq!(
-                dc.evaluate(&edge, 3.0, 1.5, -0.3),
-                Err(refused.clone()),
-                "permod = {value}"
-            );
-            assert_eq!(
-                dc.vth(&edge, 3.0, 1.5, -0.3),
-                Err(refused.clone()),
-                "permod = {value}"
-            );
-            assert_eq!(
-                dc.drain_current(&edge, 3.0, 1.5, -0.3),
-                Err(refused.clone()),
+            assert_ne!(
+                point(&perimeter(value), &edge),
+                isolated,
                 "permod = {value}"
             );
         }

@@ -100,8 +100,9 @@ model.
   phase 1 completes; none is filed yet apart from #316 (below).
 - **The rest of BSIM4 phase 2** (#16), in the epic's order after #120. Each
   step is done when its comparison with the oracle is committed and passes:
-  1. Charge and capacitance models, gate and junction currents (#121):
-     terminal charges, capacitances and both currents match the oracle over
+  1. Charge and capacitance models and gate currents (#121; the DC junction
+     currents are in):
+     terminal charges, capacitances and gate currents match the oracle over
      bias, geometry, corner and temperature.
   2. The struct-of-arrays block evaluator (#122): a committed profile
      before any SIMD work, and the SIMD and scalar paths bit-compared.
