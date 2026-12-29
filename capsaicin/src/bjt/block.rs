@@ -305,6 +305,10 @@ impl Block for BjtBlock {
         state: &mut [f64],
         out: &mut Linearized,
     ) {
+        // Without a delayed lane there is no state buffer to write.
+        if !self.has_delay {
+            return;
+        }
         let lanes = out.lanes();
         let (current, velocity) = state.split_at_mut(lanes);
         for (lane, s) in self.scaled.iter().enumerate() {

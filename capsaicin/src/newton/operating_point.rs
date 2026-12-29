@@ -43,6 +43,7 @@
 
 use std::fmt;
 
+use crate::ac::AcError;
 use crate::mna::{Assembly, Complex, Matrix, GROUND, NO_SLOT};
 
 use super::block::{gather, predict_currents, rounding_floor, Block, Charges, Linearized, Placed};
@@ -901,11 +902,16 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
     /// evaluated once more at the solution voltages, its time-dependent
     /// resistive part ([`Block::evaluate_dynamic`]) with its solved branch shunt
     /// and its charge, into the conductances and
-    /// capacitances of its instances. `None` unless the solution
-    /// converged.
-    pub(crate) fn small_signal(&self) -> Option<SmallSignal> {
+    /// capacitances of its instances.
+    ///
+    /// # Errors
+    ///
+    /// [`AcError::NotConverged`] unless the solution converged, and
+    /// [`AcError::DelayedTerminal`] for a delayed gain that names a
+    /// terminal its block does not have.
+    pub(crate) fn small_signal(&self) -> Result<SmallSignal, AcError> {
         if !self.converged {
-            return None;
+            return Err(AcError::NotConverged);
         }
         let mut small_signal = SmallSignal::default();
         for group in &self.groups {
@@ -926,6 +932,15 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                         |row, col| group.placed.slots[(lane * terminals + row) * terminals + col];
                     let [p, n] = branch.output;
                     let [a, b] = branch.input;
+                    // An out-of-range terminal would index another
+                    // instance's slots.
+                    if let Some(terminal) = [p, n, a, b].into_iter().find(|&t| t >= terminals) {
+                        let instance = group.placed.instances[lane];
+                        return Err(AcError::DelayedTerminal {
+                            instance: self.assembly.nonlinear.names[instance].clone(),
+                            terminal,
+                        });
+                    }
                     small_signal.delayed.push(DelayedStamp {
                         slots: [slot(p, a), slot(p, b), slot(n, a), slot(n, b)],
                         gain: branch.gain,
@@ -949,7 +964,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                 }
             }
         }
-        Some(small_signal)
+        Ok(small_signal)
     }
 
     /// Drops the sampled tolerances of the time integrals, so the next

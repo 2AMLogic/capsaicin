@@ -31,10 +31,10 @@
 use std::fs;
 use std::path::PathBuf;
 
-use capsaicin::ac::AcAnalysis;
+use capsaicin::ac::{AcAnalysis, AcError};
 use capsaicin::bjt::{BjtBlock, Environment, Instance, Model, Polarity};
 use capsaicin::mna::Circuit;
-use capsaicin::newton::{Block, Charges, Linearized, OperatingPoint, Options};
+use capsaicin::newton::{Block, Charges, DelayedGain, Linearized, OperatingPoint, Options};
 use capsaicin::transient::{Method, Sources, Tran, TranResult, TransientAnalysis};
 use capsaicin_diff::compare::{compare, CompareOptions, Tolerance};
 use capsaicin_diff::raw::{self, Data, Plot, Variable};
@@ -493,4 +493,87 @@ fn an_empty_bjt_block_takes_the_first_step() {
     .unwrap();
     let current = result.signal("i(v)").unwrap();
     assert!(current.iter().all(|i| (i + 1e-3).abs() < 1e-12));
+}
+
+/// Conductances of 1 mS whose delayed gain the test chooses for each lane.
+struct DelayedConductance([([usize; 2], [usize; 2]); 2]);
+
+impl Block for DelayedConductance {
+    fn terminals(&self) -> usize {
+        2
+    }
+
+    fn evaluate(&self, _v: &[f64], _gmin: f64, out: &mut Linearized) {
+        out.clear();
+        for lane in 0..out.lanes() {
+            for row in 0..2 {
+                for col in 0..2 {
+                    let g = if row == col { 1e-3 } else { -1e-3 };
+                    out.set_conductance(row, col, lane, g);
+                }
+            }
+        }
+    }
+
+    fn delayed_gain(&self, lane: usize, _linearized: &Linearized) -> Option<DelayedGain> {
+        let (output, input) = self.0[lane];
+        Some(DelayedGain {
+            output,
+            input,
+            gain: 1e-3,
+            delay: 0.5e-9,
+        })
+    }
+}
+
+/// A terminal past the instance would index the next instance's matrix slots.
+#[test]
+fn ac_setup_rejects_a_delayed_gain_on_a_missing_terminal() {
+    let mut circuit = Circuit::new();
+    for (source, node, resistor, device) in [("v0", "a0", "r0", "x0"), ("v1", "a1", "r1", "x1")] {
+        let inner = format!("{node}i");
+        circuit.voltage_source(source, node, "0", 1.0);
+        circuit.resistor(resistor, node, inner.as_str(), 1e3);
+        circuit.nonlinear(device, [inner.as_str(), "0"]);
+    }
+    let assembly = circuit.assemble().unwrap();
+    let instances = ["x0", "x1"].map(|name| assembly.nonlinear.find(name).unwrap());
+    let valid = ([0, 1], [0, 1]);
+    for (lane, name) in ["x0", "x1"].into_iter().enumerate() {
+        for position in 0..4 {
+            let mut terminals = [0, 1, 0, 1];
+            terminals[position] = 2;
+            let [p, n, a, b] = terminals;
+            let mut stamps = [valid; 2];
+            stamps[lane] = ([p, n], [a, b]);
+            let block = DelayedConductance(stamps);
+            let options = exact();
+            let mut op = OperatingPoint::new(&assembly, &options);
+            op.block(&block, &instances).unwrap();
+            op.solve().unwrap();
+            let error = AcAnalysis::around(&op).err();
+            assert_eq!(
+                error,
+                Some(AcError::DelayedTerminal {
+                    instance: name.to_string(),
+                    terminal: 2,
+                })
+            );
+        }
+    }
+}
+
+/// The trait call with the buffer a BJT without excess phase asks for.
+#[test]
+fn a_bjt_without_excess_phase_accepts_an_empty_state_buffer() {
+    let model = Model::new(Polarity::Npn, [("is", 1e-15)]).unwrap();
+    let block = BjtBlock::new(&[(&model, &Instance::default())], Environment::default()).unwrap();
+    assert_eq!(block.transient_states(), 0);
+    let voltages = vec![0.0; block.terminals()];
+    let mut out = Linearized::new(block.terminals(), 1);
+    block.evaluate(&voltages, 0.0, &mut out);
+    let evaluated = out.clone();
+    block.update_transient(&voltages, None, &mut [], &mut out);
+    block.update_transient(&voltages, Some((1e-12, &[])), &mut [], &mut out);
+    assert_eq!(out, evaluated);
 }

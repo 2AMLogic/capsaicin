@@ -173,14 +173,14 @@ impl<'a, S: SparseLu<Value = Complex>> AcAnalysis<'a, S> {
     ///
     /// [`AcError::NotConverged`] unless the operating point
     /// [converged](OperatingPoint::is_converged) at the options' gmin with
-    /// unscaled sources; [`AcError::Structure`] as for
+    /// unscaled sources; [`AcError::DelayedTerminal`] for a block whose
+    /// [delayed gain](crate::newton::Block::delayed_gain) names a missing
+    /// terminal; [`AcError::Structure`] as for
     /// [`AcAnalysis::with_solver`].
     pub fn around_with_solver<N: LinearSolver>(
         operating_point: &'a OperatingPoint<'a, N>,
     ) -> Result<Self, AcError> {
-        let small_signal = operating_point
-            .small_signal()
-            .ok_or(AcError::NotConverged)?;
+        let small_signal = operating_point.small_signal()?;
         Self::analysed(operating_point.assembly(), small_signal)
     }
 
@@ -333,6 +333,13 @@ pub enum AcError {
     /// The operating point given did not converge at the options' gmin
     /// with unscaled sources.
     NotConverged,
+    /// A block's delayed gain names a terminal outside the instance.
+    DelayedTerminal {
+        /// The instance, by name.
+        instance: String,
+        /// The out-of-range terminal.
+        terminal: usize,
+    },
     /// The pattern of the matrix is structurally singular.
     Structure {
         /// The unknown at which the structural rank fell short.
@@ -360,6 +367,10 @@ impl fmt::Display for AcError {
                 "the circuit has nonlinear instances: analyse it around its operating point"
             ),
             Self::NotConverged => write!(f, "the operating point has not converged"),
+            Self::DelayedTerminal { instance, terminal } => write!(
+                f,
+                "the delayed gain of nonlinear instance {instance} names missing terminal {terminal}"
+            ),
             Self::Structure { unknown } => {
                 write!(f, "the circuit is structurally singular at {unknown}")
             }
