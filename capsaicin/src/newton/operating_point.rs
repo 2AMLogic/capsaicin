@@ -764,6 +764,11 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             std::mem::swap(&mut group.present, &mut group.expansion);
 
             group.output.clear();
+            let gmin = if gmin <= self.options.gmin {
+                group.placed.solved_gmin(gmin)
+            } else {
+                gmin
+            };
             (group.placed.block).evaluate(&group.expansion, gmin, &mut group.output);
             for lane in 0..lanes {
                 if !group.output.is_finite(lane) {
@@ -876,7 +881,8 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
 
     /// The small-signal model of every block at the solution: each is
     /// evaluated once more at the solution voltages, its time-dependent
-    /// resistive part ([`Block::evaluate_dynamic`]) with [`Options::gmin`] and its charge, into the conductances and
+    /// resistive part ([`Block::evaluate_dynamic`]) with its solved branch shunt
+    /// and its charge, into the conductances and
     /// capacitances of its instances. `None` unless the solution
     /// converged.
     pub(crate) fn small_signal(&self) -> Option<SmallSignal> {
@@ -889,7 +895,8 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             let mut v = vec![0.0; lanes * terminals];
             gather(&self.x, &group.placed.nodes, terminals, lanes, &mut v);
             let mut output = Linearized::new(terminals, lanes);
-            (group.placed.block).evaluate_dynamic(&v, self.options.gmin, &mut output);
+            let gmin = group.placed.solved_gmin(self.options.gmin);
+            (group.placed.block).evaluate_dynamic(&v, gmin, &mut output);
             let mut charges = Charges::new(terminals, lanes);
             (group.placed.block).evaluate_charge(&v, &mut charges);
             small_signal

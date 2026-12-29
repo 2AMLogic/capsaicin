@@ -102,6 +102,16 @@ changed, and why it matters. The format is set out in
   block comes from and carries the source's notices, with `--notice` for a
   statement that stands outside the files it reads (#526).
 
+### Changed
+
+- A generated Verilog-A block no longer carries the circuit's `gmin` across its
+  branches in an operating point, AC or transient solution, as the oracle adds
+  none to a compiled model. It is still raised across them during gmin
+  stepping. An operating point with a floating capacitive node reports a
+  singular circuit. Transient startup can initialize the node from its
+  charge balance. `Block` has a new method, `gmin_only_while_stepping`, false
+  by default (#594).
+
 ### Fixed
 
 - `tools/oracle/test-osdi.sh --record` preserves the expected files if the
