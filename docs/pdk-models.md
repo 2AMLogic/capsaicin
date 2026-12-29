@@ -404,16 +404,18 @@ which sits in `mosvar/`). The `$warning`, `$error`, `$finish` and
 
 | File | Diagnostics | What | Kind |
 |---|---|---|---|
-| `r3_cmc/r3_cmc.va` | 4 | `$simparam` in a parameter default, through the `SIMPAR*` macros at lines 127 to 132 (`r3_cmc_macros.include:189` to `192`): the default binds before the simulator's parameters are known | `invalid_declaration` |
 | `r3_cmc/r3_cmc.va` | 2 | `V(b_re1) <+ ...` at line 753 and `V(b_re2) <+ ...` at line 758: contributions that fix a branch potential | `implicit_equation` |
 | `mosvar/mosvar.va` | 1 | a flow read at line 860 of a branch whose potential a contribution fixes, so the circuit determines the flow | `implicit_equation` |
 
 Before #549 the same command reported 25 diagnostics on R3_CMC and 2 on
 MOSVAR; the 19 and the 1 it no longer reports were the simulation control
-tasks and `$port_connected`, and no diagnostic took their place. Both
-models therefore still stop at the lowering, for the two constructs
-[`verilog-a.md`](verilog-a.md) names: `$simparam` in a parameter default,
-and a contribution that fixes a branch potential.
+tasks and `$port_connected`, and no diagnostic took their place. Since #564
+`$simparam` in a parameter default lowers too, resolved when the model is
+bound, which removed the four `invalid_declaration` diagnostics of R3_CMC
+(the `SIMPAR*` macros, `r3_cmc_macros.include:189` to `192`), checked with
+the `emit` example at the same revision. Both models still stop at the
+lowering, for a contribution that fixes a branch potential (see
+[`verilog-a.md`](verilog-a.md)).
 
 ## 7. Deck-level features
 

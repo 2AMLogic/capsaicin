@@ -59,6 +59,10 @@ pub mod product;
 pub mod radial;
 pub mod required;
 pub mod scaled_slope;
+pub mod simparam_defaults;
+pub mod simparam_edited;
+pub mod simparam_named;
+pub mod simparam_required;
 pub mod simulated;
 pub mod sense;
 pub mod series;
@@ -73,7 +77,9 @@ use capsaicin::mna::Circuit;
 use capsaicin::newton::{Block, Charges, Linearized, OperatingPoint, Options, SetupError};
 use capsaicin::transient::{ChargeHistory, Rule, Trial};
 use capsaicin_verilog_a::graph::{Inputs, Simparam, Value, MAX_LOOP_ITERATIONS};
-use capsaicin_verilog_a::{Config, FsProvider, Lowerer, Model, Parser, Preprocessor};
+use capsaicin_verilog_a::{
+    Config, FsProvider, Lowerer, Model, ParameterError, Parser, Preprocessor,
+};
 use support::{Argument, BindError, Constants};
 
 fn model(name: &str) -> Model {
@@ -2566,4 +2572,252 @@ fn a_reached_simulation_control_task_marks_the_lane_invalid() {
     let block = Controlled::from_instances(std::slice::from_ref(&instance)).unwrap();
     let out = evaluated(&block, &[0.7, 0.0]);
     assert_eq!(out.current(0, 0), 1.4, "the severity tasks change nothing");
+}
+
+/// What the oracle deck supplies: `.options gmin=5e-6 tnom=40`.
+const DECK_SIMPARAMS: [(&str, f64); 2] = [("gmin", 5.0e-6), ("tnom", 40.0)];
+
+/// Currents of simparam_defaults.sp, from ngspice 47 and OpenVAF-r.
+fn simparam_oracle() -> Vec<f64> {
+    include_str!("../fixtures/simparam_defaults.expected")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| line.trim().parse().unwrap())
+        .collect()
+}
+
+/// The current at 1 V of the graph, bound with `overrides` and `supplied`.
+fn simparam_reference(
+    name: &str,
+    overrides: &[(&str, f64)],
+    supplied: &[(&str, f64)],
+) -> f64 {
+    let reference = model(name);
+    let supplied = simparams(&mut Vec::new(), supplied);
+    let mut values = vec![None; reference.parameters.len()];
+    let mut given = vec![false; reference.parameters.len()];
+    for &(parameter, value) in overrides {
+        let index = reference.parameter(parameter).unwrap();
+        values[index] = Some(Value::Real(value));
+        given[index] = true;
+    }
+    let values = reference
+        .parameter_values_with(300.15, &values, &supplied)
+        .unwrap();
+    let mut inputs = Inputs::new(&[1.0], &values, 300.15);
+    inputs.given = &given;
+    inputs.simparams = &supplied;
+    reference.operating_point(&inputs).unwrap().currents[0]
+        .as_ref()
+        .unwrap()
+        .to_real()
+}
+
+/// Defaults that read `$simparam` bind from the simulation parameters given
+/// to the binder, or from their fallbacks (LRM 9.15), in the graph and in
+/// the block. Tolerance: 1e-12 relative.
+#[test]
+fn simparam_defaults_match_the_oracle() {
+    use simparam_defaults::{SimparamDefaults, SimparamDefaultsInstance};
+    let expected = simparam_oracle();
+    let deck = simparams(&mut Vec::new(), &DECK_SIMPARAMS);
+    let close = |actual: f64, expected: f64, what: &str| {
+        assert!(
+            (actual - expected).abs() <= 1e-12 * expected.abs(),
+            "{what}: {actual:e} is not {expected:e}"
+        );
+    };
+    // With no simulation parameter every call takes its fallback:
+    // a 2e-3, d 8e-3, e 5e-3, l 8e-3 and m 11e-3.
+    let cards: [(&[(&str, f64)], f64); 3] = [
+        (&[], 34.0e-3),
+        (&[("a", 7.0e-3)], 45.0e-3),
+        (&[("c", 5.0e-3)], 40.0e-3),
+    ];
+    for (row, (card, fallback)) in cards.into_iter().enumerate() {
+        let overrides: Vec<_> = card
+            .iter()
+            .map(|&(name, value)| (name, Argument::from(value)))
+            .collect();
+        let supplied = SimparamDefaultsInstance::bind_with(300.15, &overrides, &deck).unwrap();
+        let plain = SimparamDefaultsInstance::bind(300.15, &overrides).unwrap();
+        for (instance, simulator, expected) in [
+            (supplied, &DECK_SIMPARAMS[..], expected[row]),
+            (plain, &[][..], fallback),
+        ] {
+            let graph = simparam_reference("simparam_defaults", card, simulator);
+            close(graph, expected, "the graph");
+            // A bound value does not follow the block's simulation
+            // parameters, the `localparam`s included.
+            let mut block = SimparamDefaults::from_instances(&[instance]).unwrap();
+            for later in [&[][..], &[("gmin", 1.0), ("tnom", 1.0)]] {
+                simparams(&mut block.simparams, later);
+                let out = evaluated(&block, &[1.0, 0.0]);
+                close(out.current(0, 0), expected, "the block");
+            }
+        }
+    }
+}
+
+/// A block bound from columns reads the simulation parameters a `localparam`
+/// needs from `new_with`, and a range applies to the resolved value.
+#[test]
+fn simparam_defaults_bind_from_columns_and_keep_their_ranges() {
+    use simparam_defaults::{SimparamDefaults, SimparamDefaultsColumns, SimparamDefaultsInstance};
+    let deck = simparams(&mut Vec::new(), &DECK_SIMPARAMS);
+    let columns = || SimparamDefaultsColumns {
+        a: vec![5.0e-3],
+        c: vec![3.0e-3],
+        d: vec![11.0e-3],
+        e: vec![4.0e-3],
+        a_given: vec![false],
+        temperature: vec![300.15],
+        mfactor: vec![1.0],
+    };
+    let block = SimparamDefaults::new_with(columns(), deck.clone()).unwrap();
+    assert_eq!(block.simparams, deck);
+    near(
+        evaluated(&block, &[1.0, 0.0]).current(0, 0),
+        43.0e-3,
+        "columns with the simulation parameters",
+    );
+    near(
+        evaluated(&SimparamDefaults::new(columns()).unwrap(), &[1.0, 0.0]).current(0, 0),
+        39.0e-3,
+        "columns without them",
+    );
+    // The supplied value is outside the range of `c`; a card value wins.
+    let absent = simparams(&mut Vec::new(), &[("absent", 2.0)]);
+    assert_eq!(
+        SimparamDefaultsInstance::bind_with(300.15, &[], &absent).unwrap_err(),
+        BindError::out_of_range("simparam_defaults", "c", Argument::from(2.0))
+    );
+    let card = [("c", Argument::from(0.5))];
+    let instance = SimparamDefaultsInstance::bind_with(300.15, &card, &absent).unwrap();
+    assert_eq!(instance.c, 0.5);
+}
+
+/// A call without a fallback is a bind error that names the parameter and
+/// the simulation parameter, and only when its default is used.
+#[test]
+fn a_simparam_default_without_a_fallback_names_what_is_missing() {
+    use simparam_required::{SimparamRequired, SimparamRequiredInstance};
+    let missing = |parameter, name| {
+        BindError::missing_simparam("simparam_required", parameter, name)
+    };
+    assert_eq!(
+        SimparamRequiredInstance::bind(300.15, &[]).unwrap_err(),
+        missing("r", "gmin")
+    );
+    let r = [("r", Argument::from(1.0))];
+    let instance = SimparamRequiredInstance::bind(300.15, &r).unwrap();
+    assert_eq!(instance.t, 1.0e-3);
+    let reads = [("r", Argument::from(1.0)), ("reads", Argument::from(1))];
+    assert_eq!(
+        SimparamRequiredInstance::bind(300.15, &reads).unwrap_err(),
+        missing("t", "nowhere")
+    );
+    let supplied = simparams(&mut Vec::new(), &[("nowhere", 0.25)]);
+    let instance = SimparamRequiredInstance::bind_with(300.15, &reads, &supplied).unwrap();
+    assert_eq!(instance.t, 0.25);
+
+    let deck = simparams(&mut Vec::new(), &DECK_SIMPARAMS);
+    let instance = SimparamRequiredInstance::bind_with(300.15, &[], &deck).unwrap();
+    let block = SimparamRequired::from_instances(&[instance]).unwrap();
+    let expected = simparam_oracle()[3];
+    near(
+        evaluated(&block, &[1.0, 0.0]).current(0, 0),
+        expected,
+        "the block",
+    );
+    near(
+        simparam_reference("simparam_required", &[], &DECK_SIMPARAMS),
+        expected,
+        "the graph",
+    );
+
+    // The graph refuses in the same places.
+    let reference = model("simparam_required");
+    assert_eq!(
+        reference.parameter_values(300.15, &[]).unwrap_err(),
+        ParameterError::MissingSimparam {
+            parameter: reference.parameter("r").unwrap(),
+            name: "gmin".to_owned(),
+        }
+    );
+    let mut values = vec![None; reference.parameters.len()];
+    values[reference.parameter("r").unwrap()] = Some(Value::Real(1.0));
+    assert!(reference.parameter_values(300.15, &values).is_ok());
+}
+
+/// The name a default reads can be a string parameter of the instance.
+#[test]
+fn a_string_parameter_names_the_simulation_parameter_of_a_default() {
+    use simparam_named::{SimparamNamed, SimparamNamedColumns, SimparamNamedInstance};
+    let supplied = simparams(&mut Vec::new(), &[("gmin", 2.0), ("other", 3.0)]);
+    let bind = |overrides: &[(&str, Argument)]| {
+        SimparamNamedInstance::bind_with(300.15, overrides, &supplied)
+            .unwrap()
+            .s
+    };
+    assert_eq!(bind(&[]), 2.0e3);
+    assert_eq!(bind(&[("source", Argument::from("other"))]), 3.0e3);
+    assert_eq!(bind(&[("source", Argument::from("none"))]), 7.0e-3);
+    // The `localparam` of a block of columns reads the name of its lane.
+    let columns = SimparamNamedColumns {
+        source: vec!["other".to_owned()],
+        s: vec![1.0],
+        temperature: vec![300.15],
+        mfactor: vec![1.0],
+    };
+    let block = SimparamNamed::new_with(columns, supplied).unwrap();
+    near(
+        evaluated(&block, &[1.0, 0.0]).current(0, 0),
+        4.0,
+        "s of the column and l of 'other'",
+    );
+}
+
+/// Editing a bound instance derives its `localparam`s again, from the public
+/// values it now has and the simulation parameters it was bound with, as
+/// `new_with` does for the same inputs; the range applies to the new value.
+#[test]
+fn an_edited_instance_derives_its_simparam_localparams_again() {
+    use simparam_edited::{SimparamEdited, SimparamEditedColumns, SimparamEditedInstance};
+    let supplied = simparams(&mut Vec::new(), &[("mult", 2.0)]);
+    let columns = |width| SimparamEditedColumns {
+        width: vec![width],
+        temperature: vec![300.15],
+        mfactor: vec![1.0],
+    };
+    let mut changed = SimparamEditedInstance::bind_with(300.15, &[], &supplied).unwrap();
+    changed.width = 3.0;
+    let other = simparams(&mut Vec::new(), &[("mult", 4.0)]);
+    let second = SimparamEditedInstance::bind_with(300.15, &[], &other).unwrap();
+    let mut block = SimparamEdited::from_instances(&[changed.clone(), second]).unwrap();
+    let rebound = SimparamEdited::new_with(columns(3.0), supplied.clone()).unwrap();
+    // The block's simulation parameters do not reach the bound values.
+    for later in [&[][..], &[("mult", 100.0)]] {
+        simparams(&mut block.simparams, later);
+        let mut out = Linearized::new(block.terminals(), 2);
+        block.evaluate(&[1.0, 1.0, 0.0, 0.0], 0.0, &mut out);
+        near(out.current(0, 0), 6.0, "the edited lane");
+        near(out.current(0, 1), 4.0, "a lane bound with other values");
+    }
+    near(
+        evaluated(&rebound, &[1.0, 0.0]).current(0, 0),
+        6.0,
+        "the same inputs through new_with",
+    );
+
+    changed.width = 6.0;
+    let out_of_range = BindError::out_of_range("simparam_edited", "scaled", 12.0.into());
+    assert_eq!(
+        SimparamEdited::from_instances(&[changed]).unwrap_err(),
+        out_of_range
+    );
+    assert_eq!(
+        SimparamEdited::new_with(columns(6.0), supplied).unwrap_err(),
+        out_of_range
+    );
 }

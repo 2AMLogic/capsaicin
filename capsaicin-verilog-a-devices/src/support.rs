@@ -258,6 +258,17 @@ pub enum BindError {
         /// The parameter.
         parameter: String,
     },
+    /// The default of the parameter reads a simulation parameter with
+    /// `$simparam`, which is not supplied, and the call has no fallback
+    /// (LRM 9.15).
+    MissingSimparam {
+        /// The module.
+        module: &'static str,
+        /// The parameter whose default reads it.
+        parameter: String,
+        /// The simulation parameter.
+        simparam: String,
+    },
     /// A voltage probe observes a private net with no stamp or active
     /// short to determine its potential.
     UndeterminedPotential {
@@ -350,6 +361,15 @@ impl BindError {
         }
     }
 
+    /// [`BindError::MissingSimparam`].
+    pub fn missing_simparam(module: &'static str, parameter: &str, simparam: &str) -> Self {
+        Self::MissingSimparam {
+            module,
+            parameter: parameter.to_owned(),
+            simparam: simparam.to_owned(),
+        }
+    }
+
     /// [`BindError::Length`].
     pub fn length(module: &'static str, parameter: &str, expected: usize, found: usize) -> Self {
         Self::Length {
@@ -414,6 +434,14 @@ impl fmt::Display for BindError {
                 f,
                 "the default of parameter '{}' of {module} has no value of its type",
                 parameter
+            ),
+            Self::MissingSimparam {
+                module,
+                parameter,
+                simparam,
+            } => write!(
+                f,
+                "the default of parameter '{parameter}' of {module} reads the simulation parameter '{simparam}', which is not supplied, and the call has no fallback"
             ),
             Self::Length {
                 module,

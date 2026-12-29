@@ -2039,14 +2039,49 @@ fn simparam_takes_a_string_and_a_number() {
             &format!("error[invalid_type]: $simparam takes a parameter name and an optional fallback: 1 or 2 arguments, {count} given"),
         );
     }
-    // A parameter default is a constant expression (LRM 3.4): the simulator
-    // supplies no simulation parameter while the parameters bind.
-    let source = module("parameter real g = $simparam(\"gmin\", 1e-12); ", "");
-    one_at(
-        &source,
-        "$simparam(",
-        "error[invalid_declaration]: a parameter default must be a constant expression: $simparam is not one (LRM 3.4)",
-    );
+}
+
+/// `$simparam` stands in a parameter default, which is resolved when the
+/// model is bound, and in no other constant expression. Nothing else a
+/// default refuses is let in through it.
+#[test]
+fn simparam_is_the_one_simulator_read_a_parameter_default_takes() {
+    for default in [
+        "$simparam(\"gmin\", 1e-12)",
+        "$simparam(\"gmin\")",
+        "2.0 * $simparam(\"gmin\", k) + k",
+        "$simparam(\"a\", $simparam(\"b\", 1.0))",
+    ] {
+        let items = format!("parameter real k = 1.0; parameter real g = {default}; ");
+        lowers(&module(&items, ""));
+    }
+    for (read, found) in [
+        ("$temperature", "$temperature is not one"),
+        ("$vt", "$vt is not one"),
+        ("$mfactor", "$mfactor is not one"),
+        ("$param_given(k)", "$param_given is not one"),
+        ("$port_connected(p)", "$port_connected is not one"),
+        ("V(p, n)", "it cannot read a signal"),
+        ("I(p, n)", "it cannot read a signal"),
+    ] {
+        let items =
+            format!("parameter real k = 1.0; parameter real g = $simparam(\"gmin\", {read}); ");
+        one_at(
+            &module(&items, ""),
+            read,
+            &format!("error[invalid_declaration]: a parameter default must be a constant expression: {found} (LRM 3.4)"),
+        );
+    }
+    for (items, what) in [
+        (
+            "parameter real g = 1.0 from [0:$simparam(\"x\", 2.0)]; ",
+            "a range bound",
+        ),
+        ("real v = $simparam(\"x\", 2.0); ", "a variable initialiser"),
+    ] {
+        let found = one(&module(items, ""));
+        assert!(found.contains("$simparam is not one"), "{what}: {found}");
+    }
 }
 
 #[test]
