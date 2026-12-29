@@ -166,6 +166,9 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
 - [`docs/profile.md`](docs/profile.md): how the phase-timing harness splits a
   deck's wall time, how the split was checked, where it stops being reliable,
   and the measured profile of ngspice over the deck corpus by size class.
+- [`docs/profile/psp-compile.md`](docs/profile/psp-compile.md) records the
+  compile time and memory of the generated PSP block before and after
+  splitting its evaluation methods.
 - [`docs/roadmap-review.md`](docs/roadmap-review.md): the milestones and
   epics read against the measured profile: the order it keeps, the measured
   target it sets each epic, and what the single-run target asks.

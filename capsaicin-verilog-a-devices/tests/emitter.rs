@@ -745,3 +745,25 @@ fn a_ddt_that_decides_no_error_is_emitted() {
     let source = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap();
     assert!(source.contains("fn evaluate_charge("));
 }
+
+#[test]
+fn a_large_block_with_a_required_simparameter_splits_both_evaluations() {
+    let steps = "x = x + 1.0;\n".repeat(2048);
+    let analog = format!(
+        "begin : evaluate
+            real x;
+            x = V(p, n);
+            {steps}
+            I(p, n) <+ x + (V(p, n) > 0.0 ? $simparam(label) : 0.0) + ddt(x);
+        end"
+    );
+    let mut model = lowered("parameter string label = \"gain\";", &analog);
+    let source = capsaicin_verilog_a::emit(&mut model, "m.va").unwrap();
+    let (diagnostic, evaluations) = source.split_once("impl Block for M {").unwrap();
+    assert!(diagnostic.contains("fn missing_simparameter("));
+    assert!(diagnostic.contains("Option<&str>"));
+    assert!(evaluations.contains("fn evaluate_part1("));
+    assert!(evaluations.contains("fn evaluate_charge_part1("));
+    assert!(evaluations.contains("support::invalidate_lane(out, lane);"));
+    assert!(!evaluations.contains("Option<&str>"));
+}
