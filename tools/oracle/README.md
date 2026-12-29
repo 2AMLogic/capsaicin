@@ -113,7 +113,7 @@ because the pinned model compiler publishes no Linux arm64 binary. The job
 installs the models on every run because they take under a minute to compile.
 Then it installs the toolchain and runs `tools/oracle/psp-device --check`
 ([below](#the-psp-block)), once the oracle has confirmed the expected file
-the block is held to. The same job runs the [BSIM-CMG DC comparison](#the-bsim-cmg-dc-block),
+the block is held to. The same job runs the [BSIM-CMG comparison](#the-bsim-cmg-block),
 `tools/oracle/mom-device --check` and `tools/oracle/sg13-passives`. `capsaicin/tests/ci_workflow.rs` holds
 the job to the order of those steps and to the cache it shares.
 
@@ -366,7 +366,9 @@ it saw; [`docs/verilog-a.md`](../../docs/verilog-a.md) records one run.
 [`expected/psp103-matrix.txt`](expected/psp103-matrix.txt).
 Nothing is timed, so the comparison makes no speed claim.
 
-## The BSIM-CMG DC block
+<a id="the-bsim-cmg-dc-block"></a>
+
+## The BSIM-CMG block
 
 From the repository root, on a platform supported by the pinned OSDI compiler,
 run the same command as the x86-64 oracle CI job. It needs Python 3.9 or newer,
@@ -382,13 +384,15 @@ ngspice. The cache defaults to `~/.cache/capsaicin/oracle` under Linux and
 respects `XDG_CACHE_HOME`. With `--check` a generated BSIM-CMG module in the
 Git index fails the run, including a renamed copy. Add `--keep` to inspect
 the generated Rust, its source notices, the verified OSDI snapshot that all
-twelve decks load, the expanded decks and the ngspice result files. An ordinary
+decks load, the expanded decks and the ngspice result files. An ordinary
 run removes its temporary directory on exit.
 
-The four-port test covers two selector cards at 27 °C. Each bias point has
-four current measurements and a 4 × 4 matrix of DC slopes, including the
-response of the internal drain and source. The source pins, card settings,
-tolerances and build measurement are in [the BSIM-CMG DC block comparison](../../docs/verilog-a.md#the-bsim-cmg-dc-block).
+Both polarities run at 27 °C and 77 °C. Each point checks four DC currents,
+the 4 × 4 external admittance at DC and four positive frequencies, and the
+6 × 6 charge derivatives at fixed node voltages. A switching deck checks
+gate voltage, drain voltage and gate current in time. See the
+[DC setup and source pins](../../docs/verilog-a.md#the-bsim-cmg-dc-block)
+and [charge, AC and switching measurements](../../docs/verilog-a.md#bsim-cmg-charge-ac-and-switching).
 
 ## The MoM capacitor blocks
 

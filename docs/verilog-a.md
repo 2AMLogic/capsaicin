@@ -2725,7 +2725,7 @@ The common preparation verifies the twelve input digests and runs
 and spells the inclusive lower bound of `EOTACC` as `1e-10`. The Rust header
 records both revisions, the generating command and the source notices.
 For each run the OSDI helper verifies the installed model and copies it into
-the run directory under the install lock. All twelve decks load that copy,
+the run directory under the install lock. Every deck loads that copy,
 including when another worktree rebuilds the cache.
 OpenVAF supplies its standard includes. For Rust the repository supplies its
 smoke fixture's electrical discipline and the two constants the model uses
@@ -2750,8 +2750,9 @@ are ordinary model parameters.
 | Gate biases (V) | 0, 0.35, 0.7 | 0, −0.35, −0.7 |
 | Drain biases (V) | 0.05, 0.7 | −0.05, −0.7 |
 
-Run the Cartesian product for each card, with source and bulk at 0 V
-and temperature 27 °C. Both devices have one fin, one finger, length
+The original DC grid is the Cartesian product in the table at 27 °C.
+The extended grid below adds an accumulation point and a second temperature.
+Source and bulk stay at 0 V. Both devices have one fin, one finger, length
 20 nm, source and drain junction areas of 1e-15 m², and one square of
 50 Ω sheet resistance at each end. The cards enable GEOMOD, BULKMOD,
 IGCMOD, IGBMOD and GIDLMOD at 1. They set IIMOD, RDSMOD, RGEOMOD, COREMOD,
@@ -2766,19 +2767,20 @@ ordered pair of ports, ngspice `tf i(vrow) vcol` gives the small-signal DC
 slope with the other three source voltages fixed. The Rust runner solves the
 operating point, then excites each source by one volt at zero frequency and
 reads all four branch currents. Both solves include the 50 Ω access resistances
-and let `di` and `si` respond. Thus the 192 derivatives measure external
-terminal response. The 48 DC currents use the same sign.
+and let `di` and `si` respond. On the extended grid this gives 448 external
+DC slopes and 112 terminal currents, all with the same sign.
 [Rust comparison driver](../capsaicin-verilog-a-devices/tests/bsimcmg_block/compare.rs)
 
-Each of the 240 values must be present, finite and satisfy
+Each of the 560 values must be present, finite and satisfy
 `|Rust − ngspice| ≤ absolute + 1e-7 × |ngspice|`. For drain and source rows
 the absolute allowance is 1e-17 A (current) or 1e-17 S (slope), accounting
 for roundoff across the access resistances. For gate and bulk rows it is
-1e-24 A or 1e-24 S. The largest absolute differences on the run below were
-2.45e-18 A and 3.47e-18 S.
+1e-24 A or 1e-24 S. The largest absolute differences on the extended grid
+were 2.45e-18 A and 6.94e-18 S.
 
-**Build cost.** On 2026-12-29, the command above built the fresh external
-crate and comparison executable in **10.95 s**, with **742.2 MiB** peak RSS.
+**Build cost of the original DC driver.** Revision `03e01b60` records the
+2026-12-29 run. The command above built the fresh external crate and
+comparison executable in **10.95 s**, with **742.2 MiB** peak RSS.
 The host ran Ubuntu 24.04.5 x86-64 on an AMD Ryzen AI Max+ 395 (16 cores,
 32 hardware threads, 124 GiB RAM). The compiler and Cargo were both 1.101.0
 (LLVM 23.1.8). The build used one Cargo job, one codegen unit,
@@ -2787,6 +2789,68 @@ covers the crate and its Rust dependencies from a clean target directory,
 from the Cargo launch to its exit. Peak RSS is the largest process reported
 by `wait4` for that build. Source preparation, emission and the single-threaded
 DC comparisons run outside the timed interval.
+
+#### BSIM-CMG charge, AC and switching
+
+Reproduce the measurements from the repository root with the pinned ngspice
+47 and BSIM-CMG 107.0.0 preparation described above.
+
+```sh
+tools/oracle/bsimcmg-device --check
+```
+
+**External admittance.** At both 27 °C and 77 °C, each polarity runs the six
+DC biases above and one accumulation point. Representative n-channel
+`(Vd, Vg)` pairs in volts are `(0.7, −0.7)` in accumulation, `(0.7, 0)` in
+subthreshold, `(0.05, 0.7)` in the linear region and `(0.7, 0.7)` in
+saturation. The p-channel card reverses both voltages. At each of the 28
+operating points in the full grid, one external source at a time drives +1 V AC while the
+other three have zero AC amplitude. The four negative source currents give
+one column of the complex admittance matrix in siemens, with `di` and `si`
+free to respond. Each of the 16 entries is compared at 1, 10, 100 and
+1000 MHz. The largest imaginary reference magnitudes were 3.92e-7 S
+(n-channel) and 4.07e-7 S (p-channel). Each polarity must produce at least
+one imaginary reference component above its absolute floor.
+
+**Fixed-voltage charge.** At each operating point, the driver takes all six
+solved node voltages. For each column it perturbs just that voltage by
+±1 µV and leaves the other five fixed. For every row it compares the
+generated analytic capacitance with `(Q_plus − Q_minus) / (2 µV)`. This
+checks 1,008 partial derivatives over the grid. The conservation check
+sums the unperturbed charges on `d, g, s, e, di, si` (`e` connects to `b`).
+
+**Switching circuit.** A 5 kΩ resistor pulls the n-channel drain up to
+0.7 V. The source and bulk are grounded and the device supplies the circuit
+capacitance. At 27 °C the gate starts at 0 V, rises linearly to 0.7 V over
+20–60 ps, holds through 100 ps, falls to 0 V over 100–140 ps and stays
+there through 180 ps. Both solvers start from the operating point and use
+Gear-2 with a 0.25 ps step ceiling, `reltol = 1e-5`, `vntol = 1e-8` V and
+`abstol = 1e-13` A. The switching card sets `DVTP1 = 2` so the first Newton
+evaluation has a defined power derivative at zero drain-source voltage.
+Its coefficient `DVTP0` is zero. The instance and remaining model settings
+come from the n-channel port deck. [Switching deck](../tools/oracle/decks/bsimcmg-switch.sp.in)
+
+The driver compares gate voltage, solved drain voltage and current into
+the gate (`−i(vg)`) at 36 common times from 2.5 through 177.5 ps, spaced
+5 ps apart. These times sample the plateaus and both ramps clear of the
+current jumps at their corners. Each waveform is interpolated linearly
+between adjacent accepted times. Both grids must increase, respect the
+step ceiling to roundoff and bracket all samples.
+
+**Pass rules and measured residuals.** Every observable must be present
+and finite. The bound is `|measured − reference| ≤ absolute + relative ×
+|reference|`. The charge sum has a zero reference and the charge partials
+use the central difference. AC and transient use live ngspice.
+
+| Observable | Absolute allowance | Relative allowance | Largest absolute residual |
+|---|---:|---:|---:|
+| Real admittance | 1e-17 S | 1e-7 | 6.94e-18 S |
+| Imaginary admittance | 1e-20 S | 1e-7 | 1.59e-22 S |
+| Six-terminal charge sum | 1e-30 C | 0 | 3.71e-33 C |
+| Charge partial | 1e-26 F | 1e-6 | 8.16e-27 F |
+| Gate voltage | 1e-10 V | 0 | 1.39e-16 V |
+| Drain voltage | 1e-6 V | 2e-5 | 3.38e-6 V |
+| Gate current | 2e-11 A | 1e-4 | 3.81e-11 A |
 
 #### The MoM capacitor blocks
 
