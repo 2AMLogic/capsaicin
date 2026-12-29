@@ -1693,3 +1693,144 @@ fn a_small_cubic_current_still_requires_a_settled_voltage_update() {
         }
     );
 }
+
+/// A first-order lag, `v(n) + tau dv(n)/dt = f(v(g))` with `f` the
+/// logistic function, stated on a node `n` with 1 S to the ground and
+/// `tau` farads: the form of the inversion-charge delay of a varactor
+/// model.
+struct Lag {
+    tau: f64,
+}
+
+impl Block for Lag {
+    fn terminals(&self) -> usize {
+        2
+    }
+
+    fn evaluate(&self, v: &[f64], _gmin: f64, out: &mut Linearized) {
+        let f = 1.0 / (1.0 + (-v[0]).exp());
+        out.set_current(1, 0, v[1] - f);
+        out.set_conductance(1, 0, 0, -f * (1.0 - f));
+        out.set_conductance(1, 1, 0, 1.0);
+    }
+
+    fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {
+        out.set_charge(1, 0, self.tau * v[1]);
+        out.set_capacitance(1, 1, 0, self.tau);
+    }
+}
+
+/// A time constant far above the step puts `tau / h`, above 1e9 S, on the
+/// node: one rounding of its voltage then moves its current by far more
+/// than `abstol`. The current test has to allow for that. Cutting the
+/// step only raises the conductance, so without the allowance the run
+/// rejects trials, shrinks its step and fails or crawls.
+#[test]
+fn a_long_time_constant_converges_within_the_rounding_of_its_voltage() {
+    let (from, to, stop) = (-2.0, 2.0, 200e-9);
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "g", "0", from)
+        .nonlinear("lag", ["g", "n"]);
+    let assembly = circuit.assemble().unwrap();
+    let lag = Lag { tau: 0.3 };
+    let tran = Tran {
+        method: Method::Gear2,
+        tmax: Some(0.2e-9),
+        reltol: 1e-4,
+        vntol: 1e-8,
+        abstol: 1e-12,
+        ..Tran::new(0.2e-9, stop)
+    };
+    let sources = Sources::new([("v1", Waveform::pwl(vec![(0.0, from), (stop, to)]).unwrap())]);
+    let mut analysis = TransientAnalysis::with_blocks(
+        &assembly,
+        tran,
+        &sources,
+        &InitialConditions::default(),
+        &[(&lag, &[0])],
+    )
+    .unwrap();
+
+    // The ceiling gives about 1000 steps; the bound stops a crawl.
+    let mut last = 0.0;
+    for _ in 0..1100 {
+        let Some(point) = analysis.step().unwrap() else {
+            break;
+        };
+        last = point.time;
+    }
+    assert_eq!(last, stop, "the run did not reach its stop time");
+    assert_eq!(analysis.integration().rejected(), 0);
+}
+
+/// Two inputs with opposite conductances and an output at a node `x` whose
+/// current has no root: its magnitude is at least 200 pA.
+struct NoRoot;
+
+impl Block for NoRoot {
+    fn terminals(&self) -> usize {
+        4
+    }
+
+    fn evaluate(&self, v: &[f64], _gmin: f64, out: &mut Linearized) {
+        let x = v[2] - 1.0;
+        out.set_current(2, 0, 1e6 * (v[0] - v[1]) + 1e-3 * x * x + 2e-10);
+        out.set_conductance(2, 0, 0, 1e6);
+        out.set_conductance(2, 1, 0, -1e6);
+        out.set_conductance(2, 2, 0, 2e-3 * x);
+    }
+}
+
+/// The rounding allowance of the current test must not grow with inputs
+/// whose rounding cannot reach the current: here it would accept a circuit
+/// with no solution.
+#[test]
+fn large_opposite_conductances_do_not_hide_a_missing_solution() {
+    for separate in [false, true] {
+        let mut circuit = Circuit::new();
+        circuit.voltage_source("v1", "p", "0", 1.0);
+        let n = if separate {
+            circuit.voltage_source("v2", "q", "0", 1.0);
+            "q"
+        } else {
+            "p"
+        };
+        circuit.nonlinear("none", ["p", n, "x", "0"]);
+        let assembly = circuit.assemble().unwrap();
+        let block = NoRoot;
+        let mut point = OperatingPoint::new(&assembly, &NewtonOptions::default());
+        point.block(&block, &[0]).unwrap();
+        let result = point.solve();
+        assert!(result.is_err(), "separate = {separate}");
+    }
+}
+
+/// `1e308 (v(p) - v(n))` amperes into `n`.
+struct Huge;
+
+impl Block for Huge {
+    fn terminals(&self) -> usize {
+        2
+    }
+
+    fn evaluate(&self, v: &[f64], _gmin: f64, out: &mut Linearized) {
+        out.set_current(1, 0, 1e308 * (v[0] - v[1]));
+        out.set_conductance(1, 0, 0, 1e308);
+        out.set_conductance(1, 1, 0, -1e308);
+    }
+}
+
+/// The rounding allowance stays finite beside the largest conductances.
+#[test]
+fn a_huge_conductance_still_converges_at_an_exact_solution() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "p", "0", 1.0)
+        .nonlinear("huge", ["p", "n"]);
+    let assembly = circuit.assemble().unwrap();
+    let block = Huge;
+    let mut point = OperatingPoint::new(&assembly, &NewtonOptions::default());
+    point.block(&block, &[0]).unwrap();
+    point.solve().unwrap();
+}

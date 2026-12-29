@@ -322,7 +322,8 @@ companion models of the step as above, and the circuit is solved for the
 Newton update `J dx = b - J x` from absolute voltages: the iterate starts
 at the predictor, or at the last accepted point where a step has none,
 and the block's limiters and the current check of
-[`newton.md`](newton.md) decide when it has settled. The residual `b - J x`
+[`newton.md`](newton.md), with its allowance for the rounding of a large
+companion, decide when it has settled. The residual `b - J x`
 is formed with each capacitor, inductor, coupling and block term as a
 difference from the iterate, so a large companion of a very short step
 does not round a static current away. The accepted capacitor current is

@@ -67,6 +67,8 @@ pub(super) struct Group<'a> {
     expansion: Vec<f64>,
     /// Currents the last linearisation predicts at the candidate solution.
     predicted: Vec<f64>,
+    /// The rounding allowance of each predicted current.
+    rounding: Vec<f64>,
     pub history: ChargeHistory,
     pub trial: Trial,
     /// The history at a midpoint or during a jump.
@@ -88,6 +90,7 @@ impl<'a> Group<'a> {
             present: vec![0.0; points],
             expansion: vec![0.0; points],
             predicted: vec![0.0; points],
+            rounding: vec![0.0; points],
             history,
             trial,
             staged_history,
@@ -245,6 +248,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                     &group.present,
                     &group.expansion,
                     &mut group.predicted,
+                    &mut group.rounding,
                     &self.newton_options,
                     group.placed.block.flows(),
                 );
@@ -282,7 +286,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                             group.predicted[row * lanes + lane],
                             self.newton_options.reltol,
                             self.newton_options
-                                .residual_tolerance(row >= group.placed.first_flow()),
+                                .residual_tolerance(row >= group.placed.first_flow())
+                                + group.rounding[row * lanes + lane],
                         );
                     }
                     let node = group.placed.node(lane, row);
