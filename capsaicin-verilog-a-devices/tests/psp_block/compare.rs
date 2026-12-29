@@ -30,8 +30,9 @@
 //!
 //! # What the oracle cannot check
 //!
-//! The deck prints three currents at an operating point, so four more checks
-//! hold the block to itself:
+//! The deck prints three currents at an operating point; `matrix.rs` beside
+//! this file compares conductances, capacitances and every port's current.
+//! Four more checks here hold the block to itself:
 //!
 //! - The currents, and the charges, of every terminal of the device sum to
 //!   zero, to `SUM_RELTOL` of the sum of their magnitudes: the device
@@ -42,8 +43,8 @@
 //!   or capacitance of the point, with a step of `DIFFERENCE_STEP` volts:
 //!   the emitter's derivative against its own value.
 //! - A lane of a block equals the same instance evaluated alone, to the bit:
-//!   six instances that differ in geometry, multiplier and temperature, at
-//!   six biases. The largest difference is printed.
+//!   seven instances that differ in polarity, card, geometry, multiplier and
+//!   temperature, at seven biases. The largest differences are printed.
 //! - The deck solves to the same currents and terminal voltages whether its
 //!   three devices are one block or three.
 //!
@@ -52,26 +53,22 @@
 //!
 //! [`docs/verilog-a.md`]: https://github.com/2AMLogic/capsaicin/blob/main/docs/verilog-a.md
 
+mod common;
+
 use std::path::PathBuf;
 
 use capsaicin::mna::{Assembly, Circuit, NO_SLOT};
 use capsaicin::newton::{Block, Charges, Linearized, OperatingPoint, Options};
-use capsaicin_verilog_a::graph::Simparam;
-use capsaicin_verilog_a_devices::{Argument, Constants};
+use capsaicin_verilog_a_devices::Argument;
+use common::{block, groups, nodes, GMIN};
 use psp_device::psp103va::{PSP103VAInstance, PSP103VA};
 
 /// The gate voltages of the deck's sweep, `.dc vga 0 1.2 0.3`.
 const GATE: [f64; 5] = [0.0, 0.3, 0.6, 0.9, 1.2];
 
-/// The oracle's `gmin`, in siemens, which its deck leaves at the default.
-const GMIN: f64 = 1e-12;
-
 /// The oracle's nominal temperature, 27 °C, which its deck leaves at the
 /// default.
 const KELVIN: f64 = 300.15;
-
-/// The `$vt` constants of the oracle's compiled model.
-const CONSTANTS: Constants = Constants::CODATA_2014;
 
 /// How far the sum of the terminal currents or charges may be from zero, as
 /// a fraction of the sum of their magnitudes.
@@ -161,20 +158,6 @@ fn deck_instance(kelvin: f64) -> PSP103VAInstance {
     .unwrap()
 }
 
-/// The block of `instances` with the oracle's constants, carrying `gmin` as
-/// its simulation parameter when `simparams` is true.
-fn block(instances: &[PSP103VAInstance], simparams: bool) -> PSP103VA {
-    let mut block = PSP103VA::from_instances(instances).unwrap();
-    block.constants = CONSTANTS;
-    if simparams {
-        block.simparams = vec![Simparam {
-            name: "gmin".to_owned(),
-            value: GMIN,
-        }];
-    }
-    block
-}
-
 /// The block of the deck's three instances.
 fn deck_block(simparams: bool) -> PSP103VA {
     block(
@@ -185,54 +168,6 @@ fn deck_block(simparams: bool) -> PSP103VA {
         ],
         simparams,
     )
-}
-
-/// For each terminal of a lane of one `instance`, the least terminal of the
-/// group the instance's shorts join it to.
-fn groups(instance: &PSP103VAInstance) -> Vec<usize> {
-    let block = block(std::slice::from_ref(instance), false);
-    let terminals = block.terminals();
-    assert_eq!(block.ports(), 4);
-    let mut parent: Vec<usize> = (0..terminals).collect();
-    fn root(parent: &mut [usize], mut at: usize) -> usize {
-        while parent[at] != at {
-            parent[at] = parent[parent[at]];
-            at = parent[at];
-        }
-        at
-    }
-    for &(a, b) in block.shorts(0) {
-        let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
-        if ra < rb {
-            parent[rb] = ra;
-        } else {
-            parent[ra] = rb;
-        }
-    }
-    (0..terminals).map(|t| root(&mut parent, t)).collect()
-}
-
-/// The circuit node of each terminal of `instance` bound to `ports`, in the
-/// block's order: the four ports as the deck names them, then, for each
-/// group of internal terminals a short joins, a node of its own named for
-/// the instance. The layout is read from the block, so the test does not
-/// depend on the terminal order the emitter chooses.
-fn nodes(instance: &PSP103VAInstance, name: &str, ports: [&str; 4]) -> Vec<String> {
-    let groups = groups(instance);
-    let terminals = groups.len();
-    let mut nodes = vec![String::new(); terminals];
-    nodes[..4]
-        .iter_mut()
-        .zip(ports)
-        .for_each(|(node, port)| *node = port.to_owned());
-    for terminal in 4..terminals {
-        let group = groups[terminal];
-        if nodes[group].is_empty() {
-            nodes[group] = format!("{name}.{}", PSP103VA::TERMINAL_NAMES[group]);
-        }
-        nodes[terminal] = nodes[group].clone();
-    }
-    nodes
 }
 
 /// The deck's circuit at `gate`, with its three devices as the lanes of one
@@ -605,9 +540,13 @@ fn conductances_and_capacitances_are_finite_differences() {
     );
 }
 
-/// Six instances that differ in geometry, multiplier and temperature: the
-/// deck's card, a wide and long device, a narrow one, a multiplied one, a
-/// cold one and a hot one.
+/// Seven instances that differ in polarity, card, geometry, multiplier and
+/// temperature: the deck's card, a wide and long device, a narrow one, a
+/// multiplied one, a cold one, a hot one, and a p-channel device whose card
+/// gives it internal nodes that no short joins. The generated block evaluates
+/// its lanes one at a time, so no evaluation width applies and there is no
+/// incomplete final block to form; seven is a multiple of no width above one
+/// that a vectorised block would use.
 fn mixed() -> Vec<PSP103VAInstance> {
     let bind = |kelvin: f64, overrides: &[(&str, Argument)]| {
         PSP103VAInstance::bind(kelvin, overrides).unwrap()
@@ -633,20 +572,34 @@ fn mixed() -> Vec<PSP103VAInstance> {
         multiplied,
         deck_instance(233.15),
         deck_instance(358.15),
+        bind(
+            398.15,
+            &[
+                ("TYPE", Argument::from(-1)),
+                ("W", Argument::from(1e-6)),
+                ("L", Argument::from(0.5e-6)),
+                ("SWIGATE", Argument::from(1)),
+                ("SWJUNCAP", Argument::from(3)),
+                ("RGO", Argument::from(10.0)),
+                ("RBULKO", Argument::from(100.0)),
+                ("RSW1", Argument::from(100.0)),
+            ],
+        ),
     ]
 }
 
-/// The bias of each of the six instances: drain, gate and body voltage.
-const MIXED_BIAS: [[f64; 3]; 6] = [
+/// The bias of each of the seven instances: drain, gate and body voltage.
+const MIXED_BIAS: [[f64; 3]; 7] = [
     [0.1, 0.6, 0.0],
     [1.2, 1.2, 0.0],
     [0.05, 1.5, -0.6],
     [2.0, 0.9, 0.3],
     [1.0, 0.0, -1.2],
     [0.6, 0.45, -0.3],
+    [-1.2, -0.9, 0.6],
 ];
 
-/// The terminal voltages of the six instances at their biases, in the
+/// The terminal voltages of the seven instances at their biases, in the
 /// `[terminal][lane]` layout: the ports at their bias, each internal
 /// terminal at the potential of its group, and a group of its own at a
 /// third of the drain's.
@@ -675,7 +628,8 @@ fn a_lane_of_a_mixed_block_equals_the_instance_evaluated_alone() {
     together.evaluate(&v, GMIN, &mut out);
     let mut charges = Charges::new(terminals, lanes);
     together.evaluate_charge(&v, &mut charges);
-    let mut worst = 0.0_f64;
+    // Currents, charges, conductances, capacitances.
+    let mut worst = [0.0_f64; 4];
     for (lane, instance) in instances.iter().enumerate() {
         let alone = block(std::slice::from_ref(instance), true);
         let single: Vec<f64> = (0..terminals).map(|t| v[t * lanes + lane]).collect();
@@ -696,6 +650,10 @@ fn a_lane_of_a_mixed_block_equals_the_instance_evaluated_alone() {
                 "device {lane}: charge into terminal {i}"
             );
             for j in 0..terminals {
+                worst[2] =
+                    worst[2].max((out.conductance(i, j, lane) - one.conductance(i, j, 0)).abs());
+                worst[3] = worst[3]
+                    .max((charges.capacitance(i, j, lane) - one_charge.capacitance(i, j, 0)).abs());
                 assert_eq!(
                     out.conductance(i, j, lane).to_bits(),
                     one.conductance(i, j, 0).to_bits(),
@@ -707,8 +665,12 @@ fn a_lane_of_a_mixed_block_equals_the_instance_evaluated_alone() {
                     "device {lane}: dQ{i}/dV{j}"
                 );
             }
-            worst = worst.max((out.current(i, lane) - one.current(i, 0)).abs());
+            worst[0] = worst[0].max((out.current(i, lane) - one.current(i, 0)).abs());
+            worst[1] = worst[1].max((charges.charge(i, lane) - one_charge.charge(i, 0)).abs());
         }
     }
-    println!("a lane of a mixed block and the instance alone: the largest difference {worst:e} A");
+    println!(
+        "a lane of a mixed block of {lanes} and the instance alone: the largest differences are {:e} A, {:e} C, {:e} S, {:e} F",
+        worst[0], worst[1], worst[2], worst[3]
+    );
 }
