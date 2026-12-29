@@ -1755,6 +1755,22 @@ fn psp_and_bsimcmg_decks_run_under_the_pinned_oracle_and_its_models() {
     }
 }
 
+#[test]
+fn sg13_passives_run_in_the_models_job_with_its_toolchain() {
+    let Some(workflow) = repo_workflow(ORACLE_WORKFLOW) else {
+        return;
+    };
+    let job = field(workflow, &["jobs", MODELS_JOB]).expect("no models job");
+    let steps = job_steps(job);
+    let install = first_run_match(&steps, &[INSTALL_TOOLCHAIN]).expect("no Rust toolchain");
+    let compare = first_run_match(&steps, &["tools/oracle/sg13-passives"])
+        .expect("no SG13G2 resistor and varactor comparison");
+    assert!(
+        install < compare,
+        "install the toolchain before emitting the blocks"
+    );
+}
+
 const MODELS_HEADER: &str = "    needs: oracle\n    runs-on: ubuntu-24.04\n";
 const PROVIDE_MODELS: &str = "      - run: tools/oracle/osdi --version";
 const MODELS_DECKS: &str = "      - run: tools/oracle/test-osdi.sh";

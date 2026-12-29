@@ -359,6 +359,40 @@ it saw; [`docs/verilog-a.md`](../../docs/verilog-a.md) records one run.
 [`expected/psp103-matrix.txt`](expected/psp103-matrix.txt).
 Nothing is timed, so the comparison makes no speed claim.
 
+## SG13G2 resistor and varactor blocks
+
+Run `tools/oracle/sg13-passives` from the repository root on a platform
+supported by the pinned compiler. It needs Python 3.10 or newer, Git,
+Cargo and rustfmt. It fetches the IHP revision from `osdi.lock`, gets
+the compiler from `osdi --compiler` and the simulator from
+`ngspice --path`. It compares live results with
+[the reference table](expected/sg13-passives.tsv).
+
+- `--keep` prints the directory under `CAPSAICIN_ORACLE_HOME` containing
+  both compiled OSDI models, the generated Rust crate, expanded numeric
+  cards and evaluated decks.
+- `--pdk PATH` reads an existing IHP checkout. Its HEAD must match the
+  pinned commit. Each input file, including the headers and card files,
+  must match its Git blob before either compiler runs. Only verified
+  files enter the compilation directory.
+- `--record` refreshes the reference table after the block comparison
+  and the perturbation check pass.
+
+The x86-64 `models` job runs the default command. The resistor decks
+check current, differential conductance and temperature rise. The MOSVAR
+decks check DC source currents, complex admittance, capacitance and a
+Gear-2 voltage ramp. Both blocks also undergo a bitwise comparison of a
+mixed multi-instance evaluation with its singleton evaluations.
+
+| Measurement on 2026-12-29 | Host | Simulation threads | ngspice | openvaf-r |
+|---|---|---:|---:|---|
+| `tools/oracle/sg13-passives` | Intel Core Ultra 7 155H, Linux x86-64 | 1 | 47 | v24.0.2mob |
+
+The maximum resistor conductance error was 5.56e-17 S (allowance 1e-14 S
+plus 1e-9 relative). The maximum MOSVAR ramp error was 1.64e-10 A
+(1e-12 A plus 5e-4 relative). The full results table includes the AC
+components and capacitance. [Measured errors and tolerances](../../docs/verilog-a.md#r3_cmc-and-mosvar).
+
 ## Licence
 
 ngspice is fetched from its upstream release and built locally; nothing of
@@ -369,9 +403,9 @@ repository ([`CONTRIBUTING.md`](../../CONTRIBUTING.md)).
 The compiler `tools/oracle/osdi` runs is copyleft, and
 [`CONTRIBUTING.md`](../../CONTRIBUTING.md) allows running such a program:
 "a model compiler is a tool, not a dependency". It is fetched at its pinned
-release, run to produce the two models on the host that runs the oracle,
+release, run to produce the models on the host that runs the oracle,
 and never committed. No build of `capsaicin` links it or loads an `.osdi`
-file, and the simulator loads none at run time. The two models are compiled
+file, and the simulator loads none at run time. The models are compiled
 from their authors' sources, under the statements in their headers, and the
 compiled libraries are test-only tooling under the same statements. The
 sources, their licences and what may be opened of each are registered in

@@ -13,6 +13,9 @@ changed, and why it matters. The format is set out in
   operating point, AC and transient analyses, checked against ngspice. It
   comes with `Limiter::Breakdown`, which limits a junction into reverse
   breakdown ([`docs/diode.md`](docs/diode.md), #585).
+- `tools/oracle/sg13-passives` checks the generated SG13G2 resistor and
+  MOS varactor blocks against pinned ngspice, including resistor
+  self-heating, varactor admittance and ramp current (#588).
 - `tools/oracle/psp-matrix` records terminal currents, conductances and
   capacitances at 480 PSP operating points. `tools/oracle/psp-device`
   compares the generated block with those measurements (#576).
