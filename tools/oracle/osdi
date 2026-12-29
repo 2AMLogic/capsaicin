@@ -2,12 +2,13 @@
 # The oracle's Verilog-A models: PSP and BSIM-CMG, compiled to OSDI for the
 # pinned ngspice (tools/oracle/ngspice), which loads them through pre_osdi.
 #
-# usage: tools/oracle/osdi [--version | --path MODEL | --source | --help]
+# usage: tools/oracle/osdi [--version | --path MODEL | --source | --compiler | --help]
 #
 #   --version       install the compiler and the models if needed, then print
 #                   the compiler, the pins, the model versions and the paths
 #   --path MODEL    print the path of the verified OSDI file of MODEL:
 #                   psp103 or bsimcmg
+#   --compiler      print the pinned compiler path, installing it if needed
 #   --source        fetch the PSP source at its pin if the checkout is not
 #                   there or differs from the pinned tree, and print the root
 #                   of that checkout; the compiler and the models are neither
@@ -389,6 +390,12 @@ case ${1:-} in
 esac
 
 resolve_pin
+
+if [ "${1:-}" = --compiler ]; then
+  with_lock install_compiler
+  printf '%s\n' "$OPENVAF"
+  exit 0
+fi
 
 if ! verified; then
   with_lock build
