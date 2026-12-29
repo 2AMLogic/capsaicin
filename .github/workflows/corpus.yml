@@ -42,6 +42,10 @@ on:
       - capsaicin/src/bsim4/**
       - capsaicin/tests/bsim4_oracle.rs
       - capsaicin/tests/bsim4_decks/**
+      - capsaicin/src/diode/**
+      - capsaicin/tests/diode_oracle.rs
+      - capsaicin/tests/diode_support/**
+      - capsaicin/tests/diode_decks/**
       - capsaicin/src/bjt/**
       - capsaicin/tests/bjt_oracle.rs
       - capsaicin/tests/bjt_support/**
@@ -63,6 +67,10 @@ on:
       - capsaicin/src/bsim4/**
       - capsaicin/tests/bsim4_oracle.rs
       - capsaicin/tests/bsim4_decks/**
+      - capsaicin/src/diode/**
+      - capsaicin/tests/diode_oracle.rs
+      - capsaicin/tests/diode_support/**
+      - capsaicin/tests/diode_decks/**
       - capsaicin/src/bjt/**
       - capsaicin/tests/bjt_oracle.rs
       - capsaicin/tests/bjt_support/**
@@ -149,6 +157,13 @@ jobs:
         run: |
           eval "$(cargo run -q -p capsaicin-corpus -- env --home "$CAPSAICIN_CORPUS_HOME")"
           CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test -p capsaicin --test bsim4_oracle
+
+      # The pdk_* decks of the diode harness read one card of each of
+      # sky130, gf180mcu and SG13G2 through the same variables.
+      - name: Compare the pinned diode decks against the oracle references
+        run: |
+          eval "$(cargo run -q -p capsaicin-corpus -- env --home "$CAPSAICIN_CORPUS_HOME")"
+          CAPSAICIN_DIODE_REQUIRE_PDK=1 cargo test -p capsaicin --test diode_oracle
 
       # The pdk_* decks of the bipolar harness read one card of each PDK the
       # same way, and CAPSAICIN_BJT_REQUIRE_PDK fails a skip.

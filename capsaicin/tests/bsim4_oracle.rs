@@ -145,9 +145,9 @@
 //! the gate at it; in reverse operation, with the drain at minus the supply,
 //! the gate at ground and the body at the drain, so that the saturation bias
 //! is met with the drain and the source exchanged; and at mid overdrive,
-//! with the drain at the supply and the gate at half of it. On the sky130
-//! cards the forward body bias is 0.35 V, at which the guard of the body
-//! junctions refuses no bin at any corner or temperature.
+//! with the drain at the supply and the gate at half of it. The forward
+//! body bias is 0.5 V; the sky130 `_bins_forward_body` decks hold `ibs`,
+//! `ibd`, `gbs` and `gbd` beside the channel.
 //! Their `_bins_off`, `_bins_subthreshold` and `_bins_linear` decks repeat
 //! every instance at three more biases of the family, with the body at the
 //! source: in the off state, with the gate at ground and the drain at the

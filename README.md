@@ -19,6 +19,9 @@ The BSIM4 DC core (`capsaicin::bsim4`) checks threshold voltage, drain
 current and conductances for supported n- and p-channel configurations
 against ngspice on the committed decks. Its coverage and remaining gaps
 are tracked in [the BSIM4 feature table](docs/bsim4.md#the-dc-core-feature-set-and-status).
+The SPICE junction diode (`capsaicin::diode`, `level = 1` and `level = 3`)
+runs in all three analyses, checked against ngspice
+([`docs/diode.md`](docs/diode.md)).
 This repository
 holds the plan and the rules, and the tools made so far, among them
 `capsaicin-diff`, the raw-file reader and waveform comparator the tests
@@ -132,6 +135,8 @@ literature: KLU (Davis and Palamadai Natarajan), NICSLU, CKTSO, GLU.
   step control, source waveforms, initial conditions and the oracle checks,
   and the device path that gives a charged block its current over a
   prescribed waveform.
+- [`docs/diode.md`](docs/diode.md): the SPICE junction diode, its
+  parameters and where it leaves ngspice.
 - [`docs/newton.md`](docs/newton.md): the Newton iteration of the DC
   operating point, its convergence criterion, device limiting, gmin
   stepping and source stepping, and how it is held to the oracle.

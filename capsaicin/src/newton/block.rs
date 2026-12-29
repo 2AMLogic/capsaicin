@@ -177,7 +177,7 @@
 
 use crate::mna::{Assembly, Matrix, NO_SLOT};
 
-use super::limiting::{apply_limiters, fet, junction};
+use super::limiting::{apply_limiters, breakdown_junction, fet, junction};
 use super::operating_point::SetupError;
 
 /// The linearised device of every instance of a block, as the evaluator
@@ -414,6 +414,28 @@ pub enum Limiter {
         /// The reference voltage of each instance.
         reference: Vec<f64>,
     },
+    /// A pn junction with reverse breakdown between `positive` and
+    /// `negative`: limited as [`Junction`](Self::Junction) in forward bias
+    /// and, near and beyond the breakdown voltage, as a junction of the
+    /// reversed voltage measured from it
+    /// ([`breakdown_junction`](super::limiting::breakdown_junction)).
+    Breakdown {
+        /// The terminal at the positive side of the junction.
+        positive: usize,
+        /// The terminal at the negative side.
+        negative: usize,
+        /// The forward thermal voltage of each instance.
+        vt: Vec<f64>,
+        /// The forward critical voltage of each instance.
+        vcrit: Vec<f64>,
+        /// The breakdown voltage of each instance, positive, or infinite
+        /// for none.
+        voltage: Vec<f64>,
+        /// The thermal voltage of each instance's breakdown.
+        breakdown_vt: Vec<f64>,
+        /// The critical voltage of each instance's breakdown.
+        breakdown_vcrit: Vec<f64>,
+    },
 }
 
 impl Limiter {
@@ -444,6 +466,9 @@ impl Limiter {
             }
             | Self::Fet {
                 positive, negative, ..
+            }
+            | Self::Breakdown {
+                positive, negative, ..
             } => (*positive, *negative),
         }
     }
@@ -463,7 +488,7 @@ impl Limiter {
     /// The number of instances the limiter has parameters for.
     pub fn lanes(&self) -> usize {
         match self {
-            Self::Junction { vt, .. } => vt.len(),
+            Self::Junction { vt, .. } | Self::Breakdown { vt, .. } => vt.len(),
             Self::Fet { reference, .. } => reference.len(),
         }
     }
@@ -475,6 +500,16 @@ impl Limiter {
         }
         match self {
             Self::Junction { vcrit, .. } if vcrit.len() != expected => Some(vcrit.len()),
+            Self::Breakdown {
+                vcrit,
+                voltage,
+                breakdown_vt,
+                breakdown_vcrit,
+                ..
+            } => [vcrit, voltage, breakdown_vt, breakdown_vcrit]
+                .into_iter()
+                .map(Vec::len)
+                .find(|&length| length != expected),
             _ => None,
         }
     }
@@ -484,6 +519,20 @@ impl Limiter {
         match self {
             Self::Junction { vt, vcrit, .. } => junction(vnew, vold, vt[lane], vcrit[lane]),
             Self::Fet { reference, .. } => fet(vnew, vold, reference[lane]),
+            Self::Breakdown {
+                vt,
+                vcrit,
+                voltage,
+                breakdown_vt,
+                breakdown_vcrit,
+                ..
+            } => breakdown_junction(
+                vnew,
+                vold,
+                (vt[lane], vcrit[lane]),
+                voltage[lane],
+                (breakdown_vt[lane], breakdown_vcrit[lane]),
+            ),
         }
     }
 }

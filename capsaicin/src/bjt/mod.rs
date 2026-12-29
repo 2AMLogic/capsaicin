@@ -12,5 +12,6 @@ mod scaled;
 #[cfg(test)]
 mod tests;
 
-pub use block::{BjtBlock, Environment};
+pub use crate::diode::Environment;
+pub use block::BjtBlock;
 pub use model::{BjtError, Instance, Model, Polarity};

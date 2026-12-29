@@ -1,5 +1,6 @@
 //! The bipolar transistors of a circuit as one [`Block`].
 
+use crate::diode::Environment;
 use crate::newton::{Block, Charges, Limiter, Linearized};
 
 use super::equations::junction;
@@ -14,26 +15,6 @@ const S: usize = 3;
 const CI: usize = 4;
 const BI: usize = 5;
 const EI: usize = 6;
-
-/// The circuit's temperature and nominal temperature, in degrees Celsius:
-/// the deck's `.temp` and `.options tnom`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Environment {
-    /// The temperature instances without `temp` run at.
-    pub temperature: f64,
-    /// The temperature the parameters of a card without `tnom` were
-    /// measured at.
-    pub nominal: f64,
-}
-
-impl Default for Environment {
-    fn default() -> Self {
-        Self {
-            temperature: 27.0,
-            nominal: 27.0,
-        }
-    }
-}
 
 /// Transistor instances evaluated together. The block has seven terminals:
 /// the collector, base, emitter and substrate, and after these ports the

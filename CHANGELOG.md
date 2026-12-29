@@ -8,6 +8,11 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- The SPICE junction diode, `level = 1` and `level = 3`, as
+  `capsaicin::diode`: the first device model that runs as a block in the
+  operating point, AC and transient analyses, checked against ngspice. It
+  comes with `Limiter::Breakdown`, which limits a junction into reverse
+  breakdown ([`docs/diode.md`](docs/diode.md), #585).
 - The built-in Gummel-Poon bipolar transistor (`level = 1` `npn` and `pnp`),
   `capsaicin::bjt`, checked against ngspice in DC, AC and transient. Bandgap
   and temperature-sensor circuits on the sky130 `pnp`, gf180mcu and SG13G2
@@ -39,6 +44,10 @@ changed, and why it matters. The format is set out in
 - The pinned gf180mcu 10 V asymmetric devices are compared with ngspice in
   reverse operation down to a drain bias of -10 V, where the drain junction
   conducts behind the wrapper's resistors. The comparison stopped at -0.5 V
+  before (#120).
+- Every bin of the seven binned sky130 devices is compared with ngspice at
+  a forward body bias of 0.5 V, with the junction currents and conductances,
+  at five corners and at -40 and 125 °C. The comparison stopped at 0.35 V
   before (#120).
 - The pinned gf180mcu 5 V and `_dss` FETs are compared with ngspice at a
   forward body bias of 0.5 V, junction currents included, across five
