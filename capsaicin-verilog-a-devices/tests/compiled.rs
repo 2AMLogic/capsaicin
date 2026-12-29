@@ -150,6 +150,7 @@ fn execute_freshly_emitted_devices() {
         ("simparam_defaults", "simparam_defaults"),
         ("simparam_required", "simparam_required"),
         ("simparam_named", "simparam_named"),
+        ("simparam_edited", "simparam_edited"),
     ] {
         let mut command = cargo();
         command

@@ -267,6 +267,8 @@ fn emit_from(
         queried: Vec::new(),
         connected: Vec::new(),
         named: Vec::new(),
+        simulated: Vec::new(),
+        simparams_field: "bound_simparams".to_owned(),
         provenance,
     };
     emitter.queried = vec![false; model.parameters.len()];
@@ -309,6 +311,10 @@ fn emit_from(
             _ => {}
         }
     }
+    while !claimed.insert(emitter.simparams_field.clone()) {
+        emitter.simparams_field.push('_');
+    }
+    emitter.simulated = emitter.find_simulated();
     emitter.write(source, options)
 }
 
@@ -413,6 +419,11 @@ struct Emitter<'a> {
     /// Where a model outside this repository comes from, when the file is
     /// written outside it too; `None` for a device of the generated crate.
     provenance: Option<&'a Provenance>,
+    /// Whether the default of each parameter reads a simulation parameter,
+    /// itself or through a `localparam`.
+    simulated: Vec<bool>,
+    /// The field of an instance that keeps what `bind_with` was given.
+    simparams_field: String,
 }
 
 /// Locals emitted alongside node values on one pass through the graph.
@@ -2254,6 +2265,17 @@ impl<'a> Emitter<'a> {
         );
         lines.push("    pub mfactor: f64,".to_owned());
         self.write_connected(&mut lines, false);
+        if self.keeps_simparams() {
+            lines.push(
+                "    /// The simulation parameters the instance was bound with, from which a"
+                    .to_owned(),
+            );
+            lines.push("    /// `localparam` is derived again for a block.".to_owned());
+            lines.push(format!(
+                "    {}: Vec<support::Simparam>,",
+                self.simparams_field
+            ));
+        }
         lines.push("}".to_owned());
         lines.push(String::new());
         lines.push(format!(
@@ -2432,43 +2454,54 @@ impl<'a> Emitter<'a> {
             .filter(|(_, p)| Self::is_fixed(p) && p.ty != Type::String)
     }
 
-    /// Whether the default of each parameter reads a simulation parameter,
-    /// itself or through a `localparam`, which is evaluated again from the
-    /// default wherever the values bound before it are.
-    fn simulated(&self) -> Vec<bool> {
+    /// Computes `simulated`, visiting each node of the defaults once: a
+    /// `localparam` is evaluated again from its default wherever the values
+    /// bound before it are.
+    fn find_simulated(&self) -> Vec<bool> {
         let graph = &self.model.graph;
         let mut simulated: Vec<bool> = Vec::with_capacity(self.model.parameters.len());
+        // Whether each node reads a simulation parameter, once known.
+        let mut reads: Vec<Option<bool>> = vec![None; graph.len()];
+        let mut stack = Vec::new();
         for parameter in &self.model.parameters {
-            let reads = match parameter.default {
-                ParameterDefault::Number(root) => graph
-                    .reachable([root])
-                    .into_iter()
-                    .zip(graph.nodes())
-                    .any(|(reached, node)| {
-                        reached
-                            && match node.kind {
-                                NodeKind::Simparam { .. } => true,
-                                NodeKind::Input(Input::Parameter(j)) => {
-                                    // A default names earlier parameters only.
-                                    Self::is_fixed(&self.model.parameters[j]) && simulated[j]
-                                }
-                                _ => false,
-                            }
-                    }),
-                _ => false,
+            let ParameterDefault::Number(root) = parameter.default else {
+                simulated.push(false);
+                continue;
             };
-            simulated.push(reads);
+            stack.push(root);
+            while let Some(&id) = stack.last() {
+                if reads[id.index()].is_some() {
+                    stack.pop();
+                    continue;
+                }
+                let node = &graph.node(id).kind;
+                let mut read = match *node {
+                    NodeKind::Simparam { .. } => true,
+                    NodeKind::Input(Input::Parameter(j)) => {
+                        // A default names earlier parameters only.
+                        Self::is_fixed(&self.model.parameters[j]) && simulated[j]
+                    }
+                    _ => false,
+                };
+                let pending = stack.len();
+                node.each_operand(|arg| match reads[arg.index()] {
+                    Some(arg) => read |= arg,
+                    None => stack.push(arg),
+                });
+                if stack.len() == pending {
+                    reads[id.index()] = Some(read);
+                    stack.pop();
+                }
+            }
+            simulated.push(reads[root.index()] == Some(true));
         }
         simulated
     }
 
-    /// The `localparam`s whose value depends on the simulation parameters,
-    /// which the columns do not carry: a block takes them from its instances.
-    fn simulated_fixed(&self) -> Vec<(usize, &Parameter)> {
-        let simulated = self.simulated();
-        self.fixed_numbers()
-            .filter(|&(k, _)| simulated[k])
-            .collect()
+    /// Whether some `localparam` depends on the simulation parameters, which
+    /// the columns do not carry: an instance keeps those it was bound with.
+    fn keeps_simparams(&self) -> bool {
+        self.fixed_numbers().any(|(k, _)| self.simulated[k])
     }
 
     /// The `bind` of the instance type: defaults in declaration order,
@@ -2508,8 +2541,7 @@ impl<'a> Emitter<'a> {
             );
             lines.push("    /// open sets its flag to `false` after binding.".to_owned());
         }
-        let simulated = self.simulated().contains(&true);
-        let kept = self.simulated_fixed();
+        let simulated = self.simulated.contains(&true);
         lines.push("    pub fn bind(".to_owned());
         lines.push("        temperature: f64,".to_owned());
         lines.push("        overrides: &[(&str, support::Argument)],".to_owned());
@@ -2523,7 +2555,8 @@ impl<'a> Emitter<'a> {
                     "    /// [`bind`](Self::bind) with the simulation parameters that a `$simparam`",
                     "    /// in a default reads (LRM 9.15). The values bound here do not change with",
                     "    /// the `simparams` of a block: set those to the same ones, so that binding",
-                    "    /// and evaluation agree.",
+                    "    /// and evaluation agree. A `localparam` of an instance edited afterwards is",
+                    "    /// derived again, from the simulation parameters given here.",
                     "    pub fn bind_with(",
                     "        temperature: f64,",
                     "        overrides: &[(&str, support::Argument)],",
@@ -2580,7 +2613,6 @@ impl<'a> Emitter<'a> {
         }
         if simulated {
             args.push("simparams".to_owned());
-            args.extend(kept.iter().map(|_| "None".to_owned()));
         }
         lines.push(format!("        Self::resolve({})", args.join(", ")));
         lines.push("    }".into());
@@ -2603,10 +2635,6 @@ impl<'a> Emitter<'a> {
         );
         if simulated {
             parameters.push("simparams: &[support::Simparam]".to_owned());
-            parameters.extend(
-                kept.iter()
-                    .map(|&(k, p)| format!("p{k}: Option<{}>", rust_type(p.ty))),
-            );
         }
         lines.push("    #[allow(unused_variables)]".into());
         lines.push(format!(
@@ -2634,9 +2662,7 @@ impl<'a> Emitter<'a> {
         for (k, parameter) in self.model.parameters.iter().enumerate() {
             let fixed = Self::is_fixed(parameter);
             let rust_ty = rust_type(parameter.ty);
-            // A kept value is the instance's, else the default's.
-            let kept = kept.iter().any(|&(j, _)| j == k);
-            if fixed && !kept {
+            if fixed {
                 lines.push(format!("        let p{k}: {rust_ty} = {{"));
             } else {
                 lines.push(format!("        let p{k}: {rust_ty} = match p{k} {{"));
@@ -2661,7 +2687,7 @@ impl<'a> Emitter<'a> {
                 ParameterDefault::TextParameter(source) => format!("p{source}.clone()"),
             };
             lines.push(format!("                {default}"));
-            if !fixed || kept {
+            if !fixed {
                 lines.push("            }".into());
             }
             lines.push("        };".into());
@@ -2744,6 +2770,12 @@ impl<'a> Emitter<'a> {
         }
         lines.push("            temperature,".to_owned());
         lines.push("            mfactor,".to_owned());
+        if self.keeps_simparams() {
+            lines.push(format!(
+                "            {}: simparams.to_vec(),",
+                self.simparams_field
+            ));
+        }
         lines.push("        })".to_owned());
         lines.push("    }".to_owned());
         lines.push("}".to_owned());
@@ -2923,12 +2955,12 @@ impl<'a> Emitter<'a> {
             "    /// column has the length of `temperature` and every value is in range."
                 .to_owned(),
         );
-        let simulated = self.simulated().contains(&true);
-        let kept = self.simulated_fixed();
+        let simulated = self.simulated.contains(&true);
+        let keeps = self.keeps_simparams();
         lines.push(format!(
             "    pub fn new(columns: {struct_name}Columns) -> Result<Self, support::BindError> {{"
         ));
-        if !kept.is_empty() {
+        if keeps {
             lines.push("        Self::assemble(columns, &[], &[])".to_owned());
             lines.push("    }".to_owned());
             lines.push(String::new());
@@ -2950,7 +2982,11 @@ impl<'a> Emitter<'a> {
             lines.push("    }".to_owned());
             lines.push(String::new());
             lines.push(
-                "    /// The block of `columns`; a lane with an instance keeps the values it bound."
+                "    /// The block of `columns`. A `localparam` of a lane reads the simulation"
+                    .to_owned(),
+            );
+            lines.push(
+                "    /// parameters its instance was bound with, or `simparams` without one."
                     .to_owned(),
             );
             lines.push("    fn assemble(".to_owned());
@@ -3000,7 +3036,7 @@ impl<'a> Emitter<'a> {
             arguments.push(if p.ty == Type::String {
                 // A `localparam` computed here can read the simulation
                 // parameter a string parameter of the lane names.
-                if !kept.is_empty() && self.named[k] {
+                if keeps && self.named[k] {
                     format!("Some(columns.{}[lane].clone())", self.fields[k])
                 } else {
                     "None".into()
@@ -3022,17 +3058,14 @@ impl<'a> Emitter<'a> {
         if simulated {
             // Every column gives its value, so only a `localparam` reads the
             // simulation parameters here.
-            arguments.push(if kept.is_empty() {
-                "&[]".to_owned()
-            } else {
-                "simparams".to_owned()
-            });
-            arguments.extend(kept.iter().map(|&(k, _)| {
+            arguments.push(if keeps {
                 format!(
-                    "instances.get(lane).map(|instance| instance.{})",
-                    self.fields[k]
+                    "instances.get(lane).map_or(simparams, |instance| instance.{}.as_slice())",
+                    self.simparams_field
                 )
-            }));
+            } else {
+                "&[]".to_owned()
+            });
         }
         lines.push("        for lane in 0..lanes {".to_owned());
         let shorts = self.has_shorts();
@@ -3108,7 +3141,7 @@ impl<'a> Emitter<'a> {
         lines.push("            columns.temperature.push(instance.temperature);".to_owned());
         lines.push("            columns.mfactor.push(instance.mfactor);".to_owned());
         lines.push("        }".to_owned());
-        lines.push(if kept.is_empty() {
+        lines.push(if !keeps {
             "        Self::new(columns)".to_owned()
         } else {
             "        Self::assemble(columns, &[], instances)".to_owned()

@@ -56,6 +56,7 @@ pub mod radial;
 pub mod required;
 pub mod scaled_slope;
 pub mod simparam_defaults;
+pub mod simparam_edited;
 pub mod simparam_named;
 pub mod simparam_required;
 pub mod simulated;
@@ -2742,5 +2743,49 @@ fn a_string_parameter_names_the_simulation_parameter_of_a_default() {
         evaluated(&block, &[1.0, 0.0]).current(0, 0),
         4.0,
         "s of the column and l of 'other'",
+    );
+}
+
+/// Editing a bound instance derives its `localparam`s again, from the public
+/// values it now has and the simulation parameters it was bound with, as
+/// `new_with` does for the same inputs; the range applies to the new value.
+#[test]
+fn an_edited_instance_derives_its_simparam_localparams_again() {
+    use simparam_edited::{SimparamEdited, SimparamEditedColumns, SimparamEditedInstance};
+    let supplied = simparams(&mut Vec::new(), &[("mult", 2.0)]);
+    let columns = |width| SimparamEditedColumns {
+        width: vec![width],
+        temperature: vec![300.15],
+        mfactor: vec![1.0],
+    };
+    let mut changed = SimparamEditedInstance::bind_with(300.15, &[], &supplied).unwrap();
+    changed.width = 3.0;
+    let other = simparams(&mut Vec::new(), &[("mult", 4.0)]);
+    let second = SimparamEditedInstance::bind_with(300.15, &[], &other).unwrap();
+    let mut block = SimparamEdited::from_instances(&[changed.clone(), second]).unwrap();
+    let rebound = SimparamEdited::new_with(columns(3.0), supplied.clone()).unwrap();
+    // The block's simulation parameters do not reach the bound values.
+    for later in [&[][..], &[("mult", 100.0)]] {
+        simparams(&mut block.simparams, later);
+        let mut out = Linearized::new(block.terminals(), 2);
+        block.evaluate(&[1.0, 1.0, 0.0, 0.0], 0.0, &mut out);
+        near(out.current(0, 0), 6.0, "the edited lane");
+        near(out.current(0, 1), 4.0, "a lane bound with other values");
+    }
+    near(
+        evaluated(&rebound, &[1.0, 0.0]).current(0, 0),
+        6.0,
+        "the same inputs through new_with",
+    );
+
+    changed.width = 6.0;
+    let out_of_range = BindError::out_of_range("simparam_edited", "scaled", 12.0.into());
+    assert_eq!(
+        SimparamEdited::from_instances(&[changed]).unwrap_err(),
+        out_of_range
+    );
+    assert_eq!(
+        SimparamEdited::new_with(columns(6.0), supplied).unwrap_err(),
+        out_of_range
     );
 }

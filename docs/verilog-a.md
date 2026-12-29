@@ -1680,9 +1680,10 @@ One module gives three types, named after it in upper camel case
   A module with `$simparam` in a default also has
   `bind_with(temperature, &[(name, value)], &simparams)`; `bind` is it with
   none. The columns carry every overridable value, so only a `localparam`
-  derived from `$simparam` needs them there: `from_instances` keeps what each
-  instance bound, and `new_with(columns, simparams)` computes it from the
-  given ones and sets them on the block.
+  derived from `$simparam` needs them there: an instance keeps what it was
+  bound with, from which `from_instances` derives the `localparam` again
+  from the current public values, and `new_with(columns, simparams)`
+  computes it from the given ones and sets them on the block.
   `bind` counts every port connected, as a terminal of a block always
   connects to a node of the circuit; a caller that instantiates the model
   with a port left open sets the instance's flag to `false` before
