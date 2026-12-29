@@ -245,7 +245,8 @@ takes more steps than the waveform needs.
    Euler steps before using order two. The first step has no predictor:
    solve it again as two half steps and take $E$ from twice the
    difference of the two results, over the capacitor voltages, inductor
-   currents and block terminal charges, weighted by the larger of each
+   currents, block terminal charges and additional device states (BJT
+   excess phase), weighted by the larger of each
    state’s old and new magnitudes. The whole step is the one kept. Other unknowns are left out
    because a jump forced by an inconsistent initial state does not shrink
    with the step. A step too short to halve is accepted unchecked. The
@@ -378,8 +379,9 @@ available for a retry. The staging buffers are allocated once per run.
 **Error control.** With a predictor, the controller weighs the correction
 of every unknown, including each block node. At startup and after a
 restart it compares a backward Euler step with two half steps. The norm
-includes the built-in capacitor voltages and inductor currents and the
-terminal charges that enter the circuit equations. For a block charge
+includes the built-in capacitor voltages and inductor currents, the
+terminal charges that enter the circuit equations and the
+[excess-phase states](bjt.md#excess-phase). For a block charge
 `Q_i`, the absolute tolerance in coulombs is the larger of
 `vntol * max_j |dQ_i/dV_j|` at the whole endpoint and `h * abstol` over
 the step. A terminal with constant charge and zero

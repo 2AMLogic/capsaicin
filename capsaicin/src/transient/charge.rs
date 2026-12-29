@@ -199,6 +199,11 @@ impl Trial {
         self.time
     }
 
+    /// The additional device states at this trial.
+    pub(super) fn device_state(&self) -> &[f64] {
+        &self.device_state
+    }
+
     /// The device currents and conductances, including the charge companion.
     pub fn linearized(&self) -> &Linearized {
         &self.linearized
@@ -419,6 +424,11 @@ impl ChargeHistory {
         self.lanes
     }
 
+    /// The additional device states at the last accepted point.
+    pub(super) fn device_state(&self) -> &[f64] {
+        &self.device_state
+    }
+
     /// The time of the last accepted point, `None` before the first.
     pub fn accepted_time(&self) -> Option<f64> {
         self.time[0]
@@ -523,7 +533,14 @@ impl ChargeHistory {
             .device_state
             .resize(self.lanes * block.transient_states(), 0.0);
         if !trial.device_state.is_empty() {
-            let previous = self.time[0].map(|last| (time - last, self.device_state.as_slice()));
+            // A startup companion solves for the steady state. Its zero-bias
+            // history is provisional and must not hold the device there.
+            let previous = match coefficients {
+                Companion::Step(_) => {
+                    self.time[0].map(|last| (time - last, self.device_state.as_slice()))
+                }
+                Companion::OperatingPoint | Companion::Startup(_) => None,
+            };
             block.update_transient(v, previous, &mut trial.device_state, &mut trial.linearized);
         }
         block.evaluate_charge(v, &mut trial.charges);

@@ -175,6 +175,42 @@ impl<'a> Group<'a> {
         })
     }
 
+    /// The additional device states of each lane for the step error, as
+    /// `(accepted, whole step, half steps, absolute tolerance, unknown)`.
+    /// The states are currents, and the first field of a lane sets the
+    /// scale its other fields are weighed by. A lane whose states are all
+    /// zero has none to weigh.
+    pub(super) fn device_states<'s>(
+        &'s self,
+        reltol: f64,
+        abstol: f64,
+    ) -> impl Iterator<Item = (f64, f64, f64, f64, Option<usize>)> + 's {
+        let accepted = self.history.device_state();
+        let whole = self.whole_trial.device_state();
+        let halves = self.trial.device_state();
+        let lanes = self.placed.lanes;
+        let fields = whole.len() / lanes;
+        (0..lanes).flat_map(move |lane| {
+            let unknown = (0..self.placed.terminals)
+                .map(|terminal| self.placed.node(lane, terminal))
+                .find(|&node| node != NO_SLOT)
+                .map(|node| node as usize);
+            (0..fields).filter_map(move |field| {
+                let at = field * lanes + lane;
+                let (old, new, half) = (accepted[at], whole[at], halves[at]);
+                if old == 0.0 && new == 0.0 && half == 0.0 {
+                    return None;
+                }
+                let scale = if field == 0 {
+                    0.0
+                } else {
+                    accepted[lane].abs().max(whole[lane].abs())
+                };
+                Some((old, new, half, abstol + reltol * scale, unknown))
+            })
+        })
+    }
+
     /// Sample each integral's tolerance at the actual initial solution (LRM
     /// 4.5.14). A zero-bias trial used to find that solution is provisional.
     fn sample_tolerances(&mut self, integrals: &mut Vec<(usize, f64)>) -> Result<(), TranError> {

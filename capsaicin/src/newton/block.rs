@@ -659,6 +659,8 @@ pub trait Block {
 
     /// Number of additional transient state variables per lane. The history
     /// owns their accepted values, and each trial has its own output buffer.
+    /// The states are currents in amperes, and the step error estimate
+    /// weighs them: the first field of a lane sets the scale of the others.
     fn transient_states(&self) -> usize {
         0
     }
@@ -666,7 +668,8 @@ pub trait Block {
     /// Writes the trial state and adds its current and tangent to `out`.
     /// State buffers use the same `[field][lane]` layout as the voltages.
     /// `previous` gives the physical step in seconds and the last accepted
-    /// state. At initialization it is `None`: seed the state at steady bias.
+    /// state. At initialization, including every iteration of a charge-based
+    /// startup, it is `None`: seed the state at steady bias.
     /// At a zero-time redistribution the step is zero.
     fn update_transient(
         &self,

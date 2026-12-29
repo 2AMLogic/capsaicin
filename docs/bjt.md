@@ -77,7 +77,15 @@ To check the coefficients directly on the oracle waveform, take
 `u−y` to `w[n]` and `τ (w[n] − w[n−1])/h[n]` using the control and
 delayed collector currents gives coefficients 1.0000000 and 0.3333334.
 At steady bias the state starts at `y = u` and `w = 0`. Newton iterations
-and rejected trials all read the last accepted `(y, w)`.
+and rejected trials all read the last accepted `(y, w)`. A singular DC
+circuit that starts through the charge companions solves for that steady
+state too, at each iterate, not from the provisional zero-bias history.
+
+The first step after the start or a restart has no predictor. Its
+step-halving estimate weighs `y` and `w` as currents, with the absolute
+tolerance `abstol`; `w` adds `reltol` times the magnitude of `y`. The
+terminal charges alone do not show the delay when sources prescribe every
+voltage.
 
 The transient deck drives a 350 ps ramp through 10 Ω into matched devices
 with 349 ps and zero delay. It resolves the response with a maximum step

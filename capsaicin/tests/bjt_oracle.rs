@@ -32,8 +32,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use capsaicin::ac::AcAnalysis;
-use capsaicin::newton::{Block, OperatingPoint, Options};
-use capsaicin::transient::{Method, TranResult, TransientAnalysis};
+use capsaicin::bjt::{BjtBlock, Environment, Instance, Model, Polarity};
+use capsaicin::mna::Circuit;
+use capsaicin::newton::{Block, Charges, Linearized, OperatingPoint, Options};
+use capsaicin::transient::{Method, Sources, Tran, TranResult, TransientAnalysis};
 use capsaicin_diff::compare::{compare, CompareOptions, Tolerance};
 use capsaicin_diff::raw::{self, Data, Plot, Variable};
 
@@ -305,5 +307,127 @@ fn excess_phase_transient_matches_the_oracle() {
         assert!((actual.times().last().unwrap() / stop - 1.0).abs() < 1e-12);
         let comparison = compare(&reference, &plot(&actual), &options).unwrap();
         assert!(comparison.passed(), "{method:?}: {comparison:#?}");
+    }
+}
+
+/// A capacitor whose block asks for gmin only while stepping, as a compiled
+/// model does. Between a node and an otherwise floating one, it makes the
+/// DC system singular and starts the run through the charge-based fallback.
+struct FloatingCapacitor(f64);
+
+impl Block for FloatingCapacitor {
+    fn terminals(&self) -> usize {
+        2
+    }
+
+    fn evaluate(&self, _v: &[f64], _gmin: f64, out: &mut Linearized) {
+        out.clear();
+    }
+
+    fn gmin_only_while_stepping(&self) -> bool {
+        true
+    }
+
+    fn has_charge(&self) -> bool {
+        true
+    }
+
+    fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {
+        let charge = self.0 * (v[0] - v[1]);
+        for (row, sign) in [(0, 1.0), (1, -1.0)] {
+            out.set_charge(row, 0, sign * charge);
+            out.set_capacitance(row, 0, 0, sign * self.0);
+            out.set_capacitance(row, 1, 0, -sign * self.0);
+        }
+    }
+}
+
+/// The charge-based startup of a singular DC circuit solves for the steady
+/// state: excess phase must not hold its provisional zero-bias current.
+#[test]
+fn excess_phase_follows_the_bias_through_a_charge_based_startup() {
+    let solve = |ptf: f64, method: Method| {
+        let model = Model::new(
+            Polarity::Npn,
+            [("is", 1e-15), ("bf", 100.0), ("tf", 1e-9), ("ptf", ptf)],
+        )
+        .unwrap();
+        let bjt = BjtBlock::new(&[(&model, &Instance::default())], Environment::default()).unwrap();
+        let capacitor = FloatingCapacitor(1e-12);
+        let mut circuit = Circuit::new();
+        circuit.voltage_source("vb", "b", "0", 0.7);
+        circuit.voltage_source("vcc", "cc", "0", 1.0);
+        circuit.resistor("rc", "cc", "c", 1e3);
+        circuit.nonlinear(
+            "q",
+            bjt.connections(0, ["c", "b", "0", "0"], ["q#c", "q#b", "q#e"]),
+        );
+        circuit.nonlinear("cf", ["c", "float"]);
+        let assembly = circuit.assemble().unwrap();
+        let q = [assembly.nonlinear.find("q").unwrap()];
+        let cf = [assembly.nonlinear.find("cf").unwrap()];
+        let blocks: [(&dyn Block, &[usize]); 2] = [(&bjt, &q), (&capacitor, &cf)];
+        let mut tran = Tran::new(1e-10, 1e-9);
+        tran.method = method;
+        let result = TransientAnalysis::with_blocks(
+            &assembly,
+            tran,
+            &Sources::default(),
+            &Default::default(),
+            &blocks,
+        )
+        .unwrap()
+        .run()
+        .unwrap();
+        [
+            result.signal("v(c)").unwrap(),
+            result.signal("i(vcc)").unwrap(),
+        ]
+    };
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let [voltage, current] = solve(0.0, method);
+        let [lagged_voltage, lagged_current] = solve(20.0, method);
+        // Forward active, well away from the supply.
+        assert!(voltage[0] < 0.5, "{}", voltage[0]);
+        for (control, lagged, tolerance) in [
+            (&voltage, &lagged_voltage, 1e-6),
+            (&current, &lagged_current, 1e-9),
+        ] {
+            // The bias is constant, so both cards hold their first value.
+            for &value in control.iter().chain(lagged) {
+                assert!(
+                    (value - control[0]).abs() < tolerance,
+                    "{method:?}: {value:e} against {:e}",
+                    control[0]
+                );
+            }
+        }
+    }
+}
+
+/// With every terminal voltage prescribed, the terminal charges are the same
+/// after one step and after two halves. Only the excess-phase state shows
+/// that the first step is too long.
+#[test]
+fn the_first_step_error_weighs_the_excess_phase_state() {
+    let deck = bjt_support::read_text(
+        "excess phase first step",
+        "\
+.model q npn (is=1e-15 bf=100 tf=28.6478897565p ptf=20)
+vc c 0 dc 1
+vb b 0 pulse(0.65 0.95 0 1n 1n 5n 10n)
+q1 c b 0 0 q
+.options reltol=1e-6
+.tran 1n 2n 0 1n
+",
+    )
+    .unwrap();
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let result = run(&deck, method);
+        let first = result.times()[1];
+        assert!(
+            first < 9e-12,
+            "{method:?} accepted a first step of {first:e}"
+        );
     }
 }

@@ -1512,7 +1512,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// The error estimate of a step with no history to predict from: the
     /// step again as two half steps of backward Euler. The difference of the
     /// results is half the local error of the whole step, taken in the
-    /// capacitor voltages, inductor currents and block terminal charges.
+    /// capacitor voltages, inductor currents, block terminal charges and
+    /// additional device states.
     /// The other unknowns follow
     /// from those and the sources, and a jump that an inconsistent initial
     /// state forces on them does not shrink with the step.
@@ -1606,9 +1607,9 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
 
     /// The weighted RMS norm of twice the difference between the whole
     /// step in `predicted` and the two halves in `solved`, over the
-    /// capacitor voltages, inductor currents and block charges, each charge
-    /// weighed by `C v` and so free of any constant in it, and the
-    /// unknown with the largest share.
+    /// capacitor voltages, inductor currents, block charges and additional
+    /// device states, each charge weighed by `C v` and so free of any
+    /// constant in it, and the unknown with the largest share.
     fn state_difference(&self, h: f64) -> (f64, Option<usize>) {
         let a = self.assembly;
         let capacitors = a.capacitors.current.iter().map(|slot| {
@@ -1650,7 +1651,12 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                     h,
                 )
             });
-        for (old, whole, halves, absolute, unknown) in capacitors.chain(inductors).chain(charges) {
+        let states = self
+            .groups
+            .iter()
+            .flat_map(|g| g.device_states(self.tran.reltol, self.tran.abstol));
+        let all = capacitors.chain(inductors).chain(charges).chain(states);
+        for (old, whole, halves, absolute, unknown) in all {
             // A state that starts at zero is weighed by where it arrives.
             let weight = self.tran.reltol * old.abs().max(whole.abs()) + absolute;
             let scaled = (2.0 * (whole - halves) / weight).abs();
