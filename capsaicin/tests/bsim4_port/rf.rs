@@ -6,7 +6,7 @@
 use super::*;
 
 /// Cell, sign and call, `CELLS` of `update_rf.py`.
-const CELLS: [(&str, f64, &str); 5] = [
+const CELLS: [(&str, f64, &str); 10] = [
     (
         "sky130_fd_pr__rf_nfet_01v8_bM02",
         1.0,
@@ -32,6 +32,31 @@ const CELLS: [(&str, f64, &str); 5] = [
         1.0,
         "ad=0.462 pd=3.86 as=0.693 ps=5.79 w=1.65 l=0.18 nf=2 m=1 nrd=36.40 nrs=24.27",
     ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_bM04",
+        1.0,
+        "ad=0.231 pd=1.93 as=0.347 ps=2.90 w=1.65 l=0.15 m=4 nrd=72.80 nrs=48.53",
+    ),
+    (
+        "sky130_fd_pr__rf_pfet_01v8_bM04",
+        -1.0,
+        "ad=0.231 pd=1.93 as=0.347 ps=2.90 w=1.65 l=0.15 m=4 nrd=240.00 nrs=160.00",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_g5v0d10v5_bM02",
+        1.0,
+        "ad=0.42 pd=3.29 as=0.84 ps=6.58 w=3.01 l=0.50 m=2 nrd=40.44 nrs=20.22",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_g5v0d10v5_bM10",
+        1.0,
+        "ad=0.421 pd=3.29 as=0.51 ps=3.948 w=3.01 l=0.50 m=10 nrd=40.44 nrs=33.70",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_lvt_bM02",
+        1.0,
+        "w=1.65 l=0.15 m=2",
+    ),
 ];
 /// The frequencies of the AC reference and the suffix of their observables.
 const FREQUENCIES: [(&str, f64); 2] = [("", 1e6), ("_hf", 1e9)];
@@ -39,17 +64,19 @@ const FREQUENCIES: [(&str, f64); 2] = [("", 1e6), ("_hf", 1e9)];
 const CONDUCTANCE_FLOOR: f64 = 1e-14;
 /// The port entries, by device number, that miss the raw AC response and are
 /// held to the adjusted reference (`docs/bsim4.md`).
-const EXCEPTIONS: [(usize, &str); 5] = [
+const EXCEPTIONS: [(usize, &str); 7] = [
     (4, "ggb_hf"),
     (11, "ggd_hf"),
     (18, "ggb_hf"),
     (30, "ggd_hf"),
     (32, "ggd_hf"),
+    (44, "ggd_hf"),
+    (59, "ggd_hf"),
 ];
 /// The number of the other entries that miss with no gate network, and with
 /// every node of the substrate network at the body port.
-const GATE_NEEDED: usize = 804;
-const BODY_NEEDED: usize = 876;
+const GATE_NEEDED: usize = 1636;
+const BODY_NEEDED: usize = 1786;
 
 fn points() -> impl Iterator<Item = (usize, (&'static str, f64, &'static str), [f64; 3])> {
     CELLS

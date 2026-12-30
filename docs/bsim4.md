@@ -362,9 +362,6 @@ What the comparison does not cover:
   rows of the table and in "The source and drain junction diodes", and a
   body-dependent external contact at a body lifted more than a volt forward
   of the source ("The substrate-resistance network").
-- Gate and channel charges and capacitances, overlap and fringing included
-  (#121). The source and drain junction capacitances are compared ("The
-  source and drain junction capacitances").
 
 The first increment of phase 2 (#120) is `capsaicin::bsim4`
 (`capsaicin/src/bsim4/`), written from the BSIM4.5.0 manual. It records
@@ -839,12 +836,12 @@ The decks:
   capacitance to the central difference of the charges (relative `1e-5`,
   floor `1e-19 F`).
 
-Not covered yet, and left to further increments of #121:
+The catalogue tables below give the intrinsic and port inventories. Not
+covered:
 
-- The two zero-bias port tuples of `nfet_20v0` (below) and the RF cells that
-  hold more than one MOSFET or add resistors and capacitors around one
-  ("The RF wrappers at their ports").
-  The catalogue tables below give the intrinsic and port inventories.
+- The port matrices of composite sky130 RF cells. Comparisons of cells
+  whose wrappers connect directly to the ports remain on #121.
+  [RF coverage inventory](#the-rf-wrappers-at-their-ports)
 - `capmod` 0 and 1 are refused. Values outside 0 to 2 reset to 2 on both
   release lines, through either `Params::set` or the public field.
   `Params::set` reports `cvchargemod` as unknown. No pinned card writes it.
@@ -962,15 +959,14 @@ source exchange places.
 | PDK | Device/corner pairs compared | Port tuples compared | Raw AC entries matched | Adjusted BSIM4.5 entries |
 |---|---:|---:|---:|---:|
 | gf180mcu | 55 | 32,175 | 511,800 | 3,000 |
-| sky130 | 82 | 47,968 | 754,665 | 12,823 |
-| Total | 137 | 80,143 | 1,266,465 | 15,823 |
+| sky130 | 82 | 47,970 | 754,697 | 12,823 |
+| Total | 137 | 80,145 | 1,266,497 | 15,823 |
 
-Every requested tuple has a comparison but two, the zero-bias tuples of
-`nfet_20v0` at `leak` and `wafer`, −40 °C ("Zero bias at `leak` and
-`wafer`" below). They are unresolved, stay open on #121 and are not in the
-counts above; their 32 entries have a conditional check, 9 of them
-adjusted. The sky130 RF FETs are not catalogue devices; "The RF wrappers
-at their ports", below, covers their `rgatemod = 3` gate network.
+Every requested tuple has a comparison. None is an oracle refusal, and none
+takes the #607 deferral: the 16 V and 20 V wrappers are solved from the
+oracle's voltages, as their sections below describe. The sky130 RF FETs are
+not catalogue devices; "The RF wrappers at their ports", below, covers their
+`rgatemod = 3` gate network.
 
 The AC deck uses four copies of each wrapper at the requested DC bias.
 It drives one physical port of each copy with a 1 V signal at 1 MHz and
@@ -1095,33 +1091,22 @@ branch:
 
 The port decks of these devices take one body level (65 biases) at a time.
 
-**Zero bias at `leak` and `wafer`.** With every port at zero and −40 °C,
-the oracle leaves the drain and the bulk of the `nfet_20v0` MOSFET a
-rounding error above its source. The drain junction capacitance jumps
-there, by 1.18 fF in the port `Cdd` at `leak`: with the drain and bulk of
-the candidate at exactly zero the printed terms miss the raw entry by
-1.4 %. The oracle's values, read from the port deck, are:
+**Zero bias at `leak` and `wafer`.** With every port at zero and −40 °C, the
+drain junction capacitance of the `nfet_20v0` MOSFET jumps with the sign of
+the roundoff on its drain and bulk. The source-stepped solve of the other
+port decks leaves them a rounding error above the source at these two
+corners:
 
-| Corner | `vds` | `vbs` |
-|---|---:|---:|
-| `leak` | 5.70587593709164e−25 V | 4.85974992436307e−27 V |
-| `wafer` | 4.61686107643131e−33 V | 2.08222543370180e−35 V |
+| Corner | `vds` | `vbs` | Port `Cdd` there | Port `Cdd` at exact zero |
+|---|---:|---:|---:|---:|
+| `leak` | 5.71e−25 V | 4.86e−27 V | 85.618 fF | 84.424 fF |
+| `wafer` | 4.62e−33 V | 2.08e−35 V | 42.087 fF | 39.579 fF |
 
-The candidate solves the wrapper to exactly zero on every node, so **these
-two tuples have no port comparison and stay open on
-[#121](https://github.com/2AMLogic/capsaicin/issues/121)**. In `Cdd`, the
-solved state gives 84.4390 fF against 85.6181 fF of raw AC at `leak`
-(1.4 %) and 39.5890 fF against 42.0866 fF at `wafer` (5.9 %).
-
-The port tables hold the oracle's side, and `record.py` requires the deck
-to read the values above exactly. The test makes a conditional check: it
-puts the candidate's drain and bulk on those values at these two tuples
-only (`ROUNDED_ZERO`), which holds the AC response given that side of the
-jump, not the DC solution. The sign is a property of the oracle's solve
-under the deck's solver options, not of the device: a `.nodeset` of `d1`
-gives the other sign at `leak`, where `Cdd` is then 59.9366 fF. No options
-tried left the oracle at exactly zero. The intrinsic deck of `wafer`
-rounds its bulk below zero.
+The candidate solves the wrapper to exactly zero on every node. So each of
+these two tuples has a port deck of its own with `srcsteps=0`, which leaves
+the oracle at exactly zero too; `record.py` requires the deck to read `vds`
+and `vbs` as zero. All 32 entries match raw AC, with no adjusted reference.
+The intrinsic tables are unaffected.
 
 The port table of `nfet_20v0` at `wafer`, 125 °C takes points 170 to 182
 one at a time: the deck of that gate sweep among the others of its body
@@ -1130,8 +1115,8 @@ level does not reach an operating point.
 #### The RF wrappers at their ports
 
 The sky130 RF FETs combine `rgatemod = 3`, `rdsmod = 1` and `rbodymod = 1`.
-`charge_ac/rf_sky130.sp` takes five calls at the seven biases of the next
-section, `tt` and 27 °C: 35 points, 10 of them in reverse.
+`charge_ac/rf_sky130.sp` takes ten calls at the seven biases of the next
+section, `tt` and 27 °C: 70 points, 20 of them in reverse.
 
 | Points | Core | `W` (µm) | `L` (µm) | `nf` | `m` |
 |---|---|---|---|---|---|
@@ -1140,6 +1125,27 @@ section, `tt` and 27 °C: 35 points, 10 of them in reverse.
 | `x15` to `x21` | `rf_nfet_g5v0d10v5_bM04` | 3.01 | 0.50 | 1 | 4 |
 | `x22` to `x28` | `rf_nfet_01v8_lvt_bM04` | 1.65 | 0.15 | 1 | 4 |
 | `x29` to `x35` | `rf_nfet_01v8_bM02` | 1.65 | 0.18 | 2 | 1 |
+| `x36` to `x42` | `rf_nfet_01v8_bM04` | 1.65 | 0.15 | 1 | 4 |
+| `x43` to `x49` | `rf_pfet_01v8_bM04` | 1.65 | 0.15 | 1 | 4 |
+| `x50` to `x56` | `rf_nfet_g5v0d10v5_bM02` | 3.01 | 0.50 | 1 | 2 |
+| `x57` to `x63` | `rf_nfet_g5v0d10v5_bM10` | 3.01 | 0.50 | 1 | 10 |
+| `x64` to `x70` | `rf_nfet_01v8_lvt_bM02` | 1.65 | 0.15 | 1 | 2 |
+
+The four pinned `*_b.pm3.spice` files define 30 single-MOSFET subcircuits.
+The ten calls above sample nine of them, one per BSIM4 model name, with a
+second finger configuration for `rf_nfet_01v8_bM02`. The counts below are
+distinct subcircuit names in the DC and AC decks.
+
+| RF device | DC core subcircuits | AC core subcircuits |
+|---|---:|---:|
+| `rf_nfet_01v8` | 6 | 2 |
+| `rf_pfet_01v8` | 6 | 2 |
+| `rf_nfet_g5v0d10v5` | 8 | 3 |
+| `rf_nfet_01v8_lvt` | 10 | 2 |
+
+The other 21 subcircuits, including `rf_nfet_01v8_lvt_bM02W3p00`, have DC
+coverage only. Other sizes, bins, corners and temperatures exercised by the
+DC decks also lie outside this RF AC sample.
 
 **The gate network** (`Dc::gate_network`). The gate port reaches a middle
 node through the electrode resistance, and the middle node reaches the
@@ -1171,7 +1177,7 @@ values of `rgatemod` are not evaluated; no pinned card writes one.
 **Network and observations.** The four wrapper ports are driven one at a time
 as in the other AC decks. The reference records `C = Im(Y) / (2 pi f)` at
 1 MHz and both `C` and `G = Re(Y)` at 1 GHz, where the gate resistances show
-in the conductance: 48 entries per point, 1,680 in all. The DC solve finds
+in the conductance: 48 entries per point, 3,360 in all. The DC solve finds
 the internal source, drain, body and junction nodes together, with no oracle
 voltage as an input. Each of the `m` devices has its own substrate network.
 
@@ -1182,8 +1188,8 @@ grid, taken at a step of `1e-4 V` and at half of it. Charges and all 16
 derivatives agree to `3.9e-7`; the intrinsic bias agrees to `1e-6`.
 
 **Result.** Each entry uses `1e-3` relative, with floors `1e-18 F` and
-`1e-14 S`. 1,675 entries match the raw AC response. Without the gate network
-804 of them miss, and without the substrate network 876 do. The other five
+`1e-14 S`. 3,353 entries match the raw AC response. Without the gate network
+1,636 of them miss, and without the substrate network 1,786 do. The other seven
 are conductances of the gate row at 1 GHz, four orders of magnitude or more
 below the channel conductances, and pass the three checks of "The reference
 of an excepted entry": the printed intrinsic terms reproduce the raw entry,
@@ -1199,6 +1205,8 @@ propagated change to 10 %.
 | `x18` | `ggb` | −2.108076e-9 | −2.117651e-9 | 4.5e-3 |
 | `x30` | `ggd` | 1.019787e-10 | 1.001391e-10 | 1.8e-2 |
 | `x32` | `ggd` | 1.503065e-10 | 1.459117e-10 | 2.9e-2 |
+| `x44` | `ggd` | 2.518778e-9 | 2.521825e-9 | 1.2e-3 |
+| `x59` | `ggd` | -4.070273e-9 | -4.065841e-9 | 1.1e-3 |
 
 The body column of those points, in fF, printed / derivative of the charges,
 in the oracle's operating frame:
@@ -1210,21 +1218,44 @@ in the oracle's operating frame:
 | `x18` | -0.455431 / -0.455362 | -1.930551 / -1.930637 | -0.681913 / -0.681895 | 3.067895 / 3.067894 |
 | `x30` | -0.059844 / -0.059871 | -0.197711 / -0.197683 | -0.089522 / -0.089529 | 0.347077 / 0.347083 |
 | `x32` | -0.053150 / -0.053224 | -0.211922 / -0.211847 | -0.079647 / -0.079666 | 0.344719 / 0.344737 |
+| `x44` | -0.133358 / -0.133303 | -1.693679 / -1.693742 | -0.199318 / -0.199304 | 2.026355 / 2.026348 |
+| `x59` | -1.704154 / -1.704068 | -6.296720 / -6.296825 | -2.554773 / -2.554751 | 10.555650 / 10.555640 |
 
 Regenerate with `python3 -I capsaicin/tests/bsim4_decks/charge_ac/update_rf.py`
 with `CAPSAICIN_PDK_SKY130` set. `CAPSAICIN_BSIM4_REPORT=1` on
 `a_pinned_sky130_rf_wrapper` with `--nocapture` prints each excepted entry
 and its body column.
 
-**RF cells not held at their ports.** These cells need a network of several
-MOSFETs, or of resistors and capacitors around one, which this harness does
-not assemble. Their port comparison waits for a circuit solve,
-[#607](https://github.com/2AMLogic/capsaicin/issues/607): the `aF` cells, the
-`aM02`, `aM04` and `hcM04` cells that connect calls back to back, the `cM`
-and `mcM` cells, and `rf_nfet_20v0_nvt_withptap`. The calls they are made of
-are standard wrappers or the cores above, but that does not compare the
-cell. The other sizes and bins of the four cores, `rf_nfet_g5v0d10v5_bM02`
-and `_bM10`, the other corners and −40 and 125 °C have DC comparisons only.
+**Composite RF cells with directly connected wrappers.** Their cell-level
+port comparisons remain open on [#121](https://github.com/2AMLogic/capsaicin/issues/121).
+Each wrapper can be evaluated at its own terminal biases. Map both the
+current rows and the driven-voltage columns of its admittance matrix to
+the cell ports and sum the contributions, including terminals tied to the
+same port.
+
+- `rf_nfet_20v0_nvt_withptap` puts two identical `nfet_20v0_nvt` wrappers
+  in parallel. Its port matrix is twice that of one wrapper at the same bias.
+- `rf_pfet_01v8_mcM04W3p00L0p15` has two forward calls and two with drain
+  and source exchanged. The `rf_nfet_01v8_lvt` `cM` cells also have dummy
+  devices with terminals tied to the substrate port.
+- The per-size `aF`, `aM02`, `aM04`, `aM10`, `bM02`, `bM04`, `bM10`,
+  `hcM04` and `mcM04` definitions with every wrapper terminal at a cell port
+  take the same sum. The port order is the one each subcircuit declares.
+  The single-MOSFET `b` cores sampled above have their own definitions.
+
+**RF cells with internal nodes.** In `rf_nfet_01v8_lvt_aM02W5p00L0p25`
+only the gate is a port. In `rf_pfet_01v8_mcM04W5p00L0p15` the four
+wrappers share an internal bulk node and the bulk port is disconnected.
+Both cells need that internal circuit solved. [#607](https://github.com/2AMLogic/capsaicin/issues/607)
+
+The fifteen `aF` cells loaded by the library entry point put resistors and
+capacitors around a wrapper. Their port comparison needs those elements
+and their internal nodes in the AC network. Seven wrap `nfet_01v8_lvt`,
+five wrap `pfet_01v8` and the three `rf_pfet_01v8_mvt` cells wrap
+`pfet_01v8_mvt`. That last wrapper has DC coverage only. Both the port
+catalogue and the RF AC decks omit it. Where a per-size file repeats one
+of these fifteen names, ngspice keeps the entry-point definition with the
+resistors. [AC handoff to #607](https://github.com/2AMLogic/capsaicin/issues/607#issuecomment-8236014065)
 
 #### Conducting wrappers at their ports
 

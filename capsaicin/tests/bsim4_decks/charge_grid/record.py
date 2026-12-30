@@ -86,15 +86,12 @@ def deck(device, w, l, corner, temp, points, step_scale=1.0):
         instances="\n".join(instances), observations="\n".join(print_lines)), keys, ports)
 
 
-# At -40 C with every port at zero, the oracle leaves the MOSFET's drain and
-# bulk a rounding error above its source at these corners of the n-channel 20 V
-# device. The C-V model jumps there, so the reference holds that side and the
-# comparison evaluates the candidate on it (`docs/bsim4.md`). The deck must
-# read these (vds, vbs) exactly.
-ROUNDED_ZERO = {
-    ("sky130_nfet_20v0", "leak", -40): (5.70587593709164155e-25, 4.85974992436306873e-27),
-    ("sky130_nfet_20v0", "wafer", -40): (4.61686107643130967e-33, 2.08222543370179702e-35),
-}
+# At -40 C with every port at zero, the ramped solve leaves the MOSFET's drain
+# and bulk a rounding error above its source at these corners of the n-channel
+# 20 V device, across a jump of the C-V model. Without the ramp the oracle
+# solves them to exactly zero, so that one bias has its own port deck
+# (`docs/bsim4.md`). The deck must read `vds` and `vbs` as exactly zero.
+UNRAMPED = {("sky130_nfet_20v0", "leak", -40), ("sky130_nfet_20v0", "wafer", -40)}
 
 
 def port_deck(device, w, l, corner, temp, points):
@@ -115,20 +112,21 @@ def port_deck(device, w, l, corner, temp, points):
                 observations.append("print " + " ".join(f"v({pin})" for pin in internal))
                 ports.update({f"v({pin})": 0.0 for pin in internal})
             if device.startswith("sky130_") and vd == vb == 0:
-                rounded = ROUNDED_ZERO.get((device, corner, temp)) if vg == 0 else None
                 bulk = f"@m.x{n}{drive}.{path}[vbs]"
                 observations.append("print " + bulk)
                 ports[bulk] = 0.0
-                if rounded:
+                if (device, corner, temp) in UNRAMPED and vg == 0:
                     drain = f"@m.x{n}{drive}.{path}[vds]"
                     observations.append("print " + drain)
-                    ports[drain], ports[bulk] = rounded
+                    ports[drain] = 0.0
             for t, pin, v in zip(TERMINALS, pins, (vd, vg, 0, vb)):
                 instances.append(f"v{pin} {pin} 0 {v:.12g} ac {int(t == drive)}")
                 ports[f"v({pin})"] = v
             observations.append("print " + " ".join(f"v({pin})" for pin in pins))
         keys.extend(f"imag(i(v{i}{n}{j}))" for i in TERMINALS for j in TERMINALS)
     solver = solver_options(device)
+    if (device, corner, temp) in UNRAMPED and points == [(0, 0, 0)]:
+        solver = solver.replace("srcsteps=200", "srcsteps=0")
     if device.startswith("sky130_"):
         solver += " noopiter"  # Start the substrate network at zero via source stepping.
     if "g5v0d16v0" in device:
@@ -192,6 +190,8 @@ def batches(device, points, port_grid=False, corner=None, temp=None):
     # at a time but not among the copies of a larger deck.
     if port_grid and (device, corner, temp) == ("sky130_nfet_20v0", "wafer", 125):
         split[2:] = [points[130:169], *[[p] for p in points[169:182]], points[182:]]
+    if port_grid and (device, corner, temp) in UNRAMPED:
+        split[:1] = [split[0][:1], split[0][1:]]
     return split
 
 

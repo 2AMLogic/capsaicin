@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -177,6 +178,69 @@ fn selector_table_covers_every_declared_version() {
             "{pdk} declares `version` = {version} but no selector table has a row for it"
         );
     }
+}
+
+/// Distinct subcircuits called by a four-port RF oracle fixture. Several
+/// biases, AC drives or finger counts can all call the same subcircuit.
+fn rf_core_calls(deck: &str) -> BTreeSet<String> {
+    deck.lines()
+        .map(str::trim_start)
+        .filter(|line| line.starts_with(['x', 'X']))
+        .map(|line| {
+            line.split_whitespace()
+                .nth(5)
+                .expect("an RF call has four ports and a subcircuit name")
+                .to_ascii_lowercase()
+        })
+        .collect()
+}
+
+#[test]
+fn rf_core_inventory_counts_the_subcircuits_in_the_dc_and_ac_decks() {
+    let Some(page) = read_doc(PAGE) else {
+        return;
+    };
+    let directory = repo_root().join("capsaicin/tests/bsim4_decks");
+    let ac = fs::read_to_string(directory.join("charge_ac/rf_sky130.sp")).unwrap();
+    let mut remaining = rf_core_calls(&ac);
+    let (header, calls) = first_table(&page, &["Points", "Core", "`nf`"]);
+    let documented: BTreeSet<_> = calls
+        .iter()
+        .map(|row| {
+            let core = column(&header, row, "Core").trim_matches('`');
+            format!("sky130_fd_pr__{core}").to_ascii_lowercase()
+        })
+        .collect();
+    assert_eq!(
+        documented, remaining,
+        "RF subcircuits listed in the AC sample"
+    );
+
+    let (header, rows) = first_table(
+        &page,
+        &["RF device", "DC core subcircuits", "AC core subcircuits"],
+    );
+    for row in rows {
+        let device = column(&header, &row, "RF device").trim_matches('`');
+        let dc = fs::read_to_string(directory.join(format!("pinned_sky130_{device}.sp"))).unwrap();
+        let cores = rf_core_calls(&dc);
+        let sampled = cores.intersection(&remaining).count();
+        assert_eq!(
+            column(&header, &row, "DC core subcircuits"),
+            cores.len().to_string(),
+            "{device}"
+        );
+        assert_eq!(
+            column(&header, &row, "AC core subcircuits"),
+            sampled.to_string(),
+            "{device}"
+        );
+        remaining.retain(|core| !cores.contains(core));
+    }
+    assert!(
+        remaining.is_empty(),
+        "undocumented RF AC cores: {remaining:?}"
+    );
 }
 
 fn python3() -> Option<PathBuf> {
