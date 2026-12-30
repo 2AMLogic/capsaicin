@@ -1,0 +1,29 @@
+# device  W_um  L_um  signed_supply_V  corners (nominal first)
+gf180mcu_nfet_03v3 1 0.28 3.3 typical ss ff sf fs
+gf180mcu_nfet_03v3_dss 10 0.28 3.3 typical ss ff sf fs
+gf180mcu_nfet_05v0 1 0.6 5 typical ss ff sf fs
+gf180mcu_nfet_06v0 10 1 6 typical ss ff sf fs
+gf180mcu_nfet_06v0_dss 10 0.6 6 typical ss ff sf fs
+gf180mcu_nfet_06v0_nvt 10 1.8 6 typical ss ff sf fs
+gf180mcu_pfet_03v3 1 0.28 -3.3 typical ss ff sf fs
+gf180mcu_pfet_03v3_dss 10 0.28 -3.3 typical ss ff sf fs
+gf180mcu_pfet_05v0 10 0.5 -5 typical ss ff sf fs
+gf180mcu_pfet_06v0 10 1 -6 typical ss ff sf fs
+gf180mcu_pfet_06v0_dss 10 0.5 -6 typical ss ff sf fs
+sky130_esd_nfet_01v8 5.4 0.18 1.8 tt ss ff sf fs
+sky130_esd_nfet_g5v0d10v5 17.5 0.55 5 tt ss ff sf fs
+sky130_esd_pfet_g5v0d10v5 14.5 0.55 -5 tt ss ff sf fs
+sky130_nfet_01v8 1 0.15 1.8 tt ss ff sf fs
+sky130_nfet_01v8_lvt 1 0.15 1.8 tt ss ff sf fs
+sky130_nfet_03v3_nvt 1 0.5 3.3 tt ss ff sf fs
+sky130_nfet_05v0_nvt 1 2 5 tt ss ff sf fs
+sky130_nfet_20v0 60 2 20 tt fs sf leak wafer
+sky130_nfet_20v0_nvt 60 2 20 tt fs sf
+sky130_nfet_g5v0d10v5 1 1 5 tt ss ff sf fs
+sky130_nfet_g5v0d16v0 5 0.7 5 tt ss ff sf fs
+sky130_pfet_01v8 1 0.15 -1.8 tt ss ff sf fs
+sky130_pfet_01v8_hvt 1 0.15 -1.8 tt ss ff sf fs
+sky130_pfet_01v8_lvt 1 0.35 -1.8 tt ss ff sf fs
+sky130_pfet_20v0 25 0.5 -20 tt fs sf leak
+sky130_pfet_g5v0d10v5 1 1 -5 tt ss ff sf fs
+sky130_pfet_g5v0d16v0 5 0.66 -5 tt ss ff sf fs

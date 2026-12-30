@@ -823,10 +823,111 @@ Not covered yet, and left to further increments of #121:
 
 - The sky130 RF paths, the other wrappers with a terminal resistance, and
   the other catalogued devices, corners and temperatures in AC.
-- The whole of each default grid: `pinned_*_charge.sp` samples it.
+- The wrapper-port matrices over the catalogue grid. The intrinsic grid
+  comparison below covers the four MOSFET charges and their derivatives.
 - `capmod` 0 and 1 are refused. Values outside 0 to 2 reset to 2 on both
   release lines, through either `Params::set` or the public field.
   `Params::set` reports `cvchargemod` as unknown. No pinned card writes it.
+
+#### Intrinsic charge on the catalogue grid
+
+[`charge_grid/catalogue.txt`](../capsaicin/tests/bsim4_decks/charge_grid/catalogue.txt)
+lists each wrapper's requested width, length in µm, signed supply in volts
+and corners. The test checks these against the `device-oracle` catalogue
+and `GRID_DEVICES`. At every corner it takes −40, 27 and 125 °C. At each
+temperature it takes all 195 points of the [default grid](models.md), with
+13 gate and five drain voltages from zero to the signed supply, and three
+body voltages from zero to its negative, all relative to the source port.
+Body is the outer loop, drain the next and gate the inner loop. This
+inventory applies to both intrinsic and wrapper-port measurements.
+
+| PDK | Devices | Device/corner pairs | Requested tuples | Intrinsic tuples compared |
+|---|---:|---:|---:|---:|
+| sky130 | 17 | 82 | 47,970 | 47,970 |
+| gf180mcu | 11 | 55 | 32,175 | 32,175 |
+| Total | 28 | 137 | 80,145 | 80,145 |
+
+Each row of the reference tables identifies the temperature and the D, G
+and B port voltages in volts. Its central `vds`, `vgs` and `vbs` are the
+voltages ngspice-47 reports at the MOSFET, in its equivalent n-channel
+frame, relative to the internal physical source. The reference includes
+the four intrinsic charges in coulombs and the printed D, G and B columns
+in farads. These observations use the operating D/G/S/B frame. To obtain
+physical charges, multiply by +1 for an nFET or −1 for a pFET, then
+exchange D and S when the reported `vds` is negative. The same exchange
+acts on both axes of the capacitance matrix. The polarity factors of the
+charge and the voltage cancel for a capacitance.
+
+The deck places three copies of the wrapper at each bias. It steps the
+body port by ±max(1 µV, 10⁻⁵ |Vb|) around the requested value, in the
+equivalent n-channel direction. The smaller step resolves the C-V
+transition near zero. The larger step at reverse body bias resolves
+attofarad slopes of picocoulomb charges. The `delta_` columns are high
+minus low readings. For each copy, the internal voltages in the operating
+frame are `d = |vds|`, `g = vgs − min(vds, 0)` and
+`b = vbs − min(vds, 0)`. Using those differences keeps voltage drops
+across wrapper and model resistances in the measurement. For each charge
+row `i`, the reference holds the other two independent internal voltages
+fixed to first order.
+
+```text
+CiB = (ΔQi − CiD Δd − CiG Δg) / Δb
+CiS = −(CiD + CiG + CiB)
+```
+
+`CiD` and `CiG` come from ngspice at the central point. The second
+identity follows from invariance to a common change in terminal voltage.
+For example, at the `tt` corner and 27 °C on the sky130 native 20 V
+nFET, with (Vd, Vg, Vb) = (5, 6.666666667, −10) V, the body step moves
+the intrinsic drain by 8.38 µV. The gate-charge difference divided by
+the body step alone gives −2.47 fF. Accounting for the drain and gate
+movement gives −0.01069 fF. The printed body column is retained beside
+the charge-difference reference, including on the 4.5 line where the
+two can differ.
+`Dc::charges_at_intrinsic_bias` takes the central internal voltages in
+physical polarity, so the series and substrate drops enter once. All
+four charges and all 16 intrinsic entries are judged separately by the
+metric of [`models.md`](models.md), with relative tolerance `1e-3` and
+floors `1e-19 C` and `1e-18 F`. Over 320,580 charge and 1,282,320
+capacitance comparisons, the largest observed errors were `1.17e-10`
+for charge and `1.43e-5` for capacitance. The latter was the
+gate-body entry on gf180mcu `nfet_05v0`, `typical`, −40 °C, at
+(Vd, Vg, Vb) = (5, 4.166666667, 0) V.
+
+All requested intrinsic tuples were compared, including every bias of
+the fixed-geometry sky130 20 V wrappers. Their MOSFETs
+take the dimensions set inside the wrappers, including the 4.62
+`pfet_20v0`. It includes the `nfet_20v0_nvt` at drain 20 V, gate 0 V,
+body −20 V, and the `pfet_20v0` points whose internal drain diode conducts.
+The independent circuit solve for these wrappers is tracked in
+[#607](https://github.com/2AMLogic/capsaicin/issues/607). The intrinsic
+results use the internal biases ngspice obtained at those same points.
+Four-port comparisons are counted separately in the conducting, geometry
+and resistive suites below. The catalogue port grid and sky130 RF paths
+remain open on [#121](https://github.com/2AMLogic/capsaicin/issues/121).
+
+To regenerate the tables or print the exact deck containing a given point, run from
+the repository root with the pinned corpus libraries.
+
+```sh
+cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr --source gf180mcu_fd_pr
+eval "$(cargo run -q -p capsaicin-corpus -- env)"
+python3 -I capsaicin/tests/bsim4_decks/charge_grid/record.py --jobs 4
+python3 -I capsaicin/tests/bsim4_decks/charge_grid/record.py --deck sky130_pfet_20v0 tt 125 195
+CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test --release -p capsaicin --test bsim4_oracle
+```
+
+The generator reads the library directives and internal MOSFET path of
+the matching pinned DC deck. For the 16 V sky130 pair the oracle uses
+its default gmin stepping at `reltol=1e-8`. The other devices use
+`reltol=1e-9` with source stepping, with a finer ramp for the two sky130
+20 V nFETs. The generator requires a converged operating point, one
+finite reading per requested observable, and measured port voltages
+within 1 nV of each requested bias, including both perturbations, before
+replacing a reference.
+The test checks the exact column inventory, every tuple in order and the
+set of reference files even when the PDKs are absent. The PDK-required run
+also resolves and evaluates each device.
 
 #### Conducting wrappers at their ports
 

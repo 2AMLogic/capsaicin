@@ -24,6 +24,9 @@ changed, and why it matters. The format is set out in
   capacitances of BSIM4, compared with ngspice-47. Overlap cards that the
   oracle answers differently from deck to deck are refused;
   `docs/bsim4.md` lists them and what is not covered (#121).
+- `Dc::charges_at_intrinsic_bias` evaluates BSIM4 charge at known internal
+  terminal voltages. The four charges and all 16 capacitances are checked
+  against ngspice-47 across the sky130 and gf180mcu catalogue grid (#627).
 - The BSIM4 intrinsic and four-port capacitances are compared with ngspice-47
   on conducting sky130 and gf180mcu wrappers at further widths, lengths and
   finger counts, forward and reverse (#121).
