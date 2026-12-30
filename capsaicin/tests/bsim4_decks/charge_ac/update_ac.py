@@ -141,10 +141,20 @@ for name, variable, library, cells in PINNED:
 CONDUCTING_B = [(0.05, 1.2, -0.001), (0.6, 0.9, -0.5), (1.8, 1.2, -0.001), (1.8, 1.8, -0.9),
                 (1.2, 0.5, -0.001), (-0.6, 1.2, -1.0), (-1.2, 1.8, -1.5)]
 BODY_STEP = 1e-4
-for name, variable, library, cells in PINNED:
+# The same seven points at widths, lengths and finger counts that no other
+# charge or AC deck takes. `w` is the whole width, over `nf` fingers.
+GEOMETRY = [
+    ("geometry_sky130", "CAPSAICIN_PDK_SKY130", SKY130,
+     [("sky130_fd_pr__nfet_01v8", 1, "w=3 l=0.18 nf=2"), ("sky130_fd_pr__pfet_01v8", -1, "w=6 l=0.5 nf=3"),
+      ("sky130_fd_pr__nfet_g5v0d10v5", 1, "w=6 l=1 nf=2"), ("sky130_fd_pr__pfet_g5v0d10v5", -1, "w=5 l=0.8")]),
+    ("geometry_gf180mcu", "CAPSAICIN_PDK_GF180MCU", GF180,
+     [("nfet_03v3", 1, "w=6u l=0.5u nf=3"), ("pfet_03v3", -1, "w=8u l=1u nf=4"),
+      ("nfet_06v0", 1, "w=12u l=1.5u nf=2"), ("pfet_06v0", -1, "w=15u l=1u nf=5")]),
+]
+CONDUCTING = [(n.replace("pinned", "conducting"), v, l, c) for n, v, l, c in PINNED] + GEOMETRY
+for name, variable, library, cells in CONDUCTING:
     if not os.environ.get(variable):
         continue
-    name = name.replace("pinned", "conducting")
     lines = list(library) + [".temp 27"]
     charges = list(library) + [".temp 27"]
     prints, operating = [], []

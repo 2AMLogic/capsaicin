@@ -805,6 +805,8 @@ The decks:
   decks and references.
 - `charge_ac/conducting_*` (tolerance `1e-3`, floor `1e-18 F`): the eight
   pinned wrappers above conducting at `vds != 0` (below).
+- `charge_ac/geometry_*` (same tolerances): intrinsic and port matrices at
+  other widths, lengths and finger counts, forward and reverse (below).
 - `pinned_*_charge.sp` (tolerance `1e-3`): charges and the gate and drain
   columns on the pinned cards. Each takes a stride of the instances of a DC
   deck of the same name: every default grid, at its corners and
@@ -904,6 +906,80 @@ above there.
 | gf180mcu `x20` `nfet_06v0` 10/0.7 | (-0.6, 1.2, -1.0) | `csd` | 4.273214 | 4.250499 | 5.3e-03 |
 | gf180mcu `x20` `nfet_06v0` 10/0.7 | (-0.6, 1.2, -1.0) | `csb` | -4.010714 | -3.987999 | 5.7e-03 |
 | gf180mcu `x20` `nfet_06v0` 10/0.7 | (-0.6, 1.2, -1.0) | `cbd` | -5.898965 | -5.890102 | 1.5e-03 |
+
+#### Other widths, lengths and finger counts
+
+`charge_ac/geometry_sky130.sp` and `geometry_gf180mcu.sp` take eight wrapper
+calls at a width, length and finger count that no other deck calls their cell
+with, `tt`/`typical` and 27 °C. `geometry_*_charge.sp` solves the same points
+for the charges and capacitances of the MOSFET. `update_ac.py` writes all
+four decks and their references, and the test of the section above holds
+them by the same intrinsic, port and exception rules.
+
+The coverage inventory. `W` is the whole width of the wrapper call, in µm,
+split over `nf` fingers. Every row takes each of the seven biases, given here
+for an n-channel device as (`vd`, `vg`, `vb`) at the ports against the source;
+a p-channel device takes the negated values. In order: (0.05, 1.2, -0.001),
+(0.6, 0.9, -0.5), (1.8, 1.2, -0.001), (1.8, 1.8, -0.9), (1.2, 0.5, -0.001),
+and in reverse (-0.6, 1.2, -1.0) and (-1.2, 1.8, -1.5). So the last two
+points of each row, `x6` and `x7` of the first, are the reverse ones.
+
+| Cell | W | L | nf | Release | Points |
+|---|---|---|---|---|---|
+| sky130 `nfet_01v8` | 3 | 0.18 | 2 | 4.5 | `x1` to `x7` |
+| sky130 `pfet_01v8` | 6 | 0.5 | 3 | 4.5 | `x8` to `x14` |
+| sky130 `nfet_g5v0d10v5` | 6 | 1 | 2 | 4.5 | `x15` to `x21` |
+| sky130 `pfet_g5v0d10v5` | 5 | 0.8 | 1 | 4.5 | `x22` to `x28` |
+| gf180mcu `nfet_03v3` | 6 | 0.5 | 3 | 4.5 | `x1` to `x7` |
+| gf180mcu `pfet_03v3` | 8 | 1 | 4 | 4.5 | `x8` to `x14` |
+| gf180mcu `nfet_06v0` | 12 | 1.5 | 2 | 4.5 | `x15` to `x21` |
+| gf180mcu `pfet_06v0` | 15 | 1 | 5 | 4.6 | `x22` to `x28` |
+
+That is 56 points, 16 of them in reverse. Each has its four intrinsic charges
+and sixteen derivatives, and its sixteen port entries: 896 in all. Without the
+substrate network 71 sky130 entries that otherwise match the raw response
+miss it.
+
+**Exceptions.** Of the 896 port entries, 865 match the raw AC response. The
+other 31, on 4.5 cards, are body and operating-source columns that pass the
+three checks of the section above: the printed body column differs from the
+derivative of the oracle's charges, the printed values reproduce the raw entry
+through the same network, and this code meets the adjusted reference. The
+4.6 card, gf180mcu `pfet_06v0`, has none.
+
+| Point | `vd`, `vg`, `vb` at the ports (V) | Entry | Raw AC (fF) | Adjusted reference (fF) | Raw residual, relative |
+|---|---|---|---|---|---|
+| sky130 `x6` `nfet_01v8` 3/0.18 nf=2 | (-0.6, 1.2, -1) | `cgb` | -0.605056 | -0.604365 | 1.1e-3 |
+| sky130 `x6` `nfet_01v8` 3/0.18 nf=2 | (-0.6, 1.2, -1) | `csd` | 1.040344 | 1.041404 | 1.0e-3 |
+| sky130 `x6` `nfet_01v8` 3/0.18 nf=2 | (-0.6, 1.2, -1) | `csb` | -0.613200 | -0.614260 | 1.7e-3 |
+| sky130 `x13` `pfet_01v8` 6/0.5 nf=3 | (0.6, -1.2, 1) | `cdb` | -3.110387 | -3.103516 | 2.2e-3 |
+| sky130 `x13` `pfet_01v8` 6/0.5 nf=3 | (0.6, -1.2, 1) | `cgd` | -17.805123 | -17.785832 | 1.1e-3 |
+| sky130 `x13` `pfet_01v8` 6/0.5 nf=3 | (0.6, -1.2, 1) | `cgb` | -0.380707 | -0.399998 | 4.8e-2 |
+| sky130 `x13` `pfet_01v8` 6/0.5 nf=3 | (0.6, -1.2, 1) | `csd` | 7.238960 | 7.216172 | 3.1e-3 |
+| sky130 `x13` `pfet_01v8` 6/0.5 nf=3 | (0.6, -1.2, 1) | `csb` | -2.318419 | -2.295631 | 9.8e-3 |
+| sky130 `x13` `pfet_01v8` 6/0.5 nf=3 | (0.6, -1.2, 1) | `cbd` | -2.102873 | -2.092505 | 4.9e-3 |
+| sky130 `x13` `pfet_01v8` 6/0.5 nf=3 | (0.6, -1.2, 1) | `cbb` | 5.809513 | 5.799145 | 1.8e-3 |
+| sky130 `x27` `pfet_g5v0d10v5` 5/0.8 | (0.6, -1.2, 1) | `cdb` | -1.769250 | -1.767440 | 1.0e-3 |
+| sky130 `x27` `pfet_g5v0d10v5` 5/0.8 | (0.6, -1.2, 1) | `cgb` | -0.176089 | -0.181425 | 2.9e-2 |
+| sky130 `x27` `pfet_g5v0d10v5` 5/0.8 | (0.6, -1.2, 1) | `csd` | 3.284189 | 3.277919 | 1.9e-3 |
+| sky130 `x27` `pfet_g5v0d10v5` 5/0.8 | (0.6, -1.2, 1) | `csb` | -1.353120 | -1.346850 | 4.6e-3 |
+| sky130 `x27` `pfet_g5v0d10v5` 5/0.8 | (0.6, -1.2, 1) | `cbd` | -1.575011 | -1.572267 | 1.7e-3 |
+| sky130 `x28` `pfet_g5v0d10v5` 5/0.8 | (1.2, -1.8, 1.5) | `cdd` | 6.892412 | 6.882281 | 1.5e-3 |
+| sky130 `x28` `pfet_g5v0d10v5` 5/0.8 | (1.2, -1.8, 1.5) | `cdb` | -1.881928 | -1.871797 | 5.4e-3 |
+| sky130 `x28` `pfet_g5v0d10v5` 5/0.8 | (1.2, -1.8, 1.5) | `cgd` | -8.983376 | -8.954864 | 3.2e-3 |
+| sky130 `x28` `pfet_g5v0d10v5` 5/0.8 | (1.2, -1.8, 1.5) | `cgb` | 0.282664 | 0.254152 | 1.0e-1 |
+| sky130 `x28` `pfet_g5v0d10v5` 5/0.8 | (1.2, -1.8, 1.5) | `csd` | 3.258298 | 3.224681 | 1.0e-2 |
+| sky130 `x28` `pfet_g5v0d10v5` 5/0.8 | (1.2, -1.8, 1.5) | `csb` | -1.392544 | -1.358926 | 2.4e-2 |
+| sky130 `x28` `pfet_g5v0d10v5` 5/0.8 | (1.2, -1.8, 1.5) | `cbd` | -1.167334 | -1.152097 | 1.3e-2 |
+| sky130 `x28` `pfet_g5v0d10v5` 5/0.8 | (1.2, -1.8, 1.5) | `cbb` | 2.991808 | 2.976571 | 5.1e-3 |
+| gf180mcu `x13` `pfet_03v3` 8/1 nf=4 | (0.6, -1.2, 1) | `cdd` | 22.930436 | 22.902984 | 1.2e-3 |
+| gf180mcu `x13` `pfet_03v3` 8/1 nf=4 | (0.6, -1.2, 1) | `cdb` | -8.875024 | -8.847572 | 3.1e-3 |
+| gf180mcu `x13` `pfet_03v3` 8/1 nf=4 | (0.6, -1.2, 1) | `cgd` | -23.957386 | -23.886441 | 3.0e-3 |
+| gf180mcu `x13` `pfet_03v3` 8/1 nf=4 | (0.6, -1.2, 1) | `cgb` | -2.487655 | -2.558600 | 2.8e-2 |
+| gf180mcu `x13` `pfet_03v3` 8/1 nf=4 | (0.6, -1.2, 1) | `csd` | 11.726728 | 11.639510 | 7.4e-3 |
+| gf180mcu `x13` `pfet_03v3` 8/1 nf=4 | (0.6, -1.2, 1) | `csb` | -7.222705 | -7.135487 | 1.2e-2 |
+| gf180mcu `x13` `pfet_03v3` 8/1 nf=4 | (0.6, -1.2, 1) | `cbd` | -10.699778 | -10.656053 | 4.1e-3 |
+| gf180mcu `x13` `pfet_03v3` 8/1 nf=4 | (0.6, -1.2, 1) | `cbb` | 18.585384 | 18.541659 | 2.4e-3 |
 
 ### What the oracle settled for the drain current (ngspice-47, 2026-12-16)
 

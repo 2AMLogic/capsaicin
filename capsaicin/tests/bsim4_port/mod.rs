@@ -38,11 +38,13 @@ const BODY_STEP: f64 = 1e-4;
 /// A wrapper call: cell, sign, parameters and the release of its card.
 type Cell = (&'static str, f64, &'static str, Release);
 
-/// What one PDK's pair of decks holds, and what the comparison must find.
+/// What one pair of decks holds, and what the comparison must find.
 struct Corpus {
+    /// `conducting` or `geometry`: the deck names' prefix.
+    set: &'static str,
     pdk: &'static str,
     libraries: &'static [&'static str],
-    cells: [Cell; 4],
+    cells: &'static [Cell],
     /// The port entries, by device number, that miss the raw AC response and
     /// are held to the adjusted reference (`docs/bsim4.md`).
     exceptions: &'static [(usize, &'static str)],
@@ -50,11 +52,18 @@ struct Corpus {
     network_needed: usize,
 }
 
-const CORPORA: [Corpus; 2] = [
+const SKY130: &[&str] = &[r#".lib "$CAPSAICIN_PDK_SKY130/models/sky130.lib.spice" tt"#];
+const GF180MCU: &[&str] = &[
+    r#".include "$CAPSAICIN_PDK_GF180MCU/design.spice""#,
+    r#".lib "$CAPSAICIN_PDK_GF180MCU/sm141064.spice" typical"#,
+];
+
+const CORPORA: [Corpus; 4] = [
     Corpus {
+        set: "conducting",
         pdk: "sky130",
-        libraries: &[r#".lib "$CAPSAICIN_PDK_SKY130/models/sky130.lib.spice" tt"#],
-        cells: [
+        libraries: SKY130,
+        cells: &[
             (
                 "sky130_fd_pr__nfet_01v8",
                 1.0,
@@ -106,12 +115,10 @@ const CORPORA: [Corpus; 2] = [
         network_needed: 63,
     },
     Corpus {
+        set: "conducting",
         pdk: "gf180mcu",
-        libraries: &[
-            r#".include "$CAPSAICIN_PDK_GF180MCU/design.spice""#,
-            r#".lib "$CAPSAICIN_PDK_GF180MCU/sm141064.spice" typical"#,
-        ],
-        cells: [
+        libraries: GF180MCU,
+        cells: &[
             ("nfet_03v3", 1.0, "w=10u l=0.28u", Release::Bsim45),
             ("pfet_03v3", -1.0, "w=10u l=0.28u", Release::Bsim45),
             ("nfet_06v0", 1.0, "w=10u l=0.7u", Release::Bsim45),
@@ -127,10 +134,89 @@ const CORPORA: [Corpus; 2] = [
         ],
         network_needed: 0,
     },
+    Corpus {
+        set: "geometry",
+        pdk: "sky130",
+        libraries: SKY130,
+        cells: &[
+            (
+                "sky130_fd_pr__nfet_01v8",
+                1.0,
+                "w=3 l=0.18 nf=2",
+                Release::Bsim45,
+            ),
+            (
+                "sky130_fd_pr__pfet_01v8",
+                -1.0,
+                "w=6 l=0.5 nf=3",
+                Release::Bsim45,
+            ),
+            (
+                "sky130_fd_pr__nfet_g5v0d10v5",
+                1.0,
+                "w=6 l=1 nf=2",
+                Release::Bsim45,
+            ),
+            (
+                "sky130_fd_pr__pfet_g5v0d10v5",
+                -1.0,
+                "w=5 l=0.8",
+                Release::Bsim45,
+            ),
+        ],
+        exceptions: &[
+            (6, "cgb"),
+            (6, "csd"),
+            (6, "csb"),
+            (13, "cdb"),
+            (13, "cgd"),
+            (13, "cgb"),
+            (13, "csd"),
+            (13, "csb"),
+            (13, "cbd"),
+            (13, "cbb"),
+            (27, "cdb"),
+            (27, "cgb"),
+            (27, "csd"),
+            (27, "csb"),
+            (27, "cbd"),
+            (28, "cdd"),
+            (28, "cdb"),
+            (28, "cgd"),
+            (28, "cgb"),
+            (28, "csd"),
+            (28, "csb"),
+            (28, "cbd"),
+            (28, "cbb"),
+        ],
+        network_needed: 71,
+    },
+    Corpus {
+        set: "geometry",
+        pdk: "gf180mcu",
+        libraries: GF180MCU,
+        cells: &[
+            ("nfet_03v3", 1.0, "w=6u l=0.5u nf=3", Release::Bsim45),
+            ("pfet_03v3", -1.0, "w=8u l=1u nf=4", Release::Bsim45),
+            ("nfet_06v0", 1.0, "w=12u l=1.5u nf=2", Release::Bsim45),
+            ("pfet_06v0", -1.0, "w=15u l=1u nf=5", Release::Bsim46),
+        ],
+        exceptions: &[
+            (13, "cdd"),
+            (13, "cdb"),
+            (13, "cgd"),
+            (13, "cgb"),
+            (13, "csd"),
+            (13, "csb"),
+            (13, "cbd"),
+            (13, "cbb"),
+        ],
+        network_needed: 0,
+    },
 ];
 
 impl Corpus {
-    /// The 28 points by device number: the cell and `vd`, `vg`, `vb` at the
+    /// The points by device number: the cell and `vd`, `vg`, `vb` at the
     /// ports.
     fn points(&self) -> impl Iterator<Item = (usize, Cell, [f64; 3])> + '_ {
         self.cells
@@ -565,7 +651,7 @@ fn a_conducting_pinned_wrapper_matches_the_oracle_at_its_ports() {
     let directory = decks_dir().join("charge_ac");
     let mut loaded = Libraries::new();
     for corpus in &CORPORA {
-        let name = format!("conducting_{}", corpus.pdk);
+        let name = format!("{}_{}", corpus.set, corpus.pdk);
         let path = directory.join(format!("{name}.sp"));
         let charge_name = format!("{name}_charge");
         // The inventory needs no PDK.

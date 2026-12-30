@@ -24,6 +24,9 @@ changed, and why it matters. The format is set out in
   capacitances of BSIM4, compared with ngspice-47. Overlap cards that the
   oracle answers differently from deck to deck are refused;
   `docs/bsim4.md` lists them and what is not covered (#121).
+- The BSIM4 intrinsic and four-port capacitances are compared with ngspice-47
+  on conducting sky130 and gf180mcu wrappers at further widths, lengths and
+  finger counts, forward and reverse (#121).
 - The BSIM4 DC core's drain current and conductances are compared with
   ngspice-47 on the sky130 and gf180mcu model cards across bias, geometry,
   bin, corner and temperature. `docs/bsim4.md` records the reproducing
