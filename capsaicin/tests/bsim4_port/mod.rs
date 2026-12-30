@@ -14,6 +14,7 @@ use super::*;
 use capsaicin::diode;
 use capsaicin::newton::{Block, Charges};
 
+mod cells;
 mod drift;
 mod rf;
 use drift::Drift;
@@ -735,7 +736,7 @@ impl Network {
                 }
             }
         }
-        self.stamp_drift(&mut g, &mut c);
+        self.stamp_drift(&mut g, &mut c, omega);
         for (port, capacitance) in [D, S].into_iter().zip(self.diodes) {
             between(&mut c, port, B, capacitance);
         }
