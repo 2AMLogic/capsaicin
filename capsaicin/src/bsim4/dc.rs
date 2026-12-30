@@ -53,6 +53,8 @@ const REVERSED_OVERSHOOT_FIELD: Unsupported =
     Unsupported("a saturation field that velocity overshoot (lambda) leaves at or below zero");
 const STEEP_DIBL: Unsupported =
     Unsupported("a DIBL threshold shift too steep for current evaluation (dsub)");
+const LIFTED_CONTACT_BODY: Unsupported =
+    Unsupported("a body-dependent external contact at a body lifted forward of the source");
 
 impl std::fmt::Display for Unsupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -231,19 +233,6 @@ const DERIVED_VBX_DEPLETION: f64 = 1.00022952483786;
 /// The floor the oracle gives each resistance of the substrate network, in
 /// ohms; a zero or negative value takes it too.
 const MIN_SUBSTRATE_RESISTANCE: f64 = 1.0e-3;
-/// The voltages at the internal ends of the source and drain resistances,
-/// relative to the external source of the equivalent n-channel device.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct TerminalNodes {
-    source: f64,
-    drain: f64,
-    /// Intrinsic body voltage relative to the solved source.
-    vbs: f64,
-    /// The voltage across the source and the drain junction diode, forward
-    /// positive.
-    junctions: [f64; 2],
-}
-
 /// The biases of the intrinsic device in the frame of the equivalent
 /// n-channel device referred to its physical source, and those across its
 /// two junction diodes.
@@ -424,7 +413,8 @@ impl Dc {
     /// external resistances of an `rdsmod = 1` card, and the caller stamps
     /// them from [`Dc::series_resistances`]. The card is otherwise read as
     /// written, so `rdsmod = 1` still leaves `rdsw` out of the channel
-    /// current.
+    /// current. A card with a substrate network still solves for its
+    /// intrinsic body and checks that bias against the contact model.
     pub fn with_resistances_outside(mut self) -> Self {
         self.resistances_outside = true;
         self
@@ -1237,15 +1227,17 @@ impl Dc {
             .map(|threshold| threshold.vth.value)
     }
 
-    /// The diffusion resistance of one terminal: `rsh` times its squares,
+    /// The diffusion resistance of each terminal: `rsh` times its squares,
     /// in ohms per device. The oracle has no resistance unless both are
     /// positive; neither the fingers nor the width divide it.
-    fn diffusion_resistance(rsh: f64, squares: f64) -> f64 {
-        if rsh > 0.0 && squares > 0.0 {
-            rsh * squares
-        } else {
-            0.0
-        }
+    fn diffusion_resistances(&self, inst: &Instance) -> [f64; 2] {
+        [inst.nrs, inst.nrd].map(|squares| {
+            if self.params.rsh > 0.0 && squares > 0.0 {
+                self.params.rsh * squares
+            } else {
+                0.0
+            }
+        })
     }
 
     /// Whether the oracle puts resistances between the terminals and the
@@ -1255,8 +1247,10 @@ impl Dc {
     fn has_terminal_resistance(&self, inst: &Instance) -> bool {
         !self.resistances_outside
             && (self.params.rdsmod == 1
-                || Self::diffusion_resistance(self.params.rsh, inst.nrs) > 0.0
-                || Self::diffusion_resistance(self.params.rsh, inst.nrd) > 0.0)
+                || self
+                    .diffusion_resistances(inst)
+                    .into_iter()
+                    .any(|r| r > 0.0))
     }
 
     /// Whether the card puts the substrate-resistance network between the
@@ -1620,28 +1614,39 @@ impl Dc {
     ) -> Result<Intrinsic, Unsupported> {
         let sign = self.sign();
         let (d, g, b) = (sign * vds, sign * vgs, sign * vbs);
-        if self.has_terminal_resistance(inst) {
-            let nodes = self.external_nodes(inst, [d, g, b])?;
-            return Ok(Intrinsic {
-                vds: nodes.drain - nodes.source,
-                vgs: g - nodes.source,
-                vbs: nodes.vbs,
-                junctions: nodes.junctions,
-            });
-        }
         let mut intrinsic = Intrinsic {
             vds: d,
             vgs: g,
             vbs: b,
             junctions: [b, b - d],
         };
-        if let Some(network) = self.substrate_network(inst)? {
+        if self.has_terminal_resistance(inst) {
+            intrinsic = self.solve_contact_biases(inst, [d, g, b])?;
+        } else if let Some(network) = self.substrate_network(inst)? {
             let diodes = self.diodes(inst)?;
             intrinsic.vbs = self.loaded_body_node(inst, d, g, b, Some(&diodes))?;
             intrinsic.junctions =
                 Self::junction_voltages(Some(network), &diodes, d, b, intrinsic.vbs);
         }
+        self.check_contact_body(intrinsic.vbs)?;
         Ok(intrinsic)
+    }
+
+    /// A body-dependent contact on a substrate network can collapse to a
+    /// second root with the intrinsic body more than a volt forward of the
+    /// physical source (`docs/bsim4.md`, the substrate-resistance network).
+    /// Check the resolved body in the equivalent n-channel frame.
+    fn check_contact_body(&self, intrinsic_vbs: f64) -> Result<(), Unsupported> {
+        let p = &self.params;
+        if intrinsic_vbs > 1.0
+            && p.rdsmod == 1
+            && p.prwb != 0.0
+            && (p.rsw != 0.0 || p.rdw != 0.0)
+            && self.has_body_network()
+        {
+            return Err(LIFTED_CONTACT_BODY);
+        }
+        Ok(())
     }
 
     /// `Weffcj^WR NF` in micrometres, the width an external resistance is
@@ -1650,39 +1655,52 @@ impl Dc {
         Ok((1.0e6 * self.size(inst)?.weffcj).powf(self.params.wr) * inst.nf)
     }
 
-    /// The resistance of one terminal of one device, in ohms, with `gate`
-    /// the gate above the internal node of the terminal and `body` that
-    /// node above the intrinsic body, both of the equivalent n-channel
-    /// device. `nominal` and `minimum` are `rsw` and `rswmin` or `rdw` and
-    /// `rdwmin`; `diffusion` is the resistance of the terminal's squares.
-    fn terminal_resistance(
+    /// The source and drain resistances in ohms for `m` parallel devices.
+    /// All voltages are in the equivalent n-channel frame, with the gate,
+    /// intrinsic body and internal ends of the contacts at one reference.
+    fn terminal_resistances(
         &self,
         width: f64,
         [gate, body]: [f64; 2],
-        nominal: f64,
-        minimum: f64,
-        diffusion: f64,
-    ) -> f64 {
+        [source, drain]: [f64; 2],
+        diffusion: [f64; 2],
+        m: f64,
+    ) -> Result<[f64; 2], Unsupported> {
         let p = &self.params;
-        if p.rdsmod != 1 {
-            return diffusion;
-        }
-        let variable = if nominal == 0.0 {
-            0.0
-        } else {
+        let pair = if p.rdsmod == 1 {
             let flat_band = if p.ngate > 0.0 {
                 THERMAL_VOLTAGE_PER_KELVIN * (p.tnom + KELVIN) * (p.ngate / p.nsd).ln()
             } else {
                 0.0
             };
-            let gate = smooth_positive(Tangent::<false>::from(gate - flat_band), 0.01).value;
-            let t = 1.0 / (1.0 + p.prwg * gate) + p.prwb * body;
-            nominal * smooth_positive(Tangent::<false>::from(t), 0.1).value
+            let resistance = |node: f64, nominal, minimum, diffusion_ohms| {
+                let variable = if nominal == 0.0 {
+                    0.0
+                } else {
+                    let overdrive =
+                        smooth_positive(Tangent::<false>::from(gate - node - flat_band), 0.01)
+                            .value;
+                    let t = 1.0 / (1.0 + p.prwg * overdrive) + p.prwb * (node - body);
+                    nominal * smooth_positive(Tangent::<false>::from(t), 0.1).value
+                };
+                // The oracle substitutes 1000 S when there is no diffusion
+                // conductance. The contact is per device, independent of nf.
+                let contact = if diffusion_ohms > 0.0 { 0.0 } else { 1.0e-3 };
+                contact + (variable + minimum) / width + diffusion_ohms
+            };
+            [
+                resistance(source, p.rsw, p.rswmin, diffusion[0]),
+                resistance(drain, p.rdw, p.rdwmin, diffusion[1]),
+            ]
+        } else {
+            diffusion
         };
-        // The oracle substitutes 1000 S when there is no diffusion
-        // conductance. The contact is per device, independent of nf.
-        let contact = if diffusion > 0.0 { 0.0 } else { 1.0e-3 };
-        contact + (variable + minimum) / width + diffusion
+        let pair = pair.map(|r| r / m);
+        if pair.into_iter().all(f64::is_finite) {
+            Ok(pair)
+        } else {
+            Err(Unsupported("a non-finite source/drain resistance"))
+        }
     }
 
     /// The resistances between the source and drain terminals and the
@@ -1691,7 +1709,9 @@ impl Dc {
     /// with the diffusion squares, or the squares alone. For callers that
     /// stamp these resistances themselves ([`Dc::with_resistances_outside`]).
     /// `gate`, `body` (the intrinsic body) and `nodes` (the internal source
-    /// and drain) are voltages against any common reference.
+    /// and drain) are voltages against any common reference. Returns
+    /// [`Unsupported`] for a non-finite resistance or a lifted body
+    /// outside the supported range of a body-dependent contact.
     pub fn series_resistances(
         &self,
         inst: &Instance,
@@ -1700,28 +1720,20 @@ impl Dc {
         nodes: [f64; 2],
     ) -> Result<[f64; 2], Unsupported> {
         let dc = self.for_current(inst)?;
-        let p = &dc.params;
-        let width = dc.resistance_width(inst)?;
         let sign = dc.sign();
-        Ok([
-            (nodes[0], p.rsw, p.rswmin, inst.nrs),
-            (nodes[1], p.rdw, p.rdwmin, inst.nrd),
-        ]
-        .map(|(node, nominal, minimum, squares)| {
-            dc.terminal_resistance(
-                width,
-                [sign * (gate - node), sign * (node - body)],
-                nominal,
-                minimum,
-                Self::diffusion_resistance(p.rsh, squares),
-            ) / inst.m
-        }))
+        dc.check_contact_body(sign * (body - nodes[0]))?;
+        dc.terminal_resistances(
+            dc.resistance_width(inst)?,
+            [sign * gate, sign * body],
+            nodes.map(|v| sign * v),
+            dc.diffusion_resistances(inst),
+            inst.m,
+        )
     }
 
-    /// The voltages at the internal ends of the source and drain
-    /// resistances, relative to the external source, at the terminal
-    /// biases `vds`, `vgs`, `vbs` of the equivalent n-channel device, and
-    /// the resistances there: the diffusion resistances, in series with
+    /// Solve the intrinsic biases behind the source and drain resistances
+    /// at the terminal biases `vds`, `vgs`, `vbs` of the equivalent
+    /// n-channel device. These are the diffusion resistances, in series with
     /// the external resistances of a `rdsmod = 1` card. The oracle forms
     /// each external resistance from the gate and body voltages relative
     /// to its own internal node, and adds a fixed contact resistance where
@@ -1729,30 +1741,16 @@ impl Dc {
     /// crosses both resistances, and the impact-ionisation current the one
     /// at the operating drain. The junction current of a terminal crosses
     /// its terminal resistance too.
-    fn external_nodes(
+    fn solve_contact_biases(
         &self,
         inst: &Instance,
         [vds, vgs, vbs]: [f64; 3],
-    ) -> Result<TerminalNodes, Unsupported> {
-        let p = &self.params;
-        let external = p.rdsmod == 1;
-        let source_diffusion = Self::diffusion_resistance(p.rsh, inst.nrs);
-        let drain_diffusion = Self::diffusion_resistance(p.rsh, inst.nrd);
+    ) -> Result<Intrinsic, Unsupported> {
+        let external = self.params.rdsmod == 1;
+        let diffusion = self.diffusion_resistances(inst);
         let diodes = self.diodes(inst)?;
         let network = self.substrate_network(inst)?;
         let width = self.resistance_width(inst)?;
-        // The body term sees the intrinsic body node: with the
-        // substrate-resistance network it is lifted above the external bulk
-        // node (`docs/bsim4.md`, the substrate-resistance network).
-        let resistance = |node: f64, body: f64, nominal: f64, minimum: f64, diffusion: f64| {
-            self.terminal_resistance(
-                width,
-                [vgs - node, node - body],
-                nominal,
-                minimum,
-                diffusion,
-            )
-        };
         let junctions = |x: [f64; 2], body: f64| {
             Self::junction_voltages(network, &diodes, x[1] - x[0], vbs - x[0], body)
         };
@@ -1782,11 +1780,10 @@ impl Dc {
             let [gidl, gisl] = self.leakage(&self.size(inst)?, inst.nf, biases);
             let (at_source, at_drain) = (at_source - gisl.value, at_drain + gidl.value);
             let body = x[0] + intrinsic_vbs;
+            let [rs, rd] = self.terminal_resistances(width, [vgs, body], x, diffusion, 1.0)?;
             Ok([
-                resistance(x[0], body, p.rsw, p.rswmin, source_diffusion)
-                    * (at_source + source_junction),
-                -resistance(x[1], body, p.rdw, p.rdwmin, drain_diffusion)
-                    * (at_drain - drain_junction),
+                rs * (at_source + source_junction),
+                -rd * (at_drain - drain_junction),
             ])
         };
         let residual = |x: [f64; 2]| -> Result<[f64; 2], Unsupported> {
@@ -1803,7 +1800,7 @@ impl Dc {
         // Vds). With a fixed drain, move the source toward it only until the
         // field admits a Newton step.
         while matches!(initial, Err(REVERSED_OVERSHOOT_FIELD)) {
-            let next = if external || drain_diffusion > 0.0 {
+            let next = if external || diffusion[1] > 0.0 {
                 [0.0; 2]
             } else {
                 [0.5 * x[0] + 0.5 * vds, vds]
@@ -1836,26 +1833,9 @@ impl Dc {
                     vbs - source,
                     Some(&diodes),
                 )?;
-                // A body-dependent contact at a body lifted forward of the
-                // source by more than a volt (the held decks lift it by at
-                // most a tenth of a volt, the unheld case by volts) has a
-                // second, collapsed root that the coupled Newton can reach
-                // instead of the oracle's (`docs/bsim4.md`, the
-                // substrate-resistance network): the point is not held, so
-                // refuse it.
-                if external
-                    && p.prwb != 0.0
-                    && (p.rsw != 0.0 || p.rdw != 0.0)
-                    && self.has_body_network()
-                    && intrinsic_vbs > 1.0
-                {
-                    return Err(Unsupported(
-                        "a body-dependent external contact at a body lifted forward of the source",
-                    ));
-                }
-                return Ok(TerminalNodes {
-                    source,
-                    drain,
+                return Ok(Intrinsic {
+                    vds: drain - source,
+                    vgs: vgs - source,
                     vbs: intrinsic_vbs,
                     junctions: junctions([source, drain], intrinsic_vbs),
                 });
@@ -3307,6 +3287,27 @@ mod tests {
             op.id,
             whole.id
         );
+    }
+
+    #[test]
+    fn a_singular_gate_term_is_refused_on_either_contact() {
+        let dc = card(&[
+            ("paramchk", 0.0),
+            ("rdsmod", 1.0),
+            ("prwg", -1.0),
+            ("rsw", 100.0),
+            ("rdw", 50.0),
+        ]);
+        let inst = Instance::default();
+        // Smoothing 0.999975 V gives 1 V exactly at the grounded contact.
+        for nodes in [[0.0, 0.5], [0.5, 0.0]] {
+            for gate in [0.99, 1.01] {
+                let pair = dc.series_resistances(&inst, gate, 0.0, nodes).unwrap();
+                assert!(pair.into_iter().all(f64::is_finite));
+            }
+            dc.series_resistances(&inst, 0.999975, 0.0, nodes)
+                .expect_err("the gate term divides by zero");
+        }
     }
 
     fn vth(dc: &Dc, l: f64, vds: f64, vbs: f64) -> Result<f64, Unsupported> {
@@ -10461,8 +10462,45 @@ mod tests {
             assert!(p.set(name, value), "{name}");
         }
         let dc = Dc::new(p, Polarity::Nmos, -40.0);
-        if let Ok(point) = dc.evaluate(&inst, 20.0, 5.0, -2.0) {
-            assert!(((point.isub - 0.1491005680880785) / 0.1491005680880785).abs() <= 1e-6);
+        // Rounded internal node voltages at the second root, reached by
+        // solving the two contact drops starting at the port voltages.
+        let nodes = [0.0000721546, 19.9967472];
+        let [source, drain] = nodes;
+        let (d, g, b) = (drain - source, 5.0 - source, -2.0 - source);
+        let outside = dc.clone().with_resistances_outside();
+        for result in [
+            dc.evaluate(&inst, 20.0, 5.0, -2.0),
+            outside.evaluate(&inst, d, g, b),
+        ] {
+            match result {
+                Ok(point) => {
+                    let oracle = 0.1491005680880785;
+                    assert!(
+                        ((point.isub - oracle) / oracle).abs() <= 1e-6,
+                        "isub = {}",
+                        point.isub
+                    );
+                }
+                Err(reason) => assert_eq!(reason, LIFTED_CONTACT_BODY),
+            }
+        }
+        let vbs = dc
+            .for_current(&inst)
+            .unwrap()
+            .body_node(&inst, d, g, b)
+            .unwrap();
+        assert!(vbs > 1.0);
+        // The contact API accepts voltages against any common reference.
+        for offset in [0.0, -40.0] {
+            assert_eq!(
+                dc.series_resistances(
+                    &inst,
+                    offset + 5.0,
+                    offset + source + vbs,
+                    nodes.map(|v| offset + v)
+                ),
+                Err(LIFTED_CONTACT_BODY)
+            );
         }
     }
 
