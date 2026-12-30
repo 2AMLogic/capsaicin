@@ -803,6 +803,8 @@ The decks:
   polarities; `tt`/`typical` at 27 C) are compared over all sixteen entries
   at `vds = 0` and in the off state. `charge_ac/update_ac.py` writes the
   decks and references.
+- `charge_ac/conducting_*` (tolerance `1e-3`, floor `1e-18 F`): the eight
+  pinned wrappers above conducting at `vds != 0` (below).
 - `pinned_*_charge.sp` (tolerance `1e-3`): charges and the gate and drain
   columns on the pinned cards. Each takes a stride of the instances of a DC
   deck of the same name: every default grid, at its corners and
@@ -814,17 +816,94 @@ The decks:
 
 Not covered yet, and left to further increments of #121:
 
-- The AC response of a pinned wrapper that conducts at `vds != 0`. On sky130
-  the substrate network's internal body node adds about `gmbs Rbody Cgb`
-  (some `1e-17 F`, `2e-3` of an entry) to the response at the ports, and at a
-  forward-biased junction far more. These functions give the intrinsic
-  device behind its DC solve, not that frequency response.
 - Wrappers with a terminal resistance, the sky130 RF path among them, and
   the other catalogued devices, corners and temperatures in AC.
 - The whole of each default grid: `pinned_*_charge.sp` samples it.
 - `capmod` 0 and 1 are refused. Values outside 0 to 2 reset to 2 on both
   release lines, through either `Params::set` or the public field.
   `Params::set` reports `cvchargemod` as unknown. No pinned card writes it.
+
+#### Conducting wrappers at their ports
+
+`charge_ac/conducting_sky130.sp` and `conducting_gf180mcu.sp` take the eight
+pinned wrappers of the off-state decks at seven biases each, `tt`/`typical`
+and 27 °C: triode, saturation and reverse operation, with neither junction
+at 0 V or forward biased. `conducting_*_charge.sp` solves each of those 56
+points at three body biases, `1e-4 V` apart, and prints the charges and
+capacitances of the MOSFET. `update_ac.py` writes all four decks and their
+references.
+
+**Intrinsic matrix.** The four charges, at `1e-3` with a floor of
+`1e-19 C`, and the sixteen derivatives, at `1e-3` with a floor of
+`1e-18 F`. The gate and drain columns are the printed ones, the body column
+is the central difference of the oracle's charges, and the source column
+closes each row on the other three. The difference is divided by the step of
+the intrinsic body as the oracle solved it, the two readings of `@m[vbs]`,
+not by the step at the port: the substrate network lies between them.
+
+**Metric.** Every comparison here, intrinsic, raw, adjusted and the control
+without the network, is that of `docs/models.md`: an entry passes when both
+values are at or below the floor, and otherwise its error is the difference
+over the largest of the two magnitudes and the floor.
+
+**Port matrix.** The reference is `Im(I_i) / (2 pi f)` into port `i` with
+port `j` excited by 1 V at `f = 1 MHz` and the other three at AC ground;
+the deck prints `-imag(i(v...))`, the source's current, which has the
+opposite sign. The observation nodes are the four ports of the wrapper:
+drain, gate, source, body. The test
+(`capsaicin/tests/bsim4_port/mod.rs`) stamps the intrinsic and overlap
+capacitances between drain, gate, source and the intrinsic body, the
+conductances of the channel, substrate current and leakage there, and each
+junction between its terminal and its body-side node. On `rbodymod = 1`
+those nodes are joined to the body port by `rbpb`, `rbsb`, `rbps`, `rbdb`
+and `rbpd` (8.3.2); their DC voltages are solved first. Without the network
+the three are the body port. The reduction to the ports is exact in the
+complex system. No wrapper here has a terminal resistance. This assembly is
+test code, not the circuit block of #122.
+
+The network matters at the tolerance: 63 of the 448 sky130 entries miss
+with the three internal nodes tied to the body port and match with it.
+
+**Exceptions.** The cards are 4.5, apart from gf180mcu `pfet_06v0` (`x22` to
+`x28`), which is 4.6; its 112 port entries match the raw AC response. Of the
+896 entries, 869 match it. The other 27, listed below, are body and operating-source
+columns (`d` is the operating source in reverse). For each, the printed body
+column less the derivative of the oracle's charges, carried through the same
+network, reproduces the raw value at `1e-3`; the adjusted reference is the
+raw value less the difference that substitution makes, and this code meets
+it. The test pins these point and entry keys: it requires raw agreement
+everywhere else, a raw miss at each listed entry, and both comparisons
+above there.
+
+| Point | `vd`, `vg`, `vb` at the ports (V) | Entry | Raw AC (fF) | Adjusted reference (fF) | Raw residual, relative |
+|---|---|---|---|---|---|
+| sky130 `x6` `nfet_01v8` 1/0.15 | (-0.6, 1.2, -1.0) | `cdb` | -0.236438 | -0.236143 | 1.2e-03 |
+| sky130 `x6` `nfet_01v8` 1/0.15 | (-0.6, 1.2, -1.0) | `cgb` | -0.172275 | -0.172913 | 3.7e-03 |
+| sky130 `x6` `nfet_01v8` 1/0.15 | (-0.6, 1.2, -1.0) | `csd` | 0.282420 | 0.281447 | 3.4e-03 |
+| sky130 `x6` `nfet_01v8` 1/0.15 | (-0.6, 1.2, -1.0) | `csb` | -0.176202 | -0.175229 | 5.5e-03 |
+| sky130 `x6` `nfet_01v8` 1/0.15 | (-0.6, 1.2, -1.0) | `cbd` | -0.260298 | -0.259668 | 2.4e-03 |
+| sky130 `x6` `nfet_01v8` 1/0.15 | (-0.6, 1.2, -1.0) | `cbb` | 0.584915 | 0.584285 | 1.1e-03 |
+| sky130 `x7` `nfet_01v8` 1/0.15 | (-1.2, 1.8, -1.5) | `cdb` | -0.250667 | -0.250250 | 1.7e-03 |
+| sky130 `x7` `nfet_01v8` 1/0.15 | (-1.2, 1.8, -1.5) | `cgb` | -0.159287 | -0.160212 | 5.8e-03 |
+| sky130 `x7` `nfet_01v8` 1/0.15 | (-1.2, 1.8, -1.5) | `csd` | 0.289233 | 0.287797 | 5.0e-03 |
+| sky130 `x7` `nfet_01v8` 1/0.15 | (-1.2, 1.8, -1.5) | `csb` | -0.153789 | -0.152353 | 9.3e-03 |
+| sky130 `x7` `nfet_01v8` 1/0.15 | (-1.2, 1.8, -1.5) | `cbd` | -0.258331 | -0.257403 | 3.6e-03 |
+| sky130 `x7` `nfet_01v8` 1/0.15 | (-1.2, 1.8, -1.5) | `cbb` | 0.563743 | 0.562816 | 1.6e-03 |
+| sky130 `x13` `pfet_01v8` 1/0.15 | (0.6, -1.2, 1.0) | `cdb` | -0.274004 | -0.273267 | 2.7e-03 |
+| sky130 `x13` `pfet_01v8` 1/0.15 | (0.6, -1.2, 1.0) | `cgd` | -0.805154 | -0.803555 | 2.0e-03 |
+| sky130 `x13` `pfet_01v8` 1/0.15 | (0.6, -1.2, 1.0) | `cgb` | -0.312203 | -0.313802 | 5.1e-03 |
+| sky130 `x13` `pfet_01v8` 1/0.15 | (0.6, -1.2, 1.0) | `csd` | 0.378545 | 0.376194 | 6.2e-03 |
+| sky130 `x13` `pfet_01v8` 1/0.15 | (0.6, -1.2, 1.0) | `csb` | -0.209026 | -0.206675 | 1.1e-02 |
+| sky130 `x13` `pfet_01v8` 1/0.15 | (0.6, -1.2, 1.0) | `cbd` | -0.452444 | -0.450955 | 3.3e-03 |
+| sky130 `x13` `pfet_01v8` 1/0.15 | (0.6, -1.2, 1.0) | `cbb` | 0.795233 | 0.793744 | 1.9e-03 |
+| sky130 `x23` `nfet_01v8` 4/0.5 nf=4 | (0.6, 0.9, -0.5) | `cdb` | -1.313266 | -1.311282 | 1.5e-03 |
+| sky130 `x25` `nfet_01v8` 4/0.5 nf=4 | (1.8, 1.8, -0.9) | `cdb` | -1.001126 | -0.999981 | 1.1e-03 |
+| gf180mcu `x20` `nfet_06v0` 10/0.7 | (-0.6, 1.2, -1.0) | `cdb` | -4.857489 | -4.850227 | 1.5e-03 |
+| gf180mcu `x20` `nfet_06v0` 10/0.7 | (-0.6, 1.2, -1.0) | `cgd` | -11.184153 | -11.163039 | 1.9e-03 |
+| gf180mcu `x20` `nfet_06v0` 10/0.7 | (-0.6, 1.2, -1.0) | `cgb` | -0.987105 | -1.008219 | 2.1e-02 |
+| gf180mcu `x20` `nfet_06v0` 10/0.7 | (-0.6, 1.2, -1.0) | `csd` | 4.273214 | 4.250499 | 5.3e-03 |
+| gf180mcu `x20` `nfet_06v0` 10/0.7 | (-0.6, 1.2, -1.0) | `csb` | -4.010714 | -3.987999 | 5.7e-03 |
+| gf180mcu `x20` `nfet_06v0` 10/0.7 | (-0.6, 1.2, -1.0) | `cbd` | -5.898965 | -5.890102 | 1.5e-03 |
 
 ### What the oracle settled for the drain current (ngspice-47, 2026-12-16)
 

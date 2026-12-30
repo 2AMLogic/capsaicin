@@ -1,0 +1,758 @@
+//! The capacitance a conducting wrapper shows at its four ports: the
+//! intrinsic device, its overlap and junction capacitances and its
+//! conductances on the substrate-resistance network, reduced to drain, gate,
+//! source and body.
+//!
+//! The network is the one `Dc::evaluate` solves for (`docs/bsim4.md`): `rbpb`
+//! from the intrinsic body to the body port and, on each side, a junction
+//! node between `rbsb` or `rbdb` and `rbps` or `rbpd`. The assembly here is
+//! test code; the block that stamps it into a circuit is #122.
+
+use super::*;
+
+const D: usize = 0;
+const G: usize = 1;
+const S: usize = 2;
+const B: usize = 3;
+/// The intrinsic body, and the body sides of the source and drain junctions.
+/// Without the network the three are the body port.
+const BI: usize = 4;
+const SB: usize = 5;
+const DB: usize = 6;
+const NODES: usize = 7;
+
+/// The drain, gate and body voltages of the seven points of each wrapper, in
+/// the n-channel frame: `CONDUCTING_B` of `update_ac.py`.
+const BIASES: [[f64; 3]; 7] = [
+    [0.05, 1.2, -0.001],
+    [0.6, 0.9, -0.5],
+    [1.8, 1.2, -0.001],
+    [1.8, 1.8, -0.9],
+    [1.2, 0.5, -0.001],
+    [-0.6, 1.2, -1.0],
+    [-1.2, 1.8, -1.5],
+];
+/// The body step of the charge decks to each side, `BODY_STEP` there.
+const BODY_STEP: f64 = 1e-4;
+
+/// A wrapper call: cell, sign, parameters and the release of its card.
+type Cell = (&'static str, f64, &'static str, Release);
+
+/// What one PDK's pair of decks holds, and what the comparison must find.
+struct Corpus {
+    pdk: &'static str,
+    libraries: &'static [&'static str],
+    cells: [Cell; 4],
+    /// The port entries, by device number, that miss the raw AC response and
+    /// are held to the adjusted reference (`docs/bsim4.md`).
+    exceptions: &'static [(usize, &'static str)],
+    /// The number of entries that miss without the substrate network.
+    network_needed: usize,
+}
+
+const CORPORA: [Corpus; 2] = [
+    Corpus {
+        pdk: "sky130",
+        libraries: &[r#".lib "$CAPSAICIN_PDK_SKY130/models/sky130.lib.spice" tt"#],
+        cells: [
+            (
+                "sky130_fd_pr__nfet_01v8",
+                1.0,
+                "w=1 l=0.15",
+                Release::Bsim45,
+            ),
+            (
+                "sky130_fd_pr__pfet_01v8",
+                -1.0,
+                "w=1 l=0.15",
+                Release::Bsim45,
+            ),
+            (
+                "sky130_fd_pr__nfet_g5v0d10v5",
+                1.0,
+                "w=10 l=2",
+                Release::Bsim45,
+            ),
+            (
+                "sky130_fd_pr__nfet_01v8",
+                1.0,
+                "w=4 l=0.5 nf=4",
+                Release::Bsim45,
+            ),
+        ],
+        exceptions: &[
+            (6, "cdb"),
+            (6, "cgb"),
+            (6, "csd"),
+            (6, "csb"),
+            (6, "cbd"),
+            (6, "cbb"),
+            (7, "cdb"),
+            (7, "cgb"),
+            (7, "csd"),
+            (7, "csb"),
+            (7, "cbd"),
+            (7, "cbb"),
+            (13, "cdb"),
+            (13, "cgd"),
+            (13, "cgb"),
+            (13, "csd"),
+            (13, "csb"),
+            (13, "cbd"),
+            (13, "cbb"),
+            (23, "cdb"),
+            (25, "cdb"),
+        ],
+        network_needed: 63,
+    },
+    Corpus {
+        pdk: "gf180mcu",
+        libraries: &[
+            r#".include "$CAPSAICIN_PDK_GF180MCU/design.spice""#,
+            r#".lib "$CAPSAICIN_PDK_GF180MCU/sm141064.spice" typical"#,
+        ],
+        cells: [
+            ("nfet_03v3", 1.0, "w=10u l=0.28u", Release::Bsim45),
+            ("pfet_03v3", -1.0, "w=10u l=0.28u", Release::Bsim45),
+            ("nfet_06v0", 1.0, "w=10u l=0.7u", Release::Bsim45),
+            ("pfet_06v0", -1.0, "w=4u l=0.5u", Release::Bsim46),
+        ],
+        exceptions: &[
+            (20, "cdb"),
+            (20, "cgd"),
+            (20, "cgb"),
+            (20, "csd"),
+            (20, "csb"),
+            (20, "cbd"),
+        ],
+        network_needed: 0,
+    },
+];
+
+impl Corpus {
+    /// The 28 points by device number: the cell and `vd`, `vg`, `vb` at the
+    /// ports.
+    fn points(&self) -> impl Iterator<Item = (usize, Cell, [f64; 3])> + '_ {
+        self.cells
+            .iter()
+            .flat_map(|&cell| BIASES.map(|bias| (cell, bias.map(|v| cell.1 * v))))
+            .enumerate()
+            .map(|(k, (cell, bias))| (k + 1, cell, bias))
+    }
+
+    /// The lines of the AC deck: four excited copies of every point.
+    fn ac_deck(&self) -> Vec<String> {
+        let mut lines = vec![
+            format!(
+                "* Capacitance of conducting pinned {} wrappers by AC analysis at 1 MHz.",
+                self.pdk
+            ),
+            "* reltol: 1e-3".into(),
+            "* C[i][j] = -imag(i(v<i>_<device><j>)) / (2 pi f), the source of terminal j excited."
+                .into(),
+        ];
+        lines.extend(self.libraries.iter().map(|l| l.to_string()));
+        lines.push(".temp 27".into());
+        for (n, (cell, _, call, _), [vd, vg, vb]) in self.points() {
+            lines.push(format!("* device x{n} {cell} {vd} {vg} {vb}"));
+            for j in ["d", "g", "s", "b"] {
+                lines.push(format!(
+                    "x{n}{j} d{n}{j} g{n}{j} s{n}{j} b{n}{j} {cell} {call}"
+                ));
+                for (i, v) in [("d", vd), ("g", vg), ("s", 0.0), ("b", vb)] {
+                    let ac = u8::from(i == j);
+                    lines.push(format!("v{i}{n}{j} {i}{n}{j} 0 {v} ac {ac}"));
+                }
+            }
+        }
+        lines.push(".end".into());
+        lines
+    }
+
+    /// The lines of the charge deck: every point at three body biases.
+    fn charge_deck(&self) -> Vec<String> {
+        let mut lines = vec![
+            format!(
+                "* Charges of the conducting {} wrappers at three body biases.",
+                self.pdk
+            ),
+            "* reltol: 1e-3".into(),
+        ];
+        lines.extend(self.libraries.iter().map(|l| l.to_string()));
+        lines.push(".temp 27".into());
+        for (n, (cell, sign, call, _), [vd, vg, vb]) in self.points() {
+            for (suffix, step) in [("l", -BODY_STEP), ("m", 0.0), ("h", BODY_STEP)] {
+                let node = format!("{n}{suffix}");
+                lines.push(format!(
+                    "x{node} d{node} g{node} s{node} b{node} {cell} {call}"
+                ));
+                for (i, v) in [("d", vd), ("g", vg), ("s", 0.0), ("b", vb + sign * step)] {
+                    lines.push(format!("v{i}{node} {i}{node} 0 {v}"));
+                }
+            }
+        }
+        lines.push(".end".into());
+        lines
+    }
+
+    /// The observables of the AC reference.
+    fn ac_keys(&self) -> Vec<(String, String)> {
+        let mut keys = Vec::new();
+        for (n, ..) in self.points() {
+            for i in ["d", "g", "s", "b"] {
+                for j in ["d", "g", "s", "b"] {
+                    keys.push((format!("x{n}"), format!("c{i}{j}")));
+                }
+            }
+        }
+        keys
+    }
+
+    /// The observables of the charge reference.
+    fn charge_keys(&self) -> Vec<(String, String)> {
+        let mut keys = Vec::new();
+        for (n, ..) in self.points() {
+            for suffix in ["l", "m", "h"] {
+                let name = format!("x{n}{suffix}");
+                for kind in ["qd", "qg", "qs", "qb", "vbs"] {
+                    keys.push((name.clone(), kind.to_string()));
+                }
+                if suffix == "m" {
+                    for i in ["d", "g", "b", "s"] {
+                        for j in ["d", "g", "b"] {
+                            keys.push((name.clone(), format!("c{i}{j}")));
+                        }
+                    }
+                }
+            }
+        }
+        keys
+    }
+}
+
+/// The deck holds exactly these lines, numbers compared by value.
+fn assert_deck(name: &str, source: &str, want: &[String]) {
+    let same = |a: &str, b: &str| {
+        a == b
+            || matches!(
+                (parse_signed_number(a), parse_signed_number(b)),
+                (Some(a), Some(b)) if (a - b).abs() < 1e-12
+            )
+    };
+    let got: Vec<&str> = source.lines().collect();
+    for (number, (got, want)) in got.iter().zip(want).enumerate() {
+        let (a, b): (Vec<_>, Vec<_>) = (
+            got.split_whitespace().collect(),
+            want.split_whitespace().collect(),
+        );
+        assert!(
+            a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| same(a, b)),
+            "{name}: line {}: `{got}`, expected `{want}`",
+            number + 1
+        );
+    }
+    assert_eq!(got.len(), want.len(), "{name}: number of lines");
+}
+
+/// The reference holds each of these observables once and no other.
+fn assert_keys(name: &str, rows: &[(String, String, f64)], mut want: Vec<(String, String)>) {
+    let mut got: Vec<_> = rows
+        .iter()
+        .map(|(n, k, _)| (n.clone(), k.clone()))
+        .collect();
+    got.sort();
+    want.sort();
+    assert_eq!(got, want, "{name}: observables of the reference");
+}
+
+/// The relative error of the metric of `docs/models.md`: none when both are
+/// at or below the floor.
+fn error(got: f64, want: f64, floor: f64) -> f64 {
+    if got.abs() <= floor && want.abs() <= floor {
+        return 0.0;
+    }
+    (got - want).abs() / got.abs().max(want.abs()).max(floor)
+}
+
+/// Hold `got` to `want` by that metric.
+fn hold(what: &str, got: f64, want: f64, floor: f64, rtol: f64) {
+    let error = error(got, want, floor);
+    if std::env::var_os("CAPSAICIN_BSIM4_REPORT").is_some() {
+        eprintln!("{what} error {error:.3e} (here {got:.9e}, oracle {want:.9e})");
+    }
+    assert!(
+        error <= rtol,
+        "{what} = {got:.9e}, oracle {want:.9e}, error {error:.2e} > {rtol:.0e}"
+    );
+}
+
+type Matrix = [[f64; 4]; 4];
+type Admittance = [[f64; NODES]; NODES];
+
+/// Solve `a x = rhs` by elimination with partial pivoting.
+fn solve<const N: usize>(mut a: [[f64; N]; N], mut rhs: [f64; N]) -> [f64; N] {
+    for k in 0..N {
+        let pivot = (k..N)
+            .max_by(|&i, &j| a[i][k].abs().total_cmp(&a[j][k].abs()))
+            .unwrap();
+        a.swap(k, pivot);
+        rhs.swap(k, pivot);
+        assert!(a[k][k] != 0.0, "a singular network");
+        let row = a[k];
+        for i in k + 1..N {
+            let factor = a[i][k] / row[k];
+            for (value, above) in a[i].iter_mut().zip(row).skip(k) {
+                *value -= factor * above;
+            }
+            rhs[i] -= factor * rhs[k];
+        }
+    }
+    let mut x = [0.0; N];
+    for k in (0..N).rev() {
+        let known: f64 = (k + 1..N).map(|j| a[k][j] * x[j]).sum();
+        x[k] = (rhs[k] - known) / a[k][k];
+    }
+    x
+}
+
+/// Stamp a two-terminal admittance part between `a` and `b`.
+fn between(y: &mut Admittance, a: usize, b: usize, value: f64) {
+    y[a][a] += value;
+    y[b][b] += value;
+    y[a][b] -= value;
+    y[b][a] -= value;
+}
+
+struct Network {
+    /// The card without its network: the intrinsic device.
+    intrinsic: Dc,
+    inst: Instance,
+    /// `type` of the card: 1 for n-channel, -1 for p-channel.
+    sign: f64,
+    /// The conductances of `rbpb`, `rbsb`, `rbps`, `rbdb` and `rbpd`.
+    resistors: Option<[f64; 5]>,
+    /// The port voltages against the source port.
+    ports: [f64; 4],
+    /// The voltages of all the nodes against the source port.
+    v: [f64; NODES],
+}
+
+impl Network {
+    fn new(fet: &Resolved, checked: &HashMap<String, [f64; 3]>, bias: [f64; 3]) -> Self {
+        let p = &fet.params;
+        assert!(p.rbodymod == 0 || p.rbodymod == 1, "a scalable network");
+        assert!(p.rdsmod == 0, "an unmodelled resistance");
+        let conductance = |r: f64| 1.0 / r.max(1e-3) + p.gbmin;
+        let resistors =
+            (p.rbodymod == 1).then(|| [p.rbpb, p.rbsb, p.rbps, p.rbdb, p.rbpd].map(conductance));
+        let mut bare = Resolved {
+            params: p.clone(),
+            polarity: fet.polarity,
+            instance: fet.instance.clone(),
+            oracle: fet.oracle.clone(),
+            model: fet.model.clone(),
+            series: [None, None, None, None],
+            ports: Vec::new(),
+            nodes: fet.nodes.clone(),
+            rest: Vec::new(),
+        };
+        assert!(bare.params.set("rbodymod", 0.0));
+        let [vd, vg, vb] = bias;
+        let mut network = Network {
+            intrinsic: dc_for_device(&bare, checked),
+            inst: bare.instance,
+            sign: if fet.polarity == Polarity::Nmos {
+                1.0
+            } else {
+                -1.0
+            },
+            resistors,
+            ports: [vd, vg, 0.0, vb],
+            v: [vd, vg, 0.0, vb, vb, vb, vb],
+        };
+        network.settle();
+        network
+    }
+
+    /// The current into the physical drain from the channel.
+    fn channel(&self, vds: f64, vgs: f64, vbs: f64) -> (f64, f64) {
+        let point = self.intrinsic.evaluate(&self.inst, vds, vgs, vbs).unwrap();
+        (point.id, point.isub)
+    }
+
+    /// The current leaving each node into the device, apart from the
+    /// junctions: the channel, and the substrate current, which enters at the
+    /// operating drain and leaves at the body.
+    fn currents(&self, [vds, vgs, vbs]: [f64; 3]) -> [f64; 4] {
+        let (id, isub) = self.channel(vds, vgs, vbs);
+        let point = self.intrinsic.evaluate(&self.inst, vds, vgs, vbs).unwrap();
+        let drain = if self.sign * vds >= 0.0 { D } else { S };
+        let mut into = [0.0; 4];
+        into[D] += id;
+        into[S] -= id;
+        into[drain] += self.sign * isub;
+        into[B] -= self.sign * isub;
+        // The leakage stays with its physical terminal.
+        for (terminal, leakage) in [(D, point.igidl), (S, point.igisl)] {
+            into[terminal] += self.sign * leakage;
+            into[B] -= self.sign * leakage;
+        }
+        into
+    }
+
+    /// The junction current from the body side into its terminal, and its
+    /// conductance: side 0 is the source junction, 1 the drain junction.
+    fn junction(&self, side: usize, voltage: f64) -> (f64, f64) {
+        let vds = self.v[D];
+        let vbs = if side == 0 { voltage } else { voltage + vds };
+        let point = self
+            .intrinsic
+            .evaluate(&self.inst, vds, self.v[G], vbs)
+            .unwrap();
+        let (current, conductance) = if side == 0 {
+            (point.ibs, point.gbs)
+        } else {
+            (point.ibd, point.gbd)
+        };
+        (self.sign * current, conductance)
+    }
+
+    /// The internal node voltages at DC.
+    fn settle(&mut self) {
+        let Some([rbpb, rbsb, rbps, rbdb, rbpd]) = self.resistors else {
+            return;
+        };
+        for _ in 0..50 {
+            let mut y = [[0.0; NODES]; NODES];
+            between(&mut y, BI, B, rbpb);
+            between(&mut y, SB, B, rbsb);
+            between(&mut y, SB, BI, rbps);
+            between(&mut y, DB, B, rbdb);
+            between(&mut y, DB, BI, rbpd);
+            let mut residual =
+                [BI, SB, DB].map(|i| (0..NODES).map(|j| y[i][j] * self.v[j]).sum::<f64>());
+            let at = [self.v[D], self.v[G], self.v[BI]];
+            residual[0] += self.currents(at)[B];
+            let mut jacobian = [BI, SB, DB].map(|i| [y[i][BI], y[i][SB], y[i][DB]]);
+            for (side, node, terminal) in [(0, SB, S), (1, DB, D)] {
+                let (current, conductance) = self.junction(side, self.v[node] - self.v[terminal]);
+                residual[node - BI] += current;
+                jacobian[node - BI][node - BI] += conductance;
+            }
+            let step = solve(jacobian, residual);
+            for (node, step) in [BI, SB, DB].into_iter().zip(step) {
+                self.v[node] -= step;
+            }
+            if step.iter().all(|s| s.abs() < 1e-12) {
+                return;
+            }
+        }
+        panic!("the substrate network did not settle");
+    }
+
+    /// The intrinsic biases `vds`, `vgs`, `vbs`.
+    fn biases(&self) -> [f64; 3] {
+        let body = if self.resistors.is_some() {
+            self.v[BI]
+        } else {
+            self.ports[B]
+        };
+        [self.v[D], self.v[G], body]
+    }
+
+    /// `Im(Y) / (2 pi f)` at the four ports, with `intrinsic` as the
+    /// capacitance matrix of the MOSFET.
+    fn capacitance(&self, intrinsic: Matrix, frequency: f64) -> Matrix {
+        let omega = 2.0 * std::f64::consts::PI * frequency;
+        let [vds, vgs, vbs] = self.biases();
+        let mut g = [[0.0; NODES]; NODES];
+        let mut c = [[0.0; NODES]; NODES];
+        // Without the network the three internal nodes are the body port.
+        let [bi, sb, db] = if self.resistors.is_some() {
+            [BI, SB, DB]
+        } else {
+            [B; 3]
+        };
+        if let Some([rbpb, rbsb, rbps, rbdb, rbpd]) = self.resistors {
+            between(&mut g, BI, B, rbpb);
+            between(&mut g, SB, B, rbsb);
+            between(&mut g, SB, BI, rbps);
+            between(&mut g, DB, B, rbdb);
+            between(&mut g, DB, BI, rbpd);
+        }
+        // The conductances of the channel, the substrate current and the
+        // leakage, by central differences in the three controlling voltages.
+        let h = 1e-6;
+        for (k, control) in [D, G, bi].into_iter().enumerate() {
+            let mut up = [vds, vgs, vbs];
+            let mut down = up;
+            up[k] += h;
+            down[k] -= h;
+            let (up, down) = (self.currents(up), self.currents(down));
+            for (terminal, row) in [D, G, S, bi].into_iter().enumerate() {
+                let slope = (up[terminal] - down[terminal]) / (2.0 * h);
+                g[row][control] += slope;
+                g[row][S] -= slope;
+            }
+        }
+        let overlap = self
+            .intrinsic
+            .overlap_charges(&self.inst, vds, vgs, vbs)
+            .unwrap();
+        let terminals = [D, G, S, bi];
+        for (i, &row) in terminals.iter().enumerate() {
+            for (j, &column) in terminals.iter().enumerate() {
+                c[row][column] += intrinsic[i][j] + overlap.capacitance[i][j];
+            }
+        }
+        for (side, node, terminal) in [(0, sb, S), (1, db, D)] {
+            let voltage =
+                self.v[if self.resistors.is_some() { node } else { B }] - self.v[terminal];
+            let junction = self
+                .intrinsic
+                .junction_charges(
+                    &self.inst,
+                    vds,
+                    vgs,
+                    if side == 0 { voltage } else { voltage + vds },
+                )
+                .unwrap()[side];
+            between(&mut c, node, terminal, junction.capacitance);
+            between(&mut g, node, terminal, self.junction(side, voltage).1);
+        }
+        // Excite one port at a time: solve the internal nodes, as the real
+        // system of twice the size, and read the port currents.
+        let mut port = [[0.0; 4]; 4];
+        for j in 0..4 {
+            let mut v = [[0.0; NODES]; 2];
+            v[0][j] = 1.0;
+            if self.resistors.is_some() {
+                let mut a = [[0.0; 6]; 6];
+                let mut rhs = [0.0; 6];
+                for (row, i) in [BI, SB, DB].into_iter().enumerate() {
+                    for (column, k) in [BI, SB, DB].into_iter().enumerate() {
+                        a[row][column] = g[i][k];
+                        a[row][column + 3] = -omega * c[i][k];
+                        a[row + 3][column] = omega * c[i][k];
+                        a[row + 3][column + 3] = g[i][k];
+                    }
+                    rhs[row] = -g[i][j];
+                    rhs[row + 3] = -omega * c[i][j];
+                }
+                let x = solve(a, rhs);
+                v[0][BI..].copy_from_slice(&x[..3]);
+                v[1][BI..].copy_from_slice(&x[3..]);
+            }
+            for i in 0..4 {
+                let imaginary: f64 = (0..NODES)
+                    .map(|k| omega * c[i][k] * v[0][k] + g[i][k] * v[1][k])
+                    .sum();
+                port[i][j] = imaginary / omega;
+            }
+        }
+        port
+    }
+}
+
+/// Every entry of the port matrix and of the intrinsic matrix, with the
+/// wrapper conducting. The port reference is the raw AC response, except for
+/// the entries of a 4.5 card where the printed body column of the oracle is
+/// not the derivative of its own charges (`docs/bsim4.md`). There the
+/// printed values must explain the raw response through the same network, and
+/// the response with the derivative is what this code is held to.
+#[test]
+fn a_conducting_pinned_wrapper_matches_the_oracle_at_its_ports() {
+    let directory = decks_dir().join("charge_ac");
+    let mut loaded = Libraries::new();
+    for corpus in &CORPORA {
+        let name = format!("conducting_{}", corpus.pdk);
+        let path = directory.join(format!("{name}.sp"));
+        let charge_name = format!("{name}_charge");
+        // The inventory needs no PDK.
+        let source = fs::read_to_string(&path).unwrap();
+        assert_deck(&name, &source, &corpus.ac_deck());
+        let charge_path = directory.join(format!("{charge_name}.sp"));
+        let charge_source = fs::read_to_string(&charge_path).unwrap();
+        assert_deck(&charge_name, &charge_source, &corpus.charge_deck());
+        let reference = path.with_extension("expected");
+        let text = expected_text(&reference);
+        let rtol = tolerance(&reference, &text);
+        let rows = expected(&text);
+        assert_keys(&name, &rows, corpus.ac_keys());
+        let charge_reference = charge_path.with_extension("expected");
+        let charge_rows = expected(&expected_text(&charge_reference));
+        assert_keys(&charge_name, &charge_rows, corpus.charge_keys());
+        let circuit = parse(&path);
+        let Some(library) = load_library(&circuit, &name, &mut loaded) else {
+            assert!(!require_pdk(), "{name} requires its pinned PDK");
+            eprintln!("skipping {name}: its PDK is not set");
+            continue;
+        };
+        let library = Some(library);
+        let value = oracle_values(&rows, &name);
+        let charge = oracle_values(&charge_rows, &charge_name);
+        let checked = checked_geometries(&circuit, &resolve_deck(&circuit, library, &name));
+        let mut exceptions = Vec::new();
+        let mut network_needed = 0;
+        for (point, (.., release), bias) in corpus.points() {
+            let device = &format!("x{point}");
+            let number = &device[1..];
+            let first = circuit
+                .devices
+                .iter()
+                .find(|d| d.name[1..] == format!("{number}d"))
+                .unwrap_or_else(|| panic!("{name}: no copy of {device}"));
+            let [found] = <[Resolved; 1]>::try_from(resolve(&circuit, library, &name, first))
+                .unwrap_or_else(|_| panic!("{name}: {device} holds more than one MOSFET"));
+            for wired in found.series.iter().flatten() {
+                let ohms = wired
+                    .ohms_at(circuit.temp, &|_: &str| 0.0)
+                    .unwrap_or_else(|e| panic!("{name}: {device}: {e}"));
+                assert!(ohms == 0.0, "{name}: {device} has {ohms} ohm on a terminal");
+            }
+            assert_eq!(found.params.release, release, "{name}: {device}");
+            let mut network = Network::new(&found, &checked, bias);
+            let sign = network.sign;
+            let [vds, vgs, vbs] = network.biases();
+            let terminals = network
+                .intrinsic
+                .terminal_charges(&network.inst, vds, vgs, vbs)
+                .unwrap();
+            let reverse = sign * vds < 0.0;
+
+            // The intrinsic charges and matrix. The oracle prints the
+            // operating frame: below zero drain bias `d` and `s` exchange.
+            let physical = |t: u8| match t {
+                b'd' if reverse => S,
+                b's' if reverse => D,
+                b'd' => D,
+                b'g' => G,
+                b's' => S,
+                _ => B,
+            };
+            let middle = format!("{device}m");
+            let at_step = |suffix: &str, q: &str| charge(&format!("{device}{suffix}"), q);
+            // The step of the intrinsic body, as the oracle solved it: the
+            // substrate network keeps it from the step at the port.
+            let step = at_step("h", "vbs") - at_step("l", "vbs");
+            assert!(
+                (step / (2.0 * BODY_STEP) - 1.0).abs() < 1e-2,
+                "{name}: {device}: a body step of {step:e} V"
+            );
+            // The printed body column less the derivative of the charges.
+            let mut difference = [[0.0; 4]; 4];
+            let mut derivative = [0.0; 4];
+            for (row, i) in (*b"dgsb").into_iter().enumerate() {
+                let q = format!("q{}", i as char);
+                let observable = terminal_observable(&terminals, &q, sign, reverse);
+                hold(
+                    &format!("{charge_name} @{device}[{q}]"),
+                    observable.0,
+                    charge(&middle, &q),
+                    observable.1,
+                    rtol,
+                );
+                for j in *b"dgb" {
+                    let column = format!("c{}{}", i as char, j as char);
+                    let (got, floor) = terminal_observable(&terminals, &column, sign, reverse);
+                    let want = if j == b'b' {
+                        derivative[row] = (at_step("h", &q) - at_step("l", &q)) / step;
+                        derivative[row]
+                    } else {
+                        charge(&middle, &column)
+                    };
+                    let what = format!("{charge_name} @{device}[{column}]");
+                    hold(&what, got, want, floor, rtol);
+                }
+                // The source column closes the row on the other three.
+                let (got, floor) =
+                    terminal_observable(&terminals, &format!("c{}s", i as char), sign, reverse);
+                let closed = -derivative[row]
+                    - (*b"dg")
+                        .map(|j| {
+                            let column = format!("c{}{}", i as char, j as char);
+                            // `csd` and `csg` are printed, `css` is not.
+                            charge(&middle, &column)
+                        })
+                        .iter()
+                        .sum::<f64>();
+                let what = format!("{charge_name} @{device}[c{}s]", i as char);
+                hold(&what, got, closed, floor, rtol);
+            }
+            for (row, i) in (*b"dgb").into_iter().enumerate() {
+                let row = [0, 1, 3][row];
+                let printed = charge(&middle, &format!("c{}b", i as char));
+                difference[physical(i)][B] = printed - derivative[row];
+            }
+            // The rows of the device sum to zero, and so do the columns.
+            let source_row = physical(b's');
+            difference[source_row][B] =
+                -(difference[physical(b'd')][B] + difference[G][B] + difference[B][B]);
+            for row in &mut difference {
+                row[physical(b's')] = -row[B];
+            }
+
+            let ours = network.capacitance(terminals.capacitance, 1e6);
+            let mut printed = terminals.capacitance;
+            for (row, add) in printed.iter_mut().zip(difference) {
+                for (value, add) in row.iter_mut().zip(add) {
+                    *value += add;
+                }
+            }
+            let printed = network.capacitance(printed, 1e6);
+            // The control: the same device with every internal node at the
+            // body port.
+            let resistors = network.resistors.take();
+            let without = network.capacitance(terminals.capacitance, 1e6);
+            network.resistors = resistors;
+            for i in 0..4 {
+                for j in 0..4 {
+                    let entry = format!("c{}{}", b"dgsb"[i] as char, b"dgsb"[j] as char);
+                    let raw = value(device, &entry);
+                    let misses = |got: f64| error(got, raw, CAPACITANCE_FLOOR) > rtol;
+                    let what = format!("{name} @{device}[{entry}]");
+                    let listed_entry = corpus
+                        .exceptions
+                        .iter()
+                        .any(|&(n, e)| n == point && e == entry);
+                    network_needed += usize::from(!listed_entry && misses(without[i][j]));
+                    if !listed_entry {
+                        hold(&what, ours[i][j], raw, CAPACITANCE_FLOOR, rtol);
+                        continue;
+                    }
+                    assert!(misses(ours[i][j]), "{what}: a stale exception");
+                    assert_eq!(found.params.release, Release::Bsim45, "{what}");
+                    assert!(j == B || j == physical(b's'), "{what}: its column");
+                    // The printed values explain the raw response, and this
+                    // code meets the response with the derivative.
+                    let explains = format!("{what}, from the printed values");
+                    hold(&explains, printed[i][j], raw, CAPACITANCE_FLOOR, rtol);
+                    let adjusted = raw - (printed[i][j] - ours[i][j]);
+                    let what = format!("{what}, adjusted");
+                    hold(&what, ours[i][j], adjusted, CAPACITANCE_FLOOR, rtol);
+                    exceptions.push((point, entry.clone()));
+                    if std::env::var_os("CAPSAICIN_BSIM4_REPORT").is_some() {
+                        eprintln!(
+                            "exception {name} {device} {entry} raw {:.6} adjusted {:.6} residual {:.1e}",
+                            raw * 1e15,
+                            adjusted * 1e15,
+                            error(ours[i][j], raw, CAPACITANCE_FLOOR)
+                        );
+                    }
+                }
+            }
+        }
+        // Every listed entry was met, each once.
+        let listed: Vec<_> = corpus
+            .exceptions
+            .iter()
+            .map(|&(n, e)| (n, e.to_string()))
+            .collect();
+        exceptions.sort();
+        let mut sorted = listed;
+        sorted.sort();
+        assert_eq!(exceptions, sorted, "{name}");
+        // The entries that hold only with the network: without it they miss.
+        assert_eq!(network_needed, corpus.network_needed, "{name}");
+    }
+}
