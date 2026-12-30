@@ -148,6 +148,15 @@ pub struct OperatingPoint {
     pub weff: f64,
 }
 
+/// The elements of the gate network of `rgatemod = 3` ([`Dc::gate_network`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GateNetwork {
+    /// The electrode resistance, in ohms.
+    pub electrode: f64,
+    /// The channel-reflected conductance to the intrinsic gate, in siemens.
+    pub intrinsic: f64,
+}
+
 /// The analytic derivatives of a gate-induced leakage magnitude, in
 /// siemens, in the voltages of the equivalent n-channel device (`type`
 /// times the applied ones) relative to the physical source, in both
@@ -2429,6 +2438,50 @@ impl Dc {
         Ok(slopes)
     }
 
+    /// The two small-signal elements of the gate network of `rgatemod = 3`
+    /// (8.1) for the `m` devices together, at the applied terminal voltages:
+    /// the resistance of the electrode, from the gate terminal to the node
+    /// that holds the overlap and fringing capacitances, in ohms, and the
+    /// channel-reflected conductance from that node to the intrinsic gate,
+    /// in siemens. The network carries no direct current without gate
+    /// tunnelling, so it does not enter [`Dc::evaluate`]. Returns `None` for
+    /// a card with another `rgatemod`.
+    pub fn gate_network(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        vbs: f64,
+    ) -> Result<Option<GateNetwork>, Unsupported> {
+        let dc = self.for_current(inst)?;
+        if dc.params.rgatemod != 3 {
+            return Ok(None);
+        }
+        let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
+        let (d, g, b) = forward_biases(at.vds, at.vgs, at.vbs);
+        let op = dc.core_n::<true>(inst, Tangent::new(d, 1.0), g.into(), b.into(), None)?;
+        let p = &dc.params;
+        let size = dc.size(inst)?;
+        let electrode = p.rshg * (p.xgw + size.weffcj / (3.0 * p.ngcon))
+            / (p.ngcon * (inst.l + p.xl - p.xgl) * inst.nf * inst.m);
+        // `Ids / Vdseff`, and its limit at zero drain bias, where the
+        // velocity limit leaves the current alone.
+        let channel = if op.vdseff > 0.0 {
+            op.ids / op.vdseff
+        } else {
+            op.id_slope
+        };
+        let diffusion = inst.nf * op.ueff * op.charge_width * dc.vt() / op.leff;
+        let intrinsic = inst.m * p.xrcrg1 * (channel + p.xrcrg2 * diffusion);
+        if !(electrode > 0.0 && electrode.is_finite() && intrinsic > 0.0 && intrinsic.is_finite()) {
+            return Err(Unsupported("a non-positive or non-finite gate resistance"));
+        }
+        Ok(Some(GateNetwork {
+            electrode,
+            intrinsic,
+        }))
+    }
+
     /// The channel current into the external drain at the applied terminal
     /// voltages, with the sign convention and support limits of [`Dc::evaluate`].
     pub fn drain_current(
@@ -2991,6 +3044,7 @@ impl Dc {
             vdseff: vdseff.value,
             rds: rds.value,
             id: id.value,
+            ids: ids.value,
             id_slope: id.slope,
             isub: isub.value,
             isub_slope: isub.slope,
@@ -3124,6 +3178,9 @@ struct Core {
     vdseff: f64,
     rds: f64,
     id: f64,
+    /// The channel current before the source-end velocity limit, which the
+    /// channel-reflected gate resistance reads.
+    ids: f64,
     /// The current derivative along the seeded bias in the operating frame.
     id_slope: f64,
     isub: f64,
@@ -3251,6 +3308,61 @@ mod tests {
     /// A caller that stamps the resistances itself gets the DC solution of
     /// [`Dc::evaluate`]: at the internal nodes [`Dc::series_resistances`]
     /// drops carry, the bare evaluation returns the same current.
+    /// ngspice-47, `op` and `ac` at 1 GHz with the drain, source and body
+    /// held: a `level = 54 version = 4.5` card with `vth0=0.4 toxe=4e-9
+    /// toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.5 k2=0 rgatemod=3 rshg=1000
+    /// xgw=1e-6 ngcon=2 dwj=1e-8 xl=1e-8 xgl=5e-9 xrcrg2=2 vtl=2e5`, no
+    /// overlap, fringing or junction capacitance, `w=4u l=0.15u nf=4 m=3`.
+    /// `Re(1 / Ygg)` is the sum of the two resistances, and two values of
+    /// `xrcrg1`, 1.5 and 3, separate them.
+    #[test]
+    fn the_gate_network_of_rgatemod_3_is_the_oracles() {
+        let mut p = Params::default();
+        for (name, value) in [
+            ("version", 4.5),
+            ("vth0", 0.4),
+            ("toxe", 4e-9),
+            ("toxm", 4e-9),
+            ("toxp", 4e-9),
+            ("u0", 0.04),
+            ("k1", 0.5),
+            ("k2", 0.0),
+            ("rgatemod", 3.0),
+            ("rshg", 1000.0),
+            ("xgw", 1e-6),
+            ("ngcon", 2.0),
+            ("dwj", 1e-8),
+            ("xl", 1e-8),
+            ("xgl", 5e-9),
+            ("xrcrg1", 1.5),
+            ("xrcrg2", 2.0),
+            ("vtl", 2e5),
+        ] {
+            assert!(p.set(name, value), "{name}");
+        }
+        let dc = Dc::new(p.clone(), Polarity::Nmos, 27.0);
+        let inst = Instance {
+            w: 4e-6,
+            l: 0.15e-6,
+            nf: 4.0,
+            m: 3.0,
+            ..Instance::default()
+        };
+        // Forward, and in reverse at a reverse body bias.
+        for ([vds, vgs, vbs], conductance) in [
+            ([0.846, 1.949, 0.0], 0.016_070_195_376_461_7),
+            ([-0.846, 1.103, -0.505], 0.017_446_350_921_352_667),
+        ] {
+            let got = dc.gate_network(&inst, vds, vgs, vbs).unwrap().unwrap();
+            let electrode = 312.724_014_337_55;
+            assert!((got.electrode / electrode - 1.0).abs() < 1e-8, "{got:?}");
+            assert!((got.intrinsic / conductance - 1.0).abs() < 1e-8, "{got:?}");
+        }
+        assert!(p.set("rgatemod", 0.0));
+        let dc = Dc::new(p, Polarity::Nmos, 27.0);
+        assert_eq!(dc.gate_network(&inst, 0.846, 1.949, 0.0), Ok(None));
+    }
+
     #[test]
     fn resistances_stamped_outside_close_on_the_same_solution() {
         let dc = card(&[

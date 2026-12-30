@@ -443,7 +443,8 @@ the increment implements; each line is held to the oracle by
 | The other pinned sky130 devices | — | not held: `aM02W5p00L0p25` of `rf_nfet_01v8_lvt`, which declares no port but the gate and connects its pair between two internal nodes; `mcM04W5p00L0p15` of `rf_pfet_01v8`, which connects the bulk of its wrappers to a node of its own; and the extracted 20 V cells without a subcircuit, whose MOSFETs sit between internal nodes ("The pinned sky130 20 V devices"). The four other special devices the entry point loads (`special_nfet_pass`, `special_nfet_latch`, `special_pfet_pass` and `special_nfet_pass_flash`) are BSIM3 cards, `level = 49` and `version = 3.2`, outside this model | — |
 | Gate-induced drain and source leakage (GIDL/GISL): `agidl` to `egidl` and `agisl` to `egisl` with their `l`, `w` and `p` terms, on both releases and polarities, with terminal resistances and the substrate networks | 6 | yes, as the oracle forms it ("Gate-induced drain and source leakage" below) | `gate_leakage.sp` and its −40 °C and 125 °C copies (180 instances each) at `2e-4`; `leakage/gate_induced_leakage.sp` (40 instances) at `2e-4`; `pinned_leakage_sky130.sp` and `pinned_leakage_gf180mcu.sp` and their 125 °C copies at `1e-3` |
 | Source and drain junction currents and conductances: `diomod` 0, 1 and 2, the bottom, isolation-sidewall and gate-edge diodes, `permod` 0 and 1, breakdown, current limiting and trap-assisted tunnelling, solved with the terminal resistances and the substrate network | 10.1, 11, 12.5 | yes, as the oracle forms them (below, "The source and drain junction diodes") | `junction_diodes`, `junction_geometry`, `junction_tunneling` and `junction_resistances`, each on the 4.5 and `_46` lines at 27, 125 (`_temperature`) and −40 °C (`_cold`), at `2e-4`; the `junction_probes/` decks at `2e-4`; the `pinned_*_junctions` decks at `1e-3`. Floors `1e-13 A` and `1e-13 S`. Reproduce: `CAPSAICIN_BSIM4_DECK=junction cargo test -p capsaicin --test bsim4_oracle` |
-| Gate resistance, well proximity, NQS, noise, gate tunnelling | 8, 14, 4 | off on every card but the sky130 RF FETs (`rgatemod = 3`, no direct current: the intrinsic gate sits at the terminal); not needed | — |
+| Gate resistance of `rgatemod = 3` | 8.1 | yes, small signal only (`Dc::gate_network`); it carries no direct current, so the DC evaluation leaves the intrinsic gate at the terminal. The circuit block of #122 has to stamp it | "The RF wrappers at their ports" |
+| The other gate-resistance models, well proximity, NQS, noise, gate tunnelling | 8, 14, 4 | off on every card; not needed | — |
 | The substrate-resistance network (8.3.2), `rbodymod = 1`: `rbpb`, `rbps`, `rbpd`, `rbsb`, `rbdb` and `gbmin`, on a card of either polarity, with and without terminal resistances | 8.3 | yes, as the oracle forms it (below): the substrate current of one device lifts the intrinsic body across three parallel paths, and every observable is that of the card without the network at the lifted body bias; the body bias is the root of its equation, bracketed from the unloaded bias where the substrate current rises and then falls as the body rises | `body_resistance.sp` and its 125 °C and −40 °C copies hold 46 instances each at `2e-4` (largest error `3.1e-8`), with the body junctions conducting at a forward body bias of 0.5 V and in reverse operation at −0.5 V: one resistance lowered at a time, the floor at 1 mΩ with a zero and a negative value, the open side paths, `gbmin` shunting each resistance, a reverse and a forward body bias, a low drain bias, the gate off, a short and narrow device, fingers, `m = 3`, reverse operation, a stronger impact ionisation with a lift of 0.1 V, no impact ionisation, p-channel cards, the external, the diffusion and the internal resistances in series, a 4.6 card and the drain bias at 5 V. Each junction sits at its node of the network, where the oracle puts it, with the emission coefficient the oracle gives it; the junction current of each side node is part of the solve (`junction_probes/junction_drain_area.sp`, `body_resistance_junction.sp`). `body_resistance_peak.sp` and its 125 °C and −40 °C copies hold the root of the body equation beyond the stationary point of its residual on 19 instances each at `2e-4` (largest error `1.5e-5`): lifts of volts under a strong impact ionisation, a body lifted to forward of the source, a p-channel card, four fingers with `m = 3`, a wider network, fixed external contacts, the diffusion resistance, a 4.6 card and reverse operation (below) |
 | The scalable substrate-resistance network (8.3.2), `rbodymod = 2`: the prefactors `rbps0`, `rbpd0`, `rbpbx0`, `rbpby0`, `rbsbx0`, `rbsby0`, `rbdbx0` and `rbdby0` with the exponents `l`, `w` and `nf` of `Leff`, of the width of one finger and of the number of fingers, on a card of either polarity | 8.3 | yes, as the oracle forms it (below): each resistance scales with the effective dimensions of the instance, `rbpb`, `rbsb` and `rbdb` as two paths in parallel, and the card keeps one, three or five resistances by the prefactors it writes (the five need one prefactor of each contact); the network is solved like the one of `rbodymod = 1` | `2e-4` relative. `body_resistance_scalable.sp` and its 125 °C and −40 °C copies hold 174 instances each (largest error `3.1e-8` at `2e-4`), with the body junctions conducting at 0.5 V as on those decks: the one-, the three- and the five-resistance network, a contact written by one prefactor alone, by one of each pair and by the drain's alone, each resistance pair and each exponent moved at a time at a narrow, a long and a two-finger device, the effective dimensions with `lint`, `wint`, `xl` and `xw`, `gbmin` shunting and carrying a path, the classic resistances left out, a 4.6 card, a lift of a few hundredths of a volt with the external, the diffusion and the internal resistances in series, fingers, `m = 3`, reverse operation and p-channel cards. A negative prefactor and both paths of `rbpb` at zero leave the oracle without an operating point: `aborted/body_resistance_negative.sp` records it, and the core refuses the card (below) |
 | The substrate-resistance network on the pinned sky130 cards: every binned card sets `rbodymod = 1`, with 50 Ω resistances on the standard devices, 0.001 Ω to 1800 Ω on the 1.8 V RF FETs and `rbpb` of 140 Ω to 1000 Ω with 1e5 Ω contacts on the 5 V RF FETs | — | yes: the pinned decks take the substrate currents the network used to deny them | The pinned decks below, at drain biases to 16 V on the 16 V n-channel device and to 4.5 V where the 5 V RF card's substrate current peaks. The junction current of a forward body bias is part of the solve |
@@ -840,8 +841,9 @@ The decks:
 
 Not covered yet, and left to further increments of #121:
 
-- The two zero-bias port tuples of `nfet_20v0` (below) and the separate RF
-  paths.
+- The two zero-bias port tuples of `nfet_20v0` (below) and the RF cells that
+  hold more than one MOSFET or add resistors and capacitors around one
+  ("The RF wrappers at their ports").
   The catalogue tables below give the intrinsic and port inventories.
 - `capmod` 0 and 1 are refused. Values outside 0 to 2 reset to 2 on both
   release lines, through either `Params::set` or the public field.
@@ -967,9 +969,8 @@ Every requested tuple has a comparison but two, the zero-bias tuples of
 `nfet_20v0` at `leak` and `wafer`, −40 °C ("Zero bias at `leak` and
 `wafer`" below). They are unresolved, stay open on #121 and are not in the
 counts above; their 32 entries have a conditional check, 9 of them
-adjusted. The separate sky130 RF paths, including the `rgatemod = 3` gate
-network on `rf_nfet_01v8`, are not catalogue devices and also remain open
-on [#121](https://github.com/2AMLogic/capsaicin/issues/121).
+adjusted. The sky130 RF FETs are not catalogue devices; "The RF wrappers
+at their ports", below, covers their `rgatemod = 3` gate network.
 
 The AC deck uses four copies of each wrapper at the requested DC bias.
 It drives one physical port of each copy with a 1 V signal at 1 MHz and
@@ -1125,6 +1126,97 @@ rounds its bulk below zero.
 The port table of `nfet_20v0` at `wafer`, 125 °C takes points 170 to 182
 one at a time: the deck of that gate sweep among the others of its body
 level does not reach an operating point.
+
+#### The RF wrappers at their ports
+
+The sky130 RF FETs combine `rgatemod = 3`, `rdsmod = 1` and `rbodymod = 1`.
+`charge_ac/rf_sky130.sp` takes five calls at the seven biases of the next
+section, `tt` and 27 °C: 35 points, 10 of them in reverse.
+
+| Points | Core | `W` (µm) | `L` (µm) | `nf` | `m` |
+|---|---|---|---|---|---|
+| `x1` to `x7` | `rf_nfet_01v8_bM02` | 1.65 | 0.15 | 1 | 2 |
+| `x8` to `x14` | `rf_pfet_01v8_bM02` | 1.65 | 0.15 | 1 | 2 |
+| `x15` to `x21` | `rf_nfet_g5v0d10v5_bM04` | 3.01 | 0.50 | 1 | 4 |
+| `x22` to `x28` | `rf_nfet_01v8_lvt_bM04` | 1.65 | 0.15 | 1 | 4 |
+| `x29` to `x35` | `rf_nfet_01v8_bM02` | 1.65 | 0.18 | 2 | 1 |
+
+**The gate network** (`Dc::gate_network`). The gate port reaches a middle
+node through the electrode resistance, and the middle node reaches the
+intrinsic gate through the channel-reflected conductance (8.1):
+
+```text
+Rgeltd = rshg (xgw + Weffcj / (3 ngcon)) / (ngcon (L + xl - xgl) nf m)
+gcrg   = m xrcrg1 (Ids / Vdseff + xrcrg2 nf W ueff Coxeff kT / (q Leff))
+```
+
+ngspice-47 gives the two on a synthetic card to better than `1e-8`
+(`bsim4/dc.rs`, `the_gate_network_of_rgatemod_3_is_the_oracles`, which
+records the deck): the electrode length takes `xl`, and `Ids` is the current
+*before* the source-end velocity limit `vtl`, which the sky130 RF cards set.
+`W ueff Coxeff` is taken at the bias. The overlap and fringing capacitances
+sit at the middle node; the intrinsic capacitances, the channel and leakage
+conductances' gate control and the gate dependence of the external resistance
+sit at the intrinsic gate. No direct current crosses the network. Other
+values of `rgatemod` are not evaluated; no pinned card writes one.
+
+**Network and observations.** The four wrapper ports are driven one at a time
+as in the other AC decks. The reference records `C = Im(Y) / (2 pi f)` at
+1 MHz and both `C` and `G = Re(Y)` at 1 GHz, where the gate resistances show
+in the conductance: 48 entries per point, 1,680 in all. The DC solve finds
+the internal source, drain, body and junction nodes together, with no oracle
+voltage as an input. Each of the `m` devices has its own substrate network.
+
+**Intrinsic matrix.** `rf_sky130_charge.sp` solves each point at five body
+biases. The resistances move the intrinsic drain and gate with the body port,
+so the body column is `(ΔQi − CiD Δd − CiG Δg) / Δb`, as on the catalogue
+grid, taken at a step of `1e-4 V` and at half of it. Charges and all 16
+derivatives agree to `3.9e-7`; the intrinsic bias agrees to `1e-6`.
+
+**Result.** Each entry uses `1e-3` relative, with floors `1e-18 F` and
+`1e-14 S`. 1,675 entries match the raw AC response. Without the gate network
+804 of them miss, and without the substrate network 876 do. The other five
+are conductances of the gate row at 1 GHz, four orders of magnitude or more
+below the channel conductances, and pass the three checks of "The reference
+of an excepted entry": the printed intrinsic terms reproduce the raw entry,
+and this code meets the adjusted reference. The disagreement of the printed
+body column is small, so it is confirmed as on the catalogue grid: it exceeds
+eight times what halving the step moves, and the half step reproduces the
+propagated change to 10 %.
+
+| Point | Entry | Raw AC (S) | Adjusted reference (S) | Raw residual, relative |
+|---|---|---|---|---|
+| `x4` | `ggb` | −1.366685e-8 | −1.364892e-8 | 1.3e-3 |
+| `x11` | `ggd` | 8.872257e-10 | 8.885350e-10 | 1.5e-3 |
+| `x18` | `ggb` | −2.108076e-9 | −2.117651e-9 | 4.5e-3 |
+| `x30` | `ggd` | 1.019787e-10 | 1.001391e-10 | 1.8e-2 |
+| `x32` | `ggd` | 1.503065e-10 | 1.459117e-10 | 2.9e-2 |
+
+The body column of those points, in fF, printed / derivative of the charges,
+in the oracle's operating frame:
+
+| Point | `cdb` | `cgb` | `csb` | `cbb` |
+|---|---|---|---|---|
+| `x4` | -0.064458 / -0.064583 | -0.337159 / -0.337032 | -0.096582 / -0.096614 | 0.498199 / 0.498229 |
+| `x11` | -0.026120 / -0.026081 | -0.979115 / -0.979159 | -0.039070 / -0.039060 | 1.044304 / 1.044300 |
+| `x18` | -0.455431 / -0.455362 | -1.930551 / -1.930637 | -0.681913 / -0.681895 | 3.067895 / 3.067894 |
+| `x30` | -0.059844 / -0.059871 | -0.197711 / -0.197683 | -0.089522 / -0.089529 | 0.347077 / 0.347083 |
+| `x32` | -0.053150 / -0.053224 | -0.211922 / -0.211847 | -0.079647 / -0.079666 | 0.344719 / 0.344737 |
+
+Regenerate with `python3 -I capsaicin/tests/bsim4_decks/charge_ac/update_rf.py`
+with `CAPSAICIN_PDK_SKY130` set. `CAPSAICIN_BSIM4_REPORT=1` on
+`a_pinned_sky130_rf_wrapper` with `--nocapture` prints each excepted entry
+and its body column.
+
+**RF cells not held at their ports.** These cells need a network of several
+MOSFETs, or of resistors and capacitors around one, which this harness does
+not assemble. Their port comparison waits for a circuit solve,
+[#607](https://github.com/2AMLogic/capsaicin/issues/607): the `aF` cells, the
+`aM02`, `aM04` and `hcM04` cells that connect calls back to back, the `cM`
+and `mcM` cells, and `rf_nfet_20v0_nvt_withptap`. The calls they are made of
+are standard wrappers or the cores above, but that does not compare the
+cell. The other sizes and bins of the four cores, `rf_nfet_g5v0d10v5_bM02`
+and `_bM10`, the other corners and −40 and 125 °C have DC comparisons only.
 
 #### Conducting wrappers at their ports
 

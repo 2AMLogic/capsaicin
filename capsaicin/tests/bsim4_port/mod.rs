@@ -2,7 +2,8 @@
 //! intrinsic device, its overlap and junction capacitances and its
 //! conductances on the substrate-resistance network, reduced to drain, gate,
 //! source and body. A `_dss` wrapper adds the resistors on its drain and
-//! source and their junction diodes at the ports.
+//! source and their junction diodes at the ports. The sky130 RF FETs add the
+//! gate network of `rgatemod = 3`.
 //!
 //! The network is the one `Dc::evaluate` solves for (`docs/bsim4.md`): `rbpb`
 //! from the intrinsic body to the body port and, on each side, a junction
@@ -14,6 +15,7 @@ use capsaicin::diode;
 use capsaicin::newton::{Block, Charges};
 
 mod drift;
+mod rf;
 use drift::Drift;
 
 const D: usize = 0;
@@ -32,9 +34,14 @@ const SI: usize = 8;
 /// The node between a drift resistor and the MOSFET's diffusion resistance.
 /// Without a drift resistor it is the drain port.
 const D1: usize = 9;
-const NODES: usize = 10;
+/// The node behind the gate electrode resistance, which holds the overlap
+/// capacitances, and the intrinsic gate. Without the gate network of
+/// `rgatemod = 3` the two are the gate port.
+const GM: usize = 10;
+const GI: usize = 11;
+const NODES: usize = 12;
 /// The nodes that are not ports.
-const INTERNAL: [usize; 6] = [BI, SB, DB, DI, SI, D1];
+const INTERNAL: [usize; 8] = [BI, SB, DB, DI, SI, D1, GM, GI];
 
 /// The drain, gate and body voltages of the seven points of each wrapper, in
 /// the n-channel frame: `CONDUCTING_B` of `update_ac.py`.
@@ -539,6 +546,9 @@ pub(super) struct Network {
     drift: Option<Drift>,
     /// The card and instance whose external resistances depend on the bias.
     external: Option<(Dc, Instance)>,
+    /// The gate network of `rgatemod = 3`: the conductances of the electrode
+    /// and of the channel-reflected resistance.
+    gate: Option<(f64, f64)>,
     /// The voltages of all the nodes against the source port.
     v: [f64; NODES],
 }
@@ -598,7 +608,9 @@ impl Network {
             diodes: [0.0; 2],
             drift: None,
             external: None,
-            v: [vd, vg, 0.0, vb, vb, vb, vb, vd, 0.0, vd],
+            gate: None,
+            // No direct current crosses the gate network.
+            v: [vd, vg, 0.0, vb, vb, vb, vb, vd, 0.0, vd, vg, vg],
         };
         if series != (0.0, 0.0) {
             let (vds, vgs, _) = behind(
@@ -621,7 +633,8 @@ impl Network {
             return Ok(self.series);
         };
         let nodes = [self.node(SI), self.node(DI)].map(|n| v[n]);
-        let [source, drain] = card.series_resistances(inst, v[G], v[self.node(BI)], nodes)?;
+        let [source, drain] =
+            card.series_resistances(inst, v[self.node(GI)], v[self.node(BI)], nodes)?;
         Ok((drain, source))
     }
 
@@ -631,6 +644,7 @@ impl Network {
             DI if self.series.0 == 0.0 && self.drift.is_some() => D1,
             DI if self.series.0 == 0.0 => D,
             D1 if self.drift.is_none() => D,
+            GM | GI if self.gate.is_none() => G,
             SI if self.series.1 == 0.0 => S,
             BI | SB | DB if self.resistors.is_none() => B,
             _ => node,
@@ -697,12 +711,21 @@ impl Network {
     /// `Im(Y) / (2 pi f)` at the four ports, with `intrinsic` as the
     /// capacitance matrix of the MOSFET.
     fn capacitance(&self, intrinsic: Matrix, frequency: f64) -> Matrix {
+        self.admittance(intrinsic, frequency)[1]
+    }
+
+    /// `Re(Y)` and `Im(Y) / (2 pi f)` at the four ports.
+    fn admittance(&self, intrinsic: Matrix, frequency: f64) -> [Matrix; 2] {
         let omega = 2.0 * std::f64::consts::PI * frequency;
         let [vds, vgs, vbs] = self.biases();
         let mut g = [[0.0; NODES]; NODES];
         let mut c = [[0.0; NODES]; NODES];
         // Without the networks the internal nodes are their ports.
-        let [bi, sb, db, di, si, _] = INTERNAL.map(|n| self.node(n));
+        let [bi, sb, db, di, si, _, gm, gi] = INTERNAL.map(|n| self.node(n));
+        if let Some((electrode, reflected)) = self.gate {
+            between(&mut g, G, gm, electrode);
+            between(&mut g, gm, gi, reflected);
+        }
         let drain = self.node(D1);
         // External resistances depend on the bias: `stamp_drift` stamps them.
         if self.external.is_none() {
@@ -730,7 +753,7 @@ impl Network {
             .intrinsic
             .substrate_conductances(&self.inst, vds, vgs, vbs)
             .unwrap();
-        for (k, control) in [di, G, bi].into_iter().enumerate() {
+        for (k, control) in [di, gi, bi].into_iter().enumerate() {
             let channel = [op.gds, op.gm, op.gmb][k];
             let drain = [op.gidl.gds, op.gidl.gm, op.gidl.gmb][k];
             let source = [op.gisl.gds, op.gisl.gm, op.gisl.gmb][k];
@@ -750,10 +773,16 @@ impl Network {
             .intrinsic
             .overlap_charges(&self.inst, vds, vgs, vbs)
             .unwrap();
-        let terminals = [di, G, si, bi];
-        for (i, &row) in terminals.iter().enumerate() {
-            for (j, &column) in terminals.iter().enumerate() {
-                c[row][column] += intrinsic[i][j] + overlap.capacitance[i][j];
+        // The overlap and fringing capacitances sit outside the
+        // channel-reflected resistance.
+        for (nodes, matrix) in [
+            ([di, gi, si, bi], intrinsic),
+            ([di, gm, si, bi], overlap.capacitance),
+        ] {
+            for (i, &row) in nodes.iter().enumerate() {
+                for (j, &column) in nodes.iter().enumerate() {
+                    c[row][column] += matrix[i][j];
+                }
             }
         }
         for (side, node, terminal) in [(0, sb, si), (1, db, di)] {
@@ -773,7 +802,7 @@ impl Network {
         // Excite one port at a time: solve the internal nodes, as the real
         // system of twice the size, and read the port currents.
         const N: usize = INTERNAL.len();
-        let mut port = [[0.0; 4]; 4];
+        let mut port = [[[0.0; 4]; 4]; 2];
         for j in 0..4 {
             let mut v = [[0.0; NODES]; 2];
             v[0][j] = 1.0;
@@ -804,7 +833,10 @@ impl Network {
                 let imaginary: f64 = (0..NODES)
                     .map(|k| omega * c[i][k] * v[0][k] + g[i][k] * v[1][k])
                     .sum();
-                port[i][j] = imaginary / omega;
+                port[0][i][j] = (0..NODES)
+                    .map(|k| g[i][k] * v[0][k] - omega * c[i][k] * v[1][k])
+                    .sum();
+                port[1][i][j] = imaginary / omega;
             }
         }
         port

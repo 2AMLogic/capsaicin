@@ -44,6 +44,9 @@ changed, and why it matters. The format is set out in
   rounds by more than its narrow difference steps allow, as of
   `nfet_20v0_nvt` at 125 °C and a −20 V body, where it refused the point
   (#121).
+- `Dc::gate_network` evaluates the gate electrode and channel-reflected
+  resistances of `rgatemod = 3`, and the sky130 RF FETs' four-port admittance
+  is compared with ngspice-47 (#121).
 - The BSIM4 intrinsic and four-port capacitances are compared with ngspice-47
   on conducting sky130 and gf180mcu wrappers at further widths, lengths and
   finger counts, forward and reverse (#121).
