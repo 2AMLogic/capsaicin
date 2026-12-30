@@ -70,8 +70,9 @@ impl Marker {
 
 #[derive(Debug, Default)]
 pub struct Log {
-    pub markers: Vec<Marker>,
-    spans: Vec<(usize, usize)>,
+    /// Each marker with the byte range of its line, terminator included,
+    /// in log order.
+    markers: Vec<(Marker, (usize, usize))>,
     pub solver: Option<String>,
     pub accounting: Option<Accounting>,
     pub error_lines: Vec<String>,
@@ -80,54 +81,30 @@ pub struct Log {
 
 impl Log {
     fn push(&mut self, marker: Marker, start: usize, end: usize) {
-        self.markers.push(marker);
-        self.spans.push((start, end));
+        self.markers.push((marker, (start, end)));
     }
 
     pub fn count(&self, marker: Marker) -> usize {
-        self.markers
-            .iter()
-            .filter(|m| m.kind() == marker.kind())
-            .count()
+        self.spans(marker).count()
     }
 
     pub fn has(&self, marker: Marker) -> bool {
-        self.count(marker) > 0
+        self.spans(marker).next().is_some()
     }
 
-    pub fn first(&self, marker: Marker) -> Option<Marker> {
+    /// The byte ranges of every marker of the same kind as `marker`, in log
+    /// order. A `DataRow` matches whatever its row count.
+    pub fn spans(&self, marker: Marker) -> impl DoubleEndedIterator<Item = (usize, usize)> + '_ {
         self.markers
             .iter()
-            .copied()
-            .find(|found| found.kind() == marker.kind())
-    }
-
-    pub fn span(&self, marker: Marker) -> (usize, usize) {
-        let index = self
-            .markers
-            .iter()
-            .position(|m| *m == marker)
-            .expect("marker belongs to this log");
-        self.spans[index]
-    }
-
-    pub fn spans(&self, marker: Marker) -> Vec<(usize, usize)> {
-        self.markers
-            .iter()
-            .zip(self.spans.iter())
-            .filter(|(found, _)| found.kind() == marker.kind())
+            .filter(move |(found, _)| found.kind() == marker.kind())
             .map(|(_, span)| *span)
-            .collect()
-    }
-
-    pub fn offset(&self, marker: Marker) -> usize {
-        self.span(marker).0
     }
 
     pub fn data_rows(&self) -> Vec<u64> {
         self.markers
             .iter()
-            .filter_map(|m| match m {
+            .filter_map(|(marker, _)| match marker {
                 Marker::DataRow(rows) => Some(*rows),
                 _ => None,
             })

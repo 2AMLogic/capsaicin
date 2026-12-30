@@ -2069,56 +2069,48 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         }
     }
 
-    /// Factors the stamped system and solves it into `solved`.
+    /// Factors the stamped system and solves it into `solved`, reusing
+    /// the pivot sequence while it remains acceptable.
     fn solve(&mut self, time: f64) -> Result<(), TranError> {
-        solve::<S>(
-            &self.symbolic,
-            &mut self.numeric,
-            self.matrix.values(),
-            self.matrix.rhs_values(),
-            &mut self.solved,
-            time,
-        )
+        if self.solved.is_empty() {
+            return Ok(());
+        }
+        let values = self.matrix.values();
+        let rhs = self.matrix.rhs_values();
+        // Check before factorization so a NaN cannot look singular.
+        check_finite(values, time)?;
+        check_finite(rhs, time)?;
+        let symbolic = &self.symbolic;
+        let factors = match &mut self.numeric {
+            Some(factors) => {
+                if S::refactor(symbolic, factors, values).is_err() || S::needs_new_pivots(factors) {
+                    if let Err(error) = S::repivot(symbolic, factors, values) {
+                        self.numeric = None;
+                        return Err(factor_error(error, time));
+                    }
+                }
+                factors
+            }
+            empty => empty.insert(S::factor(symbolic, values).map_err(|e| factor_error(e, time))?),
+        };
+        S::solve(factors, rhs, &mut self.solved);
+        check_finite(&self.solved, time)
     }
 }
 
-/// Reuse the sparse factors while their pivots remain acceptable. Check
-/// the stamped data before factorization so a NaN cannot look singular.
-fn solve<S: SparseLu<Value = f64>>(
-    symbolic: &S::Symbolic,
-    numeric: &mut Option<S::Numeric>,
-    values: &[f64],
-    rhs: &[f64],
-    out: &mut [f64],
-    time: f64,
-) -> Result<(), TranError> {
-    if out.is_empty() {
-        return Ok(());
-    }
-    if !values.iter().chain(rhs).all(|v| v.is_finite()) {
-        return Err(TranError::NotFinite { time });
-    }
-    let failed = |error| match error {
+fn factor_error(error: FactorizeError, time: f64) -> TranError {
+    match error {
         FactorizeError::OutOfMemory => TranError::OutOfMemory,
         _ => TranError::Singular { time },
-    };
-    let factors = match numeric {
-        Some(factors) => {
-            if S::refactor(symbolic, factors, values).is_err() || S::needs_new_pivots(factors) {
-                if let Err(error) = S::repivot(symbolic, factors, values) {
-                    *numeric = None;
-                    return Err(failed(error));
-                }
-            }
-            factors
-        }
-        empty => empty.insert(S::factor(symbolic, values).map_err(failed)?),
-    };
-    S::solve(factors, rhs, out);
-    if !out.iter().all(|v| v.is_finite()) {
-        return Err(TranError::NotFinite { time });
     }
-    Ok(())
+}
+
+fn check_finite(values: &[f64], time: f64) -> Result<(), TranError> {
+    if values.iter().all(|v| v.is_finite()) {
+        Ok(())
+    } else {
+        Err(TranError::NotFinite { time })
+    }
 }
 
 /// A system with some branch voltages clamped: for each clamp `(p, m)` of
@@ -2126,9 +2118,8 @@ fn solve<S: SparseLu<Value = f64>>(
 /// `v(p) - v(m) - r i = value`. Its values are fixed when it is built; a
 /// solve changes only the right-hand side and allocates nothing.
 struct Clamped<S: SparseLu<Value = f64>> {
-    symbolic: S::Symbolic,
+    /// Factored once at construction. An empty system needs no factors.
     numeric: Option<S::Numeric>,
-    values: Vec<f64>,
     /// The factor each row of the base system was multiplied by.
     scale: Vec<f64>,
     /// The rows of the base system, then one per clamp.
@@ -2167,28 +2158,32 @@ impl<S: SparseLu<Value = f64>> Clamped<S> {
             entries.push((branch, branch, -ohms));
         }
         let (pattern, values) = Pattern::from_triplets(dimension, &entries);
+        let symbolic = S::analyze(&pattern).map_err(|_| TranError::Singular { time })?;
+        let numeric = if dimension == 0 {
+            None
+        } else {
+            check_finite(&values, time)?;
+            Some(S::factor(&symbolic, &values).map_err(|e| factor_error(e, time))?)
+        };
         let mut clamped = Self {
-            symbolic: S::analyze(&pattern).map_err(|_| TranError::Singular { time })?,
-            numeric: None,
-            values,
+            numeric,
             scale: scale.to_vec(),
             rhs: vec![0.0; dimension],
             out: vec![0.0; dimension],
         };
+        // Require a finite solution on the zero right-hand side before use.
         clamped.solve(time)?;
         Ok(clamped)
     }
 
     /// Solves `rhs` into `out`.
     fn solve(&mut self, time: f64) -> Result<(), TranError> {
-        solve::<S>(
-            &self.symbolic,
-            &mut self.numeric,
-            &self.values,
-            &self.rhs,
-            &mut self.out,
-            time,
-        )
+        let Some(factors) = &mut self.numeric else {
+            return Ok(());
+        };
+        check_finite(&self.rhs, time)?;
+        S::solve(factors, &self.rhs, &mut self.out);
+        check_finite(&self.out, time)
     }
 }
 
