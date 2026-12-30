@@ -807,6 +807,9 @@ The decks:
   pinned wrappers above conducting at `vds != 0` (below).
 - `charge_ac/geometry_*` (same tolerances): intrinsic and port matrices at
   other widths, lengths and finger counts, forward and reverse (below).
+- `charge_ac/resistive_gf180mcu*` (same tolerances): the four `_dss` FETs,
+  conducting behind the resistors on their drain and source
+  ("Conducting wrappers with terminal resistance" below).
 - `pinned_*_charge.sp` (tolerance `1e-3`): charges and the gate and drain
   columns on the pinned cards. Each takes a stride of the instances of a DC
   deck of the same name: every default grid, at its corners and
@@ -818,7 +821,7 @@ The decks:
 
 Not covered yet, and left to further increments of #121:
 
-- Wrappers with a terminal resistance, the sky130 RF path among them, and
+- The sky130 RF paths, the other wrappers with a terminal resistance, and
   the other catalogued devices, corners and temperatures in AC.
 - The whole of each default grid: `pinned_*_charge.sp` samples it.
 - `capmod` 0 and 1 are refused. Values outside 0 to 2 reset to 2 on both
@@ -906,8 +909,8 @@ everywhere else, and a raw miss at each listed entry.
 
 #### The reference of an excepted entry
 
-The rule covers the excepted entries of `conducting_*` and of `geometry_*`
-(below). Each is one entry of one point, on a 4.5 card, in the body or
+The rule covers the excepted entries of `conducting_*`, and of `geometry_*`
+and `resistive_*` (below). Each is one entry of one point, on a 4.5 card, in the body or
 operating-source column, and passes three checks:
 
 1. **The oracle disagrees with itself.** At the same card, size, corner,
@@ -929,8 +932,9 @@ and junction capacitances) is this code's and is held fixed; the raw
 agreement of the other entries and check 2 are what test it. The test
 repeats each point with the candidate's intrinsic capacitances 5 % high:
 the reference stays the same to the bit, and every excepted entry misses it.
-The raw and adjusted values are in the tables of the two sections; this code
-is within `4e-9` of each adjusted one.
+The raw and adjusted values are in the tables of the three sections; this
+code is within `4e-9` of each adjusted one of `conducting_*` and
+`geometry_*`, and within `1.1e-4` of those of `resistive_*`.
 
 The body column of each excepted point, in fF, as printed / derivative, in
 the oracle's operating frame (in reverse, `x6`, `x7`, `x13`, `x20`, `x27` and
@@ -949,6 +953,7 @@ the oracle's operating frame (in reverse, `x6`, `x7`, `x13`, `x20`, `x27` and
 | geometry sky130 `x27` | -0.767456 / -0.761188 | -0.176089 / -0.181425 | -1.105895 / -1.104083 | 2.049440 / 2.046696 |
 | geometry sky130 `x28` | -0.858394 / -0.824801 | 0.282664 / 0.254152 | -1.203861 / -1.193706 | 1.779591 / 1.764354 |
 | geometry gf180mcu `x13` | -4.092273 / -4.005054 | -2.487248 / -2.558194 | -5.417480 / -5.390028 | 11.997001 / 11.953276 |
+| resistive gf180mcu `x20` | -1.063492 / -1.044556 | -0.982642 / -1.000056 | -1.356081 / -1.349968 | 3.402215 / 3.394580 |
 
 `CAPSAICIN_BSIM4_REPORT=1` with the test's name and `--nocapture` prints
 these and each excepted entry.
@@ -5830,6 +5835,61 @@ the largest relative error `2.8e-7` at `2e-4`, a `gm` and a `gds` of the
 `the_temperature_models_of_tempmod_2_and_3_hold_the_oracle` in `dc.rs`
 holds the laws as the core forms them. Reproduce:
 `CAPSAICIN_BSIM4_DECK=temperature_model_later cargo test -p capsaicin --test bsim4_oracle`.
+
+#### Conducting wrappers with terminal resistance
+
+`charge_ac/resistive_gf180mcu.sp` takes the four `_dss` FETs, whose
+salicide-blocked diffusions put a resistor on the drain and on the source
+("The pinned gf180mcu 5 V wrappers and the `_dss` FETs"), at the seven
+biases of the sections above, `typical` and 27 °C: `nfet_03v3_dss` 10/0.28
+(`x1` to `x7`), `pfet_03v3_dss` 10/0.28 (`x8` to `x14`), `nfet_06v0_dss`
+10/0.6 (`x15` to `x21`) and `pfet_06v0_dss` 10/0.5 (`x22` to `x28`), each at
+the default block lengths. That is 28 points, 8 of them in reverse. The last
+card is 4.6, the others 4.5. The comparison is that of "Conducting wrappers
+at their ports", with these differences.
+
+**Network.** The MOSFET's drain and source are internal nodes behind the
+block resistances, which the model-card reader reports and the DC solve
+drops the current across. Each block also has a junction diode from its port
+to the body (`np_junction`, `pn_junction`). The reader leaves it out, as it
+carries no current that crosses a resistor, but its depletion capacitance is
+part of the port matrix. The test evaluates it with `capsaicin::diode`, on
+the two cards written out in the test from the library at `typical`, with
+the area and perimeter of the block. Of the port entries outside the
+exceptions, 296 miss with the resistances removed from the AC network and
+195 with the block diodes removed.
+
+**Charge derivatives.** A step of the body port moves the current, and with
+it `vds`, `vgs` and `vbs` of the MOSFET behind the resistors, so it does not
+give the derivative at fixed intrinsic biases. `update_ac.py` first has the
+oracle solve each wrapper (`x*o` of `resistive_gf180mcu_charge.sp`). The
+same deck then holds three copies of the card without the blocks,
+`nfet_03v3` for `nfet_03v3_dss` and so on, at those `vds` and `vgs` and at
+`vbs` with the body step to each side. The reference records the intrinsic
+biases of each `x*o`, in the n-channel frame. The test holds this code's
+solve to them at `1e-6` (floor `1e-9 V`), and the four charges of the copy
+without blocks to those of `x*o` at `1e-6` (floor `1e-19 C`).
+
+**Residuals.** The 4.6 card matches the raw AC response within `1.2e-7`.
+The entries of the 4.5 cards outside the exceptions are within `1.9e-4`.
+Here a port column moves the internal drain and source, so the conductances
+and every intrinsic column reach it.
+
+**Exceptions.** Of the 448 port entries, 444 match the raw AC response. The
+other 4 are at one point, `nfet_06v0_dss` in reverse, the bias at which the
+bare `nfet_06v0` has its difference too (`conducting_gf180mcu` `x20`). They
+pass the three checks of "The reference of an excepted entry". `d` is the
+operating source.
+
+| Point | `vd`, `vg`, `vb` at the ports (V) | Entry | Raw AC (fF) | Adjusted reference (fF) | Raw residual, relative |
+|---|---|---|---|---|---|
+| gf180mcu `x20` `nfet_06v0_dss` 10/0.6 | (-0.6, 1.2, -1.0) | `cgd` | -9.420209 | -9.403283 | 1.8e-3 |
+| gf180mcu `x20` `nfet_06v0_dss` 10/0.6 | (-0.6, 1.2, -1.0) | `cgb` | -1.033301 | -1.050620 | 1.7e-2 |
+| gf180mcu `x20` `nfet_06v0_dss` 10/0.6 | (-0.6, 1.2, -1.0) | `csd` | 3.658829 | 3.640264 | 5.0e-3 |
+| gf180mcu `x20` `nfet_06v0_dss` 10/0.6 | (-0.6, 1.2, -1.0) | `csb` | -8.853963 | -8.834965 | 2.1e-3 |
+
+The printed terms reproduce the four raw entries within `1.2e-4`, and this
+code is within `1.1e-4` of the adjusted references.
 
 ### The external source/drain resistance (ngspice-47, 2026-12-17)
 
