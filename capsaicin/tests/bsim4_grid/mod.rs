@@ -218,7 +218,10 @@ impl Adjustment {
 /// The table, temperature, `vds` and `vbs` of each port tuple where, with
 /// every port at zero, the oracle leaves the MOSFET's drain and bulk a
 /// rounding error above its source, at the first bias of each:
-/// `ROUNDED_ZERO` of `record.py`.
+/// `ROUNDED_ZERO` of `record.py`. The candidate's solved state is exactly
+/// zero, on the other side of a C-V jump, and does not match there. These
+/// tuples stay unresolved (#121): the check on the oracle's side of the
+/// jump is conditional and does not count them as compared.
 const ROUNDED_ZERO: [(&str, i32, f64, f64); 2] = [
     (
         "sky130_nfet_20v0_leak.tsv",
@@ -243,6 +246,8 @@ fn catalogue_charges_and_capacitances() {
     let mut tuples = 0;
     let mut port_files = HashSet::new();
     let mut port_tuples = 0;
+    let mut compared_tuples = 0;
+    let mut conditional_tuples = 0;
     let mut ledger = port_adjustments();
     let mut measured = Vec::new();
     let mut documented = Vec::new();
@@ -365,6 +370,9 @@ fn catalogue_charges_and_capacitances() {
                                 .find(|r| (r.0, r.1) == (filename.as_str(), temp));
                             if let Some(&(.., vds, vbs)) = rounded.filter(|_| index == 0) {
                                 network.round_zero(vds, vbs);
+                                conditional_tuples += 1;
+                            } else {
+                                compared_tuples += 1;
                             }
                             let half_body = data[20..24].try_into().unwrap();
                             for a in network.compare_grid(
@@ -406,6 +414,10 @@ fn catalogue_charges_and_capacitances() {
     assert_eq!(tuples, 80_145);
     assert_eq!(port_files.len(), 127);
     assert_eq!(port_tuples, 74_295);
+    // Without the PDKs no network is built.
+    if require_pdk() {
+        assert_eq!((compared_tuples, conditional_tuples), (74_293, 2));
+    }
     assert!(
         ledger.is_empty(),
         "unknown tuple(s) in the adjustment inventory"

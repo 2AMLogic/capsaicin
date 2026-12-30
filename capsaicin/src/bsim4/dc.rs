@@ -2185,7 +2185,9 @@ impl Dc {
         // branch when the two disagree beyond its roundoff.
         const WIDE_STEP: f64 = 1.0e-5;
         let current_roundoff = |i: f64| 8.0 * f64::EPSILON * i.abs();
-        let slope = |i0: f64, f: &dyn Fn(f64) -> Result<f64, Unsupported>| {
+        let slope = |i0: f64,
+                     f: &dyn Fn(f64) -> Result<f64, Unsupported>,
+                     analytic: &dyn Fn() -> Result<f64, Unsupported>| {
             // A positive field at the operating point can end inside either
             // stencil. Use the narrow difference there, one-sided if needed.
             let sample = |h| match f(h) {
@@ -2241,17 +2243,13 @@ impl Dc {
                 // A current far below its own terms, as of an off device at
                 // a large reverse body bias, rounds by more than the noise
                 // above allows, and the steps so far disagree on a smooth
-                // curve. A wider step resolves it. It stands only if it is
-                // uniform across its own step and agrees with the wide one,
-                // which a jump or a kink inside either stencil prevents.
-                const WIDER_STEP: f64 = 1.0e-4;
-                if let (Some(plus), Some(minus)) = (sample(WIDER_STEP)?, sample(-WIDER_STEP)?) {
-                    let centred = (plus - minus) / (2.0 * WIDER_STEP);
-                    let jump = ((plus - i0) - (i0 - minus)) / WIDER_STEP;
-                    let budget = 1.0e-3 * centred.abs() + 8.0 * current_roundoff(i0) / WIDER_STEP;
-                    if jump.abs() <= budget && (wide - centred).abs() <= budget {
-                        return Ok(centred);
-                    }
+                // curve. Take the derivative of the equations at the bias
+                // where the wide slope confirms it. A wider step alone would
+                // step over the gate resistance pole, a few nanovolts wide,
+                // and could report a slope of the wrong sign.
+                let local = analytic()?;
+                if (wide - local).abs() <= 1.0e-3 * local.abs() + wide_noise {
+                    return Ok(local);
                 }
                 return Err(Unsupported(
                     "a conductance across a discontinuity of the current",
@@ -2260,23 +2258,32 @@ impl Dc {
             Ok(narrow)
         };
         let i0 = sign * core.id;
-        let gm = slope(i0, &|h| {
-            self.signed_biased(inst, vds, vgs + polarity * h, vbs, Some(&core))
-        })?;
-        let gmb = slope(i0, &|h| {
-            self.signed_biased(inst, vds, vgs, vbs + polarity * h, Some(&core))
-        })?;
+        // The derivative of the same local equations at the bias, in the
+        // gate or the body voltage. The polarity of the current cancels
+        // that of the applied voltage.
+        let local_slope = |gate: f64, body: f64| -> Result<f64, Unsupported> {
+            let (g, b) = (Tangent::new(g, gate), Tangent::new(b, body));
+            let at = self.core_n::<true>(inst, d.into(), g, b, Some(&core))?;
+            Ok(frame_sign(vds) * at.id_slope)
+        };
+        let gm = slope(
+            i0,
+            &|h| self.signed_biased(inst, vds, vgs + polarity * h, vbs, Some(&core)),
+            &|| local_slope(1.0, 0.0),
+        )?;
+        let gmb = slope(
+            i0,
+            &|h| self.signed_biased(inst, vds, vgs, vbs + polarity * h, Some(&core)),
+            &|| local_slope(0.0, 1.0),
+        )?;
         let gmb = if current_roundoff(i0) / WIDE_STEP > 1.0e-4 * gmb.abs() {
             // A sub-pS body response on mA currents can round away in the
             // stencil. Differentiate the same local equations at the bias.
-            // The polarity of the current cancels that of the body voltage.
-            let body_slope = self
-                .core_n::<true>(inst, d.into(), g.into(), Tangent::new(b, 1.0), Some(&core))?
-                .id_slope;
+            let body_slope = local_slope(0.0, 1.0)?;
             if !body_slope.is_finite() {
                 return Err(Unsupported("a non-finite body conductance"));
             }
-            frame_sign(vds) * body_slope
+            body_slope
         } else {
             gmb
         };
@@ -6594,6 +6601,16 @@ mod tests {
         // Put the pole 5 nV above the operating overdrive so the 10 nV
         // stencil straddles it and the one-sided slopes disagree.
         c.params.set("prwg", -1.0 / (op.vgsteff + 5.0e-9));
+        assert_eq!(
+            c.evaluate(&inst, 1.5, 1.3, 0.0).unwrap_err(),
+            Unsupported("a conductance across a discontinuity of the current")
+        );
+        // A pole 2 nV from the operating overdrive: the 10 µV and 100 µV
+        // slopes step over it and agree on about +2.1 mS, where ngspice-47
+        // prints `@mpole[gm] = -2.462514e-03`.
+        c.params.set("rdsw", 1e-13);
+        c.params.set("rdswmin", 200.0);
+        c.params.set("prwg", -1.000_000_048_136_849_8);
         assert_eq!(
             c.evaluate(&inst, 1.5, 1.3, 0.0).unwrap_err(),
             Unsupported("a conductance across a discontinuity of the current")

@@ -34,7 +34,8 @@ changed, and why it matters. The format is set out in
 - The same four-port comparison covers sky130's `nfet_20v0`,
   `nfet_20v0_nvt` and `pfet_20v0`, with their bias-dependent drift resistor
   and parasitic diodes, at every catalogue corner, temperature and bias
-  (#121).
+  but two: the zero-bias tuples of `nfet_20v0` at `leak` and `wafer`,
+  −40 °C, sit on a C-V jump and stay open (#121).
 - The BSIM4 DC core gives the conductances of an off device whose current
   rounds by more than its narrow difference steps allow, as of
   `nfet_20v0_nvt` at 125 °C and a −20 V body, where it refused the point
