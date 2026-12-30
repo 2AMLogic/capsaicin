@@ -148,6 +148,15 @@ pub struct OperatingPoint {
     pub weff: f64,
 }
 
+/// The elements of the gate network of `rgatemod = 3` ([`Dc::gate_network`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GateNetwork {
+    /// The electrode resistance, in ohms.
+    pub electrode: f64,
+    /// The channel-reflected conductance to the intrinsic gate, in siemens.
+    pub intrinsic: f64,
+}
+
 /// The analytic derivatives of a gate-induced leakage magnitude, in
 /// siemens, in the voltages of the equivalent n-channel device (`type`
 /// times the applied ones) relative to the physical source, in both
@@ -846,6 +855,10 @@ impl Dc {
         }
         if !inst.m.is_finite() || inst.m <= 0.0 {
             return Err(Unsupported("a non-positive or non-finite multiplier m"));
+        }
+        // The oracle aborts setup here at every `rgatemod` and `paramchk`.
+        if p.ngcon.is_nan() || p.ngcon < 1.0 {
+            return Err(Unsupported("a gate contact count ngcon below one"));
         }
         let le = inst.l + p.xl;
         let we = inst.w / inst.nf + p.xw;
@@ -2429,6 +2442,50 @@ impl Dc {
         Ok(slopes)
     }
 
+    /// The two small-signal elements of the gate network of `rgatemod = 3`
+    /// (8.1) for the `m` devices together, at the applied terminal voltages:
+    /// the resistance of the electrode, from the gate terminal to the node
+    /// that holds the overlap and fringing capacitances, in ohms, and the
+    /// channel-reflected conductance from that node to the intrinsic gate,
+    /// in siemens. The network carries no direct current without gate
+    /// tunnelling, so it does not enter [`Dc::evaluate`]. Returns `None` for
+    /// a card with another `rgatemod`.
+    pub fn gate_network(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        vbs: f64,
+    ) -> Result<Option<GateNetwork>, Unsupported> {
+        let dc = self.for_current(inst)?;
+        if dc.params.rgatemod != 3 {
+            return Ok(None);
+        }
+        let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
+        let (d, g, b) = forward_biases(at.vds, at.vgs, at.vbs);
+        let op = dc.core_n::<true>(inst, Tangent::new(d, 1.0), g.into(), b.into(), None)?;
+        let p = &dc.params;
+        let size = dc.size(inst)?;
+        let length = inst.l + p.xl - p.xgl;
+        if length.is_nan() || length <= 0.0 {
+            return Err(Unsupported("a non-positive gate electrode length"));
+        }
+        let finger =
+            p.rshg * (p.xgw + size.weffcj / (3.0 * p.ngcon)) / (p.ngcon * length * inst.nf);
+        // The oracle resets an electrode with no positive resistance to a
+        // conductance of 1000 S in each of the `m` devices.
+        let electrode = if finger <= 0.0 { 1e-3 } else { finger } / inst.m;
+        let diffusion = inst.nf * op.ueff * op.charge_width * dc.vt() / op.leff;
+        let intrinsic = inst.m * p.xrcrg1 * (op.channel_conductance + p.xrcrg2 * diffusion);
+        if !(electrode > 0.0 && electrode.is_finite() && intrinsic > 0.0 && intrinsic.is_finite()) {
+            return Err(Unsupported("a non-positive or non-finite gate resistance"));
+        }
+        Ok(Some(GateNetwork {
+            electrode,
+            intrinsic,
+        }))
+    }
+
     /// The channel current into the external drain at the applied terminal
     /// voltages, with the sign convention and support limits of [`Dc::evaluate`].
     pub fn drain_current(
@@ -2929,6 +2986,14 @@ impl Dc {
             Tangent::from(0.0)
         };
         let ids = ids_before_scbe * (1.0 + scbe);
+        // `ids / vdseff` as the product of its factors, which holds at zero
+        // drain bias too.
+        let channel_conductance = inst.nf
+            * finger_conductance.value
+            * (1.0 + clm.value)
+            * (1.0 + (over / vadibl).value)
+            * (1.0 + (over * inverse_vadits).value)
+            * (1.0 + scbe.value);
 
         // (5.9.4)–(5.9.7): the source-end velocity limit acts on channel
         // current after impact ionisation. The oracle uses a sixth power
@@ -2991,6 +3056,7 @@ impl Dc {
             vdseff: vdseff.value,
             rds: rds.value,
             id: id.value,
+            channel_conductance,
             id_slope: id.slope,
             isub: isub.value,
             isub_slope: isub.slope,
@@ -3124,6 +3190,9 @@ struct Core {
     vdseff: f64,
     rds: f64,
     id: f64,
+    /// The channel current before the source-end velocity limit over
+    /// `Vdseff`, which the channel-reflected gate resistance reads.
+    channel_conductance: f64,
     /// The current derivative along the seeded bias in the operating frame.
     id_slope: f64,
     isub: f64,
@@ -3251,6 +3320,101 @@ mod tests {
     /// A caller that stamps the resistances itself gets the DC solution of
     /// [`Dc::evaluate`]: at the internal nodes [`Dc::series_resistances`]
     /// drops carry, the bare evaluation returns the same current.
+    /// ngspice-47, `op` and `ac` at 1 GHz with the drain, source and body
+    /// held: a `level = 54 version = 4.5` card with `vth0=0.4 toxe=4e-9
+    /// toxm=4e-9 toxp=4e-9 u0=0.04 k1=0.5 k2=0 rgatemod=3 rshg=1000
+    /// xgw=1e-6 ngcon=2 dwj=1e-8 xl=1e-8 xgl=5e-9 xrcrg2=2 vtl=2e5`, no
+    /// overlap, fringing or junction capacitance, `w=4u l=0.15u nf=4 m=3`.
+    /// `Re(1 / Ygg)` is the sum of the two resistances, and two values of
+    /// `xrcrg1`, 1.5 and 3, separate them.
+    #[test]
+    fn the_gate_network_of_rgatemod_3_is_the_oracles() {
+        let mut p = Params::default();
+        for (name, value) in [
+            ("version", 4.5),
+            ("vth0", 0.4),
+            ("toxe", 4e-9),
+            ("toxm", 4e-9),
+            ("toxp", 4e-9),
+            ("u0", 0.04),
+            ("k1", 0.5),
+            ("k2", 0.0),
+            ("rgatemod", 3.0),
+            ("rshg", 1000.0),
+            ("xgw", 1e-6),
+            ("ngcon", 2.0),
+            ("dwj", 1e-8),
+            ("xl", 1e-8),
+            ("xgl", 5e-9),
+            ("xrcrg1", 1.5),
+            ("xrcrg2", 2.0),
+            ("vtl", 2e5),
+        ] {
+            assert!(p.set(name, value), "{name}");
+        }
+        let dc = Dc::new(p.clone(), Polarity::Nmos, 27.0);
+        let inst = Instance {
+            w: 4e-6,
+            l: 0.15e-6,
+            nf: 4.0,
+            m: 3.0,
+            ..Instance::default()
+        };
+        // Forward, and in reverse at a reverse body bias.
+        for ([vds, vgs, vbs], conductance) in [
+            ([0.846, 1.949, 0.0], 0.016_070_195_376_461_7),
+            ([-0.846, 1.103, -0.505], 0.017_446_350_921_352_667),
+        ] {
+            let got = dc.gate_network(&inst, vds, vgs, vbs).unwrap().unwrap();
+            let electrode = 312.724_014_337_55;
+            assert!((got.electrode / electrode - 1.0).abs() < 1e-8, "{got:?}");
+            assert!((got.intrinsic / conductance - 1.0).abs() < 1e-8, "{got:?}");
+        }
+        // At zero drain bias `Ids / Vdseff` is a limit, continuous with
+        // the values beside it.
+        let dc = Dc::new(p.clone(), Polarity::Nmos, 27.0);
+        for (vds, conductance) in [
+            (0.0, 0.026_202_789_158_633_66),
+            (1e-9, 0.026_202_789_129_925_62),
+        ] {
+            let got = dc.gate_network(&inst, vds, 1.949, 0.0).unwrap().unwrap();
+            assert!((got.intrinsic / conductance - 1.0).abs() < 1e-8, "{got:?}");
+        }
+        // An omitted `rshg` is 0.1. With no positive electrode resistance
+        // each of the `m` devices takes 1000 S.
+        let electrode = |p: &Params| {
+            let dc = Dc::new(p.clone(), Polarity::Nmos, 27.0);
+            let got = dc.gate_network(&inst, 0.846, 1.949, 0.0);
+            got.unwrap().unwrap().electrode
+        };
+        let mut omitted = p.clone();
+        omitted.rshg = Params::default().rshg;
+        assert!((electrode(&omitted) / 0.031_272_401_433_755 - 1.0).abs() < 1e-8);
+        for (name, value) in [("rshg", 0.0), ("rshg", -5.0), ("xgw", -1e-4)] {
+            let mut reset = p.clone();
+            assert!(reset.set(name, value), "{name}");
+            assert_eq!(electrode(&reset), 1e-3 / inst.m, "{name} = {value}");
+        }
+        // Fewer than one gate contact aborts setup at every `rgatemod`;
+        // other counts are taken as written.
+        for rgatemod in [0.0, 1.0, 3.0] {
+            let mut p = p.clone();
+            assert!(p.set("rgatemod", rgatemod) && p.set("ngcon", 0.5));
+            let dc = Dc::new(p, Polarity::Nmos, 27.0);
+            let refused = Unsupported("a gate contact count ngcon below one");
+            let got = dc.gate_network(&inst, 0.846, 1.949, 0.0);
+            assert_eq!(got, Err(refused.clone()));
+            let got = dc.evaluate(&inst, 0.846, 1.949, 0.0);
+            assert_eq!(got.err(), Some(refused));
+        }
+        let mut between = p.clone();
+        assert!(between.set("ngcon", 1.5));
+        assert!((electrode(&between) / 436.48 - 1.0).abs() < 1e-3);
+        assert!(p.set("rgatemod", 0.0));
+        let dc = Dc::new(p, Polarity::Nmos, 27.0);
+        assert_eq!(dc.gate_network(&inst, 0.846, 1.949, 0.0), Ok(None));
+    }
+
     #[test]
     fn resistances_stamped_outside_close_on_the_same_solution() {
         let dc = card(&[

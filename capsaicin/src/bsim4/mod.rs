@@ -34,6 +34,6 @@ pub mod params;
 mod tangent;
 
 pub use charge::TerminalCharges;
-pub use dc::{Dc, OperatingPoint, Unsupported};
+pub use dc::{Dc, GateNetwork, OperatingPoint, Unsupported};
 pub use junction::JunctionCharge;
 pub use params::{Instance, Params, Polarity, Release};

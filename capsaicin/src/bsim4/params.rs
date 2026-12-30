@@ -239,6 +239,7 @@ macro_rules! parameters {
                     "diomod" => self.diomod = Self::reset_selector(selector, 0..=2, 1),
                     "permod" => self.permod = Self::reset_selector(selector, 0..=1, 1),
                     "rbodymod" => self.rbodymod = Self::reset_selector(selector, 0..=2, 0),
+                    "rgatemod" => self.rgatemod = Self::reset_selector(selector, 0..=3, 0),
                     _ => return false,
                 }
                 true
@@ -1043,7 +1044,19 @@ parameters! {
     pub dwjc: f64 = 0.0,
     /// `rshg`, `rsh`: sheet resistances, recorded.
     pub rsh: f64 = 0.0,
-    pub rshg: f64 = 0.0,
+    pub rshg: f64 = 0.1,
+    /// `rgatemod`: the gate-resistance model. Only the two elements of 3 are
+    /// evaluated (`Dc::gate_network`); none carries direct current.
+    pub rgatemod: i32 = 0,
+    /// `xgw`, `xgl`, `ngcon`: the distance from the gate contact to the
+    /// channel edge, the offset of the gate length, both in metres, and the
+    /// number of gate contacts, of the gate electrode resistance (8.1).
+    pub xgw: f64 = 0.0,
+    pub xgl: f64 = 0.0,
+    pub ngcon: f64 = 1.0,
+    /// `xrcrg1`, `xrcrg2`: the channel-reflected gate resistance (8.1).
+    pub xrcrg1: f64 = 12.0,
+    pub xrcrg2: f64 = 1.0,
     /// `nj`: junction depth... recorded.
     pub nj: f64 = 0.0,
 

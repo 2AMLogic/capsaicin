@@ -266,27 +266,33 @@ fn diode_at(block: &diode::DiodeBlock, across: f64) -> (f64, f64, f64) {
 
 impl Network {
     /// The current leaving each node at DC.
-    fn leaving(&self, drift: &Drift, v: &[f64; NODES]) -> Result<[f64; NODES], Unsupported> {
+    fn leaving(
+        &self,
+        drift: Option<&Drift>,
+        v: &[f64; NODES],
+    ) -> Result<[f64; NODES], Unsupported> {
         let mut out = [0.0; NODES];
         let mut flow = |from: usize, to: usize, current: f64| {
             out[from] += current;
             out[to] -= current;
         };
-        flow(D, D1, drift.current(v));
-        let (d1, di, si) = (D1, self.node(DI), self.node(SI));
+        if let Some(drift) = drift {
+            flow(D, D1, drift.current(v));
+        }
+        let (d1, di, si) = (self.node(D1), self.node(DI), self.node(SI));
         let series = self.series_at(v)?;
         for (from, to, ohms) in [(d1, di, series.0), (S, si, series.1)] {
             if ohms != 0.0 {
                 flow(from, to, (v[from] - v[to]) / ohms);
             }
         }
-        for (node, block) in &drift.diodes {
+        for (node, block) in drift.into_iter().flat_map(|d| &d.diodes) {
             let (current, _, _) = diode_at(block, self.sign * (v[B] - v[*node]));
             // The anode is the body on the n-channel cards.
             flow(*node, B, -self.sign * current);
         }
         let Some([rbpb, rbsb, rbps, rbdb, rbpd]) = self.resistors else {
-            panic!("the 20 V cards have a substrate network");
+            panic!("these cards have a substrate network");
         };
         for (a, b, g) in [
             (BI, B, rbpb),
@@ -322,22 +328,22 @@ impl Network {
     /// Solve every internal node at DC by Newton's method on the currents
     /// leaving them, starting at the oracle's intrinsic voltages `start`.
     pub(super) fn settle_drift(&mut self, start: [f64; 3]) -> Result<(), Unsupported> {
-        let drift = self
-            .drift
-            .as_ref()
-            .expect("a wrapper with a drift resistor");
+        let drift = self.drift.as_ref();
         let [vds, vgs, vbs] = start;
         let source = self.v[G] - vgs;
         let mut v = self.v;
         v[self.node(SI)] = source;
         v[self.node(DI)] = source + vds;
-        v[D1] = v[self.node(DI)];
+        if drift.is_some() {
+            v[D1] = v[self.node(DI)];
+        }
         for n in [BI, SB, DB] {
             v[n] = source + vbs;
         }
+        // The gate's nodes carry no direct current.
         let free: Vec<_> = INTERNAL
             .into_iter()
-            .filter(|&n| self.node(n) == n)
+            .filter(|&n| self.node(n) == n && n != GM && n != GI)
             .collect();
         let n = free.len();
         for _ in 0..100 {
@@ -398,22 +404,20 @@ impl Network {
         }
     }
 
-    /// Stamp the drift resistor and the diodes, linearized at `v`.
+    /// Stamp the bias dependence of the external resistances, and the drift
+    /// resistor and the diodes, linearized at `v`.
     pub(super) fn stamp_drift(&self, g: &mut Admittance, c: &mut Admittance) {
-        let Some(drift) = &self.drift else {
-            return;
-        };
         // External resistances that read the gate or the body carry their
         // dependence into the matrix, as the drift resistor does.
         if self.external.is_some() {
-            let (d1, di, si) = (D1, self.node(DI), self.node(SI));
+            let (d1, di, si) = (self.node(D1), self.node(DI), self.node(SI));
             for (side, from, to) in [(0, d1, di), (1, S, si)] {
                 let current = |v: &[f64; NODES]| {
                     let series = self.series_at(v).unwrap();
                     (v[from] - v[to]) / [series.0, series.1][side]
                 };
                 // The source port is its own node, apart from `si`.
-                for k in [from, to, G, BI] {
+                for k in [from, to, self.node(GI), self.node(BI)] {
                     const H: f64 = 1e-6;
                     let (mut up, mut down) = (self.v, self.v);
                     up[k] += H;
@@ -424,6 +428,9 @@ impl Network {
                 }
             }
         }
+        let Some(drift) = &self.drift else {
+            return;
+        };
         for k in [D, G, S, B, D1] {
             const H: f64 = 1e-6;
             let (mut up, mut down) = (self.v, self.v);
