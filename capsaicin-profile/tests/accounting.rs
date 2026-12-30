@@ -86,7 +86,8 @@ fn finds_the_markers_of_a_transient_run() {
     let text = fixture("rc_tiny.log");
     let log = scan(&text);
 
-    assert!(matches!(log.markers[0], Marker::Circuit));
+    let circuit = log.spans(Marker::Circuit).next().expect("circuit marker");
+    assert!(text[circuit.0..circuit.1].starts_with("Circuit: "));
     assert_eq!(log.count(Marker::DoingAnalysis), 1);
     assert_eq!(log.solver_name(), Some("SPARSE 1.3"));
     assert_eq!(log.count(Marker::TransientStart), 1);
@@ -167,15 +168,28 @@ fn a_uic_deck_marks_the_transient_start_with_its_own_line() {
 fn marker_offsets_address_the_text() {
     let text = "Note: No compatibility mode selected!\nCircuit: rc tiny\nDoing analysis at TEMP = 27 and TNOM = 27\n";
     let log = scan(text);
+    let lines = |marker| -> Vec<&str> {
+        log.spans(marker)
+            .map(|(start, end)| &text[start..end])
+            .collect()
+    };
 
-    let marker = log.markers[0];
-    assert!(matches!(marker, Marker::Circuit));
-    let (start, end) = log.span(marker);
-    assert_eq!(&text[start..end], "Circuit: rc tiny\n");
-    let (start, end) = log.span(log.markers[1]);
-    assert!(matches!(log.markers[1], Marker::DoingAnalysis));
+    assert_eq!(lines(Marker::Circuit), ["Circuit: rc tiny\n"]);
     assert_eq!(
-        &text[start..end],
-        "Doing analysis at TEMP = 27 and TNOM = 27\n"
+        lines(Marker::DoingAnalysis),
+        ["Doing analysis at TEMP = 27 and TNOM = 27\n"]
     );
+}
+
+#[test]
+fn equal_row_counts_keep_their_own_ranges() {
+    let text = "No. of Data Rows : 3\r\nInitial Transient Solution\r\nNo. of Data Rows : 3";
+    let log = scan(text);
+    let rows: Vec<&str> = log
+        .spans(Marker::DataRow(0))
+        .map(|(start, end)| &text[start..end])
+        .collect();
+
+    assert_eq!(rows, ["No. of Data Rows : 3\r\n", "No. of Data Rows : 3"]);
+    assert_eq!(log.data_rows(), vec![3, 3]);
 }

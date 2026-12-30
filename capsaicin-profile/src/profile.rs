@@ -238,28 +238,29 @@ fn markers(run: &Run, log: &Log) -> Markers {
     Markers {
         circuit_s: log
             .spans(Marker::Circuit)
-            .first()
-            .and_then(|span| time_at(run, *span)),
+            .next()
+            .and_then(|span| time_at(run, span)),
         doing_analysis_s: log
             .spans(Marker::DoingAnalysis)
-            .iter()
-            .filter_map(|span| time_at(run, *span))
+            .filter_map(|span| time_at(run, span))
             .collect(),
         transient_start_s: log
             .spans(Marker::TransientStart)
-            .first()
-            .and_then(|span| time_at(run, *span)),
+            .next()
+            .and_then(|span| time_at(run, span)),
         data_rows_s: log
             .spans(Marker::DataRow(0))
-            .iter()
-            .filter_map(|span| time_at(run, *span))
+            .filter_map(|span| time_at(run, span))
             .collect(),
     }
 }
 
-fn transient_marker(log: &Log, control_section: bool) -> Option<Marker> {
-    match (control_section, log.count(Marker::TransientStart)) {
-        (false, 1) => log.first(Marker::TransientStart),
+/// The byte range of the transient marker that bounds the analysis: the only
+/// one in a log of a deck without a `.control` section.
+fn transient_span(log: &Log, control_section: bool) -> Option<(usize, usize)> {
+    let mut spans = log.spans(Marker::TransientStart);
+    match (control_section, spans.next(), spans.next()) {
+        (false, Some(span), None) => Some(span),
         _ => None,
     }
 }
@@ -267,15 +268,14 @@ fn transient_marker(log: &Log, control_section: bool) -> Option<Marker> {
 fn transient_end_check(
     run: &Run,
     log: &Log,
-    transient: Option<Marker>,
+    transient: Option<(usize, usize)>,
     acct: &Accounting,
     transient_start_s: Option<f64>,
 ) -> Option<Checks> {
-    let marker_offset = log.offset(transient?);
+    let (marker_offset, _) = transient?;
     let start = transient_start_s?;
-    let rows = *log
+    let rows = log
         .spans(Marker::DataRow(0))
-        .iter()
         .rev()
         .find(|(start, _)| *start > marker_offset)?;
     if run.stdout.len() - rows.1 < STDIO_BUFFER_BYTES {
@@ -290,24 +290,22 @@ fn transient_end_check(
     })
 }
 
-fn rows_around(log: &Log, transient: Option<Marker>) -> (usize, usize) {
-    let Some(transient) = transient else {
+fn rows_around(log: &Log, transient: Option<(usize, usize)>) -> (usize, usize) {
+    let Some((boundary, _)) = transient else {
         return (0, 0);
     };
-    let boundary = log.offset(transient);
-    let spans = log.spans(Marker::DataRow(0));
-    let before = spans.iter().filter(|(start, _)| *start < boundary).count();
-    (before, spans.len() - before)
+    let before = log
+        .spans(Marker::DataRow(0))
+        .filter(|(start, _)| *start < boundary)
+        .count();
+    (before, log.count(Marker::DataRow(0)) - before)
 }
 
-fn transient_table_bytes(log: &Log, transient: Option<Marker>) -> Option<usize> {
-    let transient = transient?;
-    let table_start = log.span(transient).1;
-    let table_end = log
+fn transient_table_bytes(log: &Log, transient: Option<(usize, usize)>) -> Option<usize> {
+    let (_, table_start) = transient?;
+    let (table_end, _) = log
         .spans(Marker::DataRow(0))
-        .iter()
-        .map(|(start, _)| *start)
-        .find(|start| *start > table_start)?;
+        .find(|(start, _)| *start > table_start)?;
     Some(table_end - table_start)
 }
 
@@ -557,8 +555,8 @@ pub fn profile(options: &Options) -> Result<Profiled, SetupError> {
 
     let coverage_ok;
     if let Some(acct) = acct {
-        let transient = transient_marker(&log, report.control_section);
-        let transient_start_s = transient.and_then(|marker| time_at(&run, log.span(marker)));
+        let transient = transient_span(&log, report.control_section);
+        let transient_start_s = transient.and_then(|span| time_at(&run, span));
         let (rows_before_transient, rows_after_transient) = rows_around(&log, transient);
         let ac_present = acct.ac_analysis_s > 0.0
             || acct.ac_load_s > 0.0
@@ -647,4 +645,32 @@ pub fn profile(options: &Options) -> Result<Profiled, SetupError> {
         stdout: run.stdout.clone(),
         stderr: run.stderr.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const START: &str = "Initial Transient Solution\n";
+    const ROWS: &str = "No. of Data Rows : 3\n";
+
+    #[test]
+    fn only_a_unique_transient_marker_bounds_the_analysis() {
+        let one = accounting::scan(&[ROWS, START, "table\n", ROWS].concat());
+        let span = (ROWS.len(), ROWS.len() + START.len());
+        assert_eq!(transient_span(&one, false), Some(span));
+        assert_eq!(transient_span(&one, true), None);
+        assert_eq!(rows_around(&one, Some(span)), (1, 1));
+        assert_eq!(
+            transient_table_bytes(&one, Some(span)),
+            Some("table\n".len())
+        );
+
+        for text in [ROWS.to_owned(), [START, ROWS, START].concat()] {
+            let log = accounting::scan(&text);
+            assert_eq!(transient_span(&log, false), None, "{text:?}");
+            assert_eq!(rows_around(&log, None), (0, 0));
+            assert_eq!(transient_table_bytes(&log, None), None);
+        }
+    }
 }
