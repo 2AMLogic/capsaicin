@@ -173,6 +173,8 @@
 //! capacitances of chapter 7, and `charge_ac/` the capacitance with gate
 //! overlap, fringing and junction depletion (`docs/bsim4.md`, "The intrinsic
 //! charges and capacitances").
+//! `charge_ac/conducting_*` holds the matrix at the ports of a conducting
+//! wrapper (`bsim4_port/`).
 //! With `CAPSAICIN_BSIM4_REPORT` set, the core refusals are tallied per
 //! device (`docs/bsim4.md`).
 //! The cold decks hold their 0.5 V forward body or reversed drain bias, with
@@ -436,6 +438,8 @@ use capsaicin_modelcard::{
     BinRule, Instance as Call, Library, LibraryBuilder, ResolvedInstance, SeriesResistance,
 };
 use capsaicin_netlist::parse_signed_number;
+
+mod bsim4_port;
 
 fn decks_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/bsim4_decks")
