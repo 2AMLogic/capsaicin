@@ -12,6 +12,56 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ### 2026-12-29
 
+- **PR #615**: bsim4: intrinsic, overlap and fringing charges and capacitances (#121)
+- **PR #618**: Model Gummel-Poon BJT excess phase in AC and transient
+- **PR #619**: Compare BSIM-CMG four-port AC, charge derivatives and switching with ngspice
+- **PR #614**: bsim4: source and drain junction charge and capacitance
+- **PR #613**: diode: read a given eg at tlev = 2
+- **PR #611**: chore(loom): resync installed Loom to v0.20.203
+- **PR #610**: diode: recombination, tunnelling, sidewall resistance and noise parameters
+- **PR #608**: docs(bsim4): close out the DC core comparison against the oracle
+- **PR #606**: test(bsim4): hold the gf180mcu 3.3 V and 6 V devices at a forward body bias and the 16 V instance
+- **PR #601**: Lower @(initial_step) and compare the generated VBIC 1.3 block with its OpenVAF build
+- **PR #605**: test(bsim4): hold the substrate-resistance networks with conducting body junctions
+- **PR #602**: test(verilog-a): compare the BSIM-CMG DC block with ngspice
+- **PR #603**: feat(bjt): built-in Gummel-Poon bipolar transistor (level 1) checked against ngspice
+- **PR #604**: test(bsim4): hold the cold and hot sky130 decks at their 0.5 V body biases
+- **PR #594**: Give generated blocks no gmin in the solved circuit
+- **PR #590**: feat(diode): built-in SPICE junction diode (level 1 and 3) as a batched newton::Block, checked against ngspice
+- **PR #596**: test(bsim4): hold every binned sky130 device at a forward body bias of 0.5 V
+- **PR #582**: Lower the Verilog-A idt time integral with initial condition and reset (#578)
+- **PR #592**: Fix the ascending MOSVAR ramp: allow for voltage rounding in the current convergence test
+- **PR #593**: test(bsim4): hold the gf180mcu 5 V and _dss FETs at a forward body bias of 0.5 V
+- **PR #591**: test(bsim4): hold the 10 V asymmetric pair in reverse operation beyond half a volt
+- **PR #583**: Emit and differentially verify the SG13G2 cap_cmomi and cap_cmomf models
+- **PR #588**: feat: verify SG13G2 resistor and varactor blocks against ngspice
+- **PR #587**: test(bsim4): locate the conductances the oracle prints at the DIBL floor and the resistance cancellation
+- **PR #576**: Validate the generated PSP block across bias, geometry and temperature
+- **PR #581**: BSIM4: source and drain junction diode DC currents and conductances
+- **PR #467**: feat(bsim4): check a shared model at the geometry set up last
+- **PR #570**: Support Verilog-A branches with a contributed voltage and their flow read
+- **PR #580**: chore(loom): resync installed Loom to v0.20.200
+- **PR #579**: Lower BSIM-CMG's accumulating variables (CDSCDR_i, VSAT1R_i)
+- **PR #566**: Lower variables assigned and read under related conditions
+- **Issue #617** (closed): test(verilog-a): compare generated BSIM-CMG 107 small-signal AC capacitances and transient response against ngspice
+- **Issue #616** (closed): bjt: implement Gummel-Poon excess phase (ptf) and verify SKY130 npn cards against ngspice
+- **Issue #612** (closed): diode: at tlev = 2 the oracle reads an eg given on the card, and we ignore it
+- **Issue #609** (closed): Implement diode recombination (isr, nr), tunneling (jtun, jtunsw, ntun, xtitun, keg), and sidewall resistance (rsw) terms against ngspice
+- **Issue #599** (closed): Implement the built-in Gummel-Poon bipolar transistor (level 1) as a batched newton::Block checked against ngspice
+- **Issue #598** (closed): Lower the VBIC 1.3 Verilog-A model and compare a generated block with its OpenVAF build
+- **Issue #597** (closed): Generate, compile and compare one BSIM-CMG 107 device block with the oracle (first slice of #251)
+- **Issue #589** (closed): Gear-2 fails on an ascending MOSVAR gate ramp at −40 °C
+- **Issue #586** (closed): Transient on a compiled Verilog-A block carries a 1e-12 S gmin that the oracle does not add
+- **Issue #585** (closed): Implement the built-in SPICE semiconductor junction diode (level 1 and level 3) as a batched newton::Block checked against ngspice
+- **Issue #584** (closed): Emit and differentially verify the IHP SG13G2 r3_cmc and mosvar Verilog-A compact models as batched device blocks against ngspice
+- **Issue #578** (closed): Lower the Verilog-A idt time-integral operator with initial condition in capsaicin-verilog-a for non-quasi-static compact models
+- **Issue #577** (closed): Implement BSIM4 source and drain junction diode DC currents and conductances (diomod 0, 1 and 2) against the ngspice oracle
+- **Issue #568** (closed): Emit and differentially verify the IHP SG13G2 cap_cmomi and cap_cmomf MoM capacitor models
+- **Issue #567** (closed): Decide how BSIM-CMG's two accumulating variables (CDSCDR_i, VSAT1R_i) lower
+- **Issue #564** (closed): Accept `$simparam` in Verilog-A parameter defaults, as R3_CMC uses it
+- **Issue #563** (closed): Support Verilog-A branches with a contributed voltage and the flow read of such a branch
+- **Issue #562** (closed): Lower Verilog-A variables assigned and read under related parameter conditions
+
 - **PR #561**: Write the PSP block's evaluate as several methods, so rustc can build it (#550)
 - **Issue #550** (closed): The generated PSP block neither optimizes nor carries debug information: rustc is killed on it
 

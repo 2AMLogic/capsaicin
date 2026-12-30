@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-29T00:44:55Z (snapshot; compare against live labels)_
+_Generated: 2026-12-30T00:56:32Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -18,7 +18,7 @@ _None._
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle
+- **#121**: [Epic #16] Phase 2: Charge and capacitance models, gate and junction currents
 
 ## Important
 
@@ -26,8 +26,6 @@ _None._
 
 - **#434**: Solve .op and .dc of a linear deck with the sparse solver and check them against ngspice
 - **#437**: Add the capsaicin command: run a deck and write an ngspice-readable raw file *(held)*
-- **#562**: Lower Verilog-A variables assigned and read under related parameter conditions
-- **#563**: Support Verilog-A branches with a contributed voltage and the flow read of such a branch
 
 ## Ready
 
@@ -39,24 +37,20 @@ _None._
 
 `loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
 
-- **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle — open PR #467 (held)
+_None._
 
 ## In Progress
 
 Issues currently being built (`loom:building`).
 
+- **#121**: [Epic #16] Phase 2: Charge and capacitance models, gate and junction currents
 - **#434**: Solve .op and .dc of a linear deck with the sparse solver and check them against ngspice
-- **#562**: Lower Verilog-A variables assigned and read under related parameter conditions
-- **#563**: Support Verilog-A branches with a contributed voltage and the flow read of such a branch
-- **#564**: Accept `$simparam` in Verilog-A parameter defaults, as R3_CMC uses it
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#467**: feat(bsim4): check a shared model at the geometry set up last *(held)*
-- **#565**: Accept $simparam in Verilog-A parameter defaults, as R3_CMC uses it
-- **#570**: Support Verilog-A branches with a contributed voltage and their flow read
+- **#620**: bsim4: compare conducting pinned wrappers with the oracle's AC response at their ports (#121)
 
 ## Approved (Awaiting Merge)
 
@@ -68,34 +62,33 @@ _None._
 
 Issues carrying `loom:curated`.
 
-- **#120**: [Epic #16] Phase 2: BSIM4 DC core against the oracle *(curated)*
+- **#121**: [Epic #16] Phase 2: Charge and capacitance models, gate and junction currents *(curated)*
 - **#123**: [Epic #16] Phase 2: Newton iteration with device limiting, gmin and source stepping *(curated)* *(held)*
 - **#434**: Solve .op and .dc of a linear deck with the sparse solver and check them against ngspice *(curated)*
 - **#437**: Add the capsaicin command: run a deck and write an ngspice-readable raw file *(curated)* *(held)*
-- **#562**: Lower Verilog-A variables assigned and read under related parameter conditions *(curated)*
-- **#563**: Support Verilog-A branches with a contributed voltage and the flow read of such a branch *(curated)*
-- **#564**: Accept `$simparam` in Verilog-A parameter defaults, as R3_CMC uses it *(curated)*
+- **#607**: Compare the pinned sky130 cells with internal nodes once a circuit solve covers BSIM4 *(curated)* *(held)*
 
 ## Proposed (Architect / Hermit)
 
-- **#249**: [Epic #24] Phase 2: Compile compact-model Verilog-A into batched Rust, starting with PSP *(architect)* *(held)*
-- **#250**: [Epic #24] Phase 2: SG13G2 compiled device coverage *(architect)* *(held)*
-- **#251**: [Epic #24] Phase 2: ASAP7 BSIM-CMG compiled device coverage *(architect)* *(held)*
-- **#466**: Reuse the shared allocation counter in the sparse-solver tests *(hermit)* *(held)*
-- **#476**: Reuse the shared circuit builder in AC and transient fixture loaders *(hermit)* *(held)*
-- **#481**: Read the clamped-a2 bin outcomes from the BSIM4 oracle table *(hermit)* *(held)*
-- **#487**: Reuse the factorization of fixed transient clamp matrices *(hermit)* *(held)*
-- **#502**: Store profiler log markers with their byte ranges *(hermit)* *(held)*
+- **#250**: [Epic #24] Phase 2: SG13G2 compiled device coverage *(architect)*
+- **#251**: [Epic #24] Phase 2: ASAP7 BSIM-CMG compiled device coverage *(architect)*
+- **#466**: Reuse the shared allocation counter in the sparse-solver tests *(hermit)*
+- **#476**: Reuse the shared circuit builder in AC and transient fixture loaders *(hermit)*
+- **#481**: Read the clamped-a2 bin outcomes from the BSIM4 oracle table *(hermit)*
+- **#487**: Reuse the factorization of fixed transient clamp matrices *(hermit)*
+- **#502**: Store profiler log markers with their byte ranges *(hermit)*
 - **#545**: Skip the full transient matrix reload after step halving *(hermit)*
 - **#557**: Share the sparse solve used by linear transient steps and Newton updates *(hermit)*
 - **#572**: Remove the uncalled Model::mfactor_alias query *(hermit)*
+- **#575**: Share the smoke-fixture and matrix helpers across the Verilog-A tests *(hermit)*
+- **#595**: Remove the empty Geometry::UNHELD list and the unheld() query *(hermit)*
+- **#600**: Remove the WASM runner request fields that the workbench never sends *(hermit)*
 
 ## Epics
 
-- **#3**: Epic: Project foundation — CI gates, licence gate and the pinned ngspice oracle *(held)*
 - **#12**: Epic: Linear core — parser, MNA, sparse LU with a batched interface, DC/AC/transient
 - **#16**: Epic: BSIM4, batched — sky130 and gf180mcu devices matching ngspice
-- **#20**: Epic: Sweep engine and batched solve — corners and Monte Carlo as one job *(held)*
+- **#20**: Epic: Sweep engine and batched solve — corners and Monte Carlo as one job
 - **#24**: Epic: Compiled Verilog-A models — SG13G2 and ASAP7 device support
 
 ## Backlog Balance
@@ -104,13 +97,13 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 1 |
-| Important | 4 |
+| Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 4 |
-| Held, no other bucket | 7 |
-| PRs awaiting review | 3 |
+| In Progress (`loom:building`) | 2 |
+| Held, no other bucket | 5 |
+| PRs awaiting review | 1 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 7 |
-| Architect / Hermit proposals | 11 |
-| Active epics | 5 |
+| Curated | 5 |
+| Architect / Hermit proposals | 13 |
+| Active epics | 4 |
 <!-- guide:plan-body:end -->
