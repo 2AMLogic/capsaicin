@@ -640,12 +640,91 @@ impl Network {
     }
 }
 
+/// The oracle's intrinsic matrix at one point, in the physical frame, twice
+/// over: as it prints it, and with the body column replaced by the derivative
+/// of its own charges. The source column closes each row of either. Both are
+/// made of the charge reference alone.
+struct Intrinsic {
+    printed: Matrix,
+    derivative: Matrix,
+}
+
+impl Intrinsic {
+    /// `printed` is `@m[c<i><j>]` of the operating frame and `derivative[i]`
+    /// that of `@m[q<i>]` over the intrinsic body, `i` in `dgsb` order.
+    fn new(printed: impl Fn(u8, u8) -> f64, derivative: [f64; 4], reverse: bool) -> Self {
+        // Below zero drain bias `d` and `s` exchange.
+        let physical = |t: u8| operating_to_physical(t, reverse);
+        let mut matrices = [[[0.0; 4]; 4]; 2];
+        for (row, i) in (*b"dgsb").into_iter().enumerate() {
+            for (which, matrix) in matrices.iter_mut().enumerate() {
+                let body = if which == 0 {
+                    printed(i, b'b')
+                } else {
+                    derivative[row]
+                };
+                let [d, g] = [printed(i, b'd'), printed(i, b'g')];
+                for (j, value) in [(b'd', d), (b'g', g), (b'b', body), (b's', -d - g - body)] {
+                    matrix[physical(i)][physical(j)] = value;
+                }
+            }
+        }
+        let [printed, derivative] = matrices;
+        Intrinsic {
+            printed,
+            derivative,
+        }
+    }
+}
+
+fn operating_to_physical(terminal: u8, reverse: bool) -> usize {
+    match terminal {
+        b'd' if reverse => S,
+        b's' if reverse => D,
+        b'd' => D,
+        b'g' => G,
+        b's' => S,
+        _ => B,
+    }
+}
+
+/// The port matrices an excepted entry is judged by.
+struct Judged {
+    /// The candidate's response.
+    ours: Matrix,
+    /// The response of the oracle's printed intrinsic terms.
+    printed: Matrix,
+    /// The raw AC response plus the change the derivatives of the oracle's
+    /// charges make in place of its printed terms.
+    adjusted: Matrix,
+}
+
+/// Judge `candidate` at one point. Only `ours` depends on it: the reference
+/// is the oracle's AC response and charge reference through the network,
+/// which is held fixed.
+fn judge(network: &Network, candidate: Matrix, raw: Matrix, oracle: &Intrinsic) -> Judged {
+    let printed = network.capacitance(oracle.printed, 1e6);
+    let derivative = network.capacitance(oracle.derivative, 1e6);
+    let mut adjusted = raw;
+    for i in 0..4 {
+        for j in 0..4 {
+            adjusted[i][j] += derivative[i][j] - printed[i][j];
+        }
+    }
+    Judged {
+        ours: network.capacitance(candidate, 1e6),
+        printed,
+        adjusted,
+    }
+}
+
 /// Every entry of the port matrix and of the intrinsic matrix, with the
 /// wrapper conducting. The port reference is the raw AC response, except for
 /// the entries of a 4.5 card where the printed body column of the oracle is
 /// not the derivative of its own charges (`docs/bsim4.md`). There the
 /// printed values must explain the raw response through the same network, and
-/// the response with the derivative is what this code is held to.
+/// this code is held to the raw response plus the change the derivative makes
+/// ([`judge`]).
 #[test]
 fn a_conducting_pinned_wrapper_matches_the_oracle_at_its_ports() {
     let directory = decks_dir().join("charge_ac");
@@ -708,14 +787,7 @@ fn a_conducting_pinned_wrapper_matches_the_oracle_at_its_ports() {
 
             // The intrinsic charges and matrix. The oracle prints the
             // operating frame: below zero drain bias `d` and `s` exchange.
-            let physical = |t: u8| match t {
-                b'd' if reverse => S,
-                b's' if reverse => D,
-                b'd' => D,
-                b'g' => G,
-                b's' => S,
-                _ => B,
-            };
+            let physical = |t: u8| operating_to_physical(t, reverse);
             let middle = format!("{device}m");
             let at_step = |suffix: &str, q: &str| charge(&format!("{device}{suffix}"), q);
             // The step of the intrinsic body, as the oracle solved it: the
@@ -725,8 +797,6 @@ fn a_conducting_pinned_wrapper_matches_the_oracle_at_its_ports() {
                 (step / (2.0 * BODY_STEP) - 1.0).abs() < 1e-2,
                 "{name}: {device}: a body step of {step:e} V"
             );
-            // The printed body column less the derivative of the charges.
-            let mut difference = [[0.0; 4]; 4];
             let mut derivative = [0.0; 4];
             for (row, i) in (*b"dgsb").into_iter().enumerate() {
                 let q = format!("q{}", i as char);
@@ -765,27 +835,50 @@ fn a_conducting_pinned_wrapper_matches_the_oracle_at_its_ports() {
                 let what = format!("{charge_name} @{device}[c{}s]", i as char);
                 hold(&what, got, closed, floor, rtol);
             }
-            for (row, i) in (*b"dgb").into_iter().enumerate() {
-                let row = [0, 1, 3][row];
-                let printed = charge(&middle, &format!("c{}b", i as char));
-                difference[physical(i)][B] = printed - derivative[row];
-            }
-            // The rows of the device sum to zero, and so do the columns.
-            let source_row = physical(b's');
-            difference[source_row][B] =
-                -(difference[physical(b'd')][B] + difference[G][B] + difference[B][B]);
-            for row in &mut difference {
-                row[physical(b's')] = -row[B];
-            }
-
-            let ours = network.capacitance(terminals.capacitance, 1e6);
-            let mut printed = terminals.capacitance;
-            for (row, add) in printed.iter_mut().zip(difference) {
-                for (value, add) in row.iter_mut().zip(add) {
-                    *value += add;
+            let oracle = Intrinsic::new(
+                |i, j| charge(&middle, &format!("c{}{}", i as char, j as char)),
+                derivative,
+                reverse,
+            );
+            let raw: Matrix = std::array::from_fn(|i| {
+                std::array::from_fn(|j| {
+                    value(
+                        device,
+                        &format!("c{}{}", b"dgsb"[i] as char, b"dgsb"[j] as char),
+                    )
+                })
+            });
+            let judged = judge(&network, terminals.capacitance, raw, &oracle);
+            let ours = judged.ours;
+            // A candidate 5 % off moves no reference, and misses each one.
+            let off = terminals.capacitance.map(|row| row.map(|c| 1.05 * c));
+            let perturbed = judge(&network, off, raw, &oracle);
+            assert_eq!(perturbed.printed, judged.printed, "{name}: {device}");
+            assert_eq!(perturbed.adjusted, judged.adjusted, "{name}: {device}");
+            // The oracle's printed body column is not the derivative of its
+            // own charges at a point with an exception.
+            if corpus.exceptions.iter().any(|&(n, _)| n == point) {
+                let column = physical(b'b');
+                assert!(
+                    (0..4).any(|i| error(
+                        oracle.printed[i][column],
+                        oracle.derivative[i][column],
+                        CAPACITANCE_FLOOR
+                    ) > rtol),
+                    "{name}: {device}: the oracle agrees with itself"
+                );
+                if std::env::var_os("CAPSAICIN_BSIM4_REPORT").is_some() {
+                    for i in *b"dgsb" {
+                        let row = physical(i);
+                        eprintln!(
+                            "body {name} {device} c{}b printed {:.6} derivative {:.6}",
+                            i as char,
+                            oracle.printed[row][column] * 1e15,
+                            oracle.derivative[row][column] * 1e15,
+                        );
+                    }
                 }
             }
-            let printed = network.capacitance(printed, 1e6);
             // The control: the same device with every internal node at the
             // body port.
             let resistors = network.resistors.take();
@@ -794,7 +887,7 @@ fn a_conducting_pinned_wrapper_matches_the_oracle_at_its_ports() {
             for i in 0..4 {
                 for j in 0..4 {
                     let entry = format!("c{}{}", b"dgsb"[i] as char, b"dgsb"[j] as char);
-                    let raw = value(device, &entry);
+                    let raw = raw[i][j];
                     let misses = |got: f64| error(got, raw, CAPACITANCE_FLOOR) > rtol;
                     let what = format!("{name} @{device}[{entry}]");
                     let listed_entry = corpus
@@ -812,17 +905,30 @@ fn a_conducting_pinned_wrapper_matches_the_oracle_at_its_ports() {
                     // The printed values explain the raw response, and this
                     // code meets the response with the derivative.
                     let explains = format!("{what}, from the printed values");
-                    hold(&explains, printed[i][j], raw, CAPACITANCE_FLOOR, rtol);
-                    let adjusted = raw - (printed[i][j] - ours[i][j]);
+                    hold(
+                        &explains,
+                        judged.printed[i][j],
+                        raw,
+                        CAPACITANCE_FLOOR,
+                        rtol,
+                    );
+                    let adjusted = judged.adjusted[i][j];
                     let what = format!("{what}, adjusted");
                     hold(&what, ours[i][j], adjusted, CAPACITANCE_FLOOR, rtol);
+                    assert!(
+                        error(perturbed.ours[i][j], adjusted, CAPACITANCE_FLOOR) > rtol,
+                        "{what}: a perturbed candidate meets it"
+                    );
                     exceptions.push((point, entry.clone()));
                     if std::env::var_os("CAPSAICIN_BSIM4_REPORT").is_some() {
                         eprintln!(
-                            "exception {name} {device} {entry} raw {:.6} adjusted {:.6} residual {:.1e}",
+                            "exception {name} {device} {entry} raw {:.6} printed {:.6} \
+                             adjusted {:.6} raw-residual {:.1e} adjusted-residual {:.1e}",
                             raw * 1e15,
+                            judged.printed[i][j] * 1e15,
                             adjusted * 1e15,
-                            error(ours[i][j], raw, CAPACITANCE_FLOOR)
+                            error(ours[i][j], raw, CAPACITANCE_FLOOR),
+                            error(ours[i][j], adjusted, CAPACITANCE_FLOOR)
                         );
                     }
                 }

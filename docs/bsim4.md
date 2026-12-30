@@ -869,13 +869,10 @@ with the three internal nodes tied to the body port and match with it.
 **Exceptions.** The cards are 4.5, apart from gf180mcu `pfet_06v0` (`x22` to
 `x28`), which is 4.6; its 112 port entries match the raw AC response. Of the
 896 entries, 869 match it. The other 27, listed below, are body and operating-source
-columns (`d` is the operating source in reverse). For each, the printed body
-column less the derivative of the oracle's charges, carried through the same
-network, reproduces the raw value at `1e-3`; the adjusted reference is the
-raw value less the difference that substitution makes, and this code meets
-it. The test pins these point and entry keys: it requires raw agreement
-everywhere else, a raw miss at each listed entry, and both comparisons
-above there.
+columns (`d` is the operating source in reverse). Each
+is held by the three checks of "The reference of an excepted entry" below.
+The test pins these point and entry keys: it requires raw agreement
+everywhere else, and a raw miss at each listed entry.
 
 | Point | `vd`, `vg`, `vb` at the ports (V) | Entry | Raw AC (fF) | Adjusted reference (fF) | Raw residual, relative |
 |---|---|---|---|---|---|
@@ -906,6 +903,55 @@ above there.
 | gf180mcu `x20` `nfet_06v0` 10/0.7 | (-0.6, 1.2, -1.0) | `csd` | 4.273214 | 4.250499 | 5.3e-03 |
 | gf180mcu `x20` `nfet_06v0` 10/0.7 | (-0.6, 1.2, -1.0) | `csb` | -4.010714 | -3.987999 | 5.7e-03 |
 | gf180mcu `x20` `nfet_06v0` 10/0.7 | (-0.6, 1.2, -1.0) | `cbd` | -5.898965 | -5.890102 | 1.5e-03 |
+
+#### The reference of an excepted entry
+
+The rule covers the excepted entries of `conducting_*` and of `geometry_*`
+(below). Each is one entry of one point, on a 4.5 card, in the body or
+operating-source column, and passes three checks:
+
+1. **The oracle disagrees with itself.** At the same card, size, corner,
+   temperature and intrinsic bias, its printed body column is not the
+   derivative of its own charges (the table below). Its source column closes
+   each row on the other three, so it carries the same difference with the
+   opposite sign.
+2. **The printed terms explain the raw response.** The intrinsic matrix made
+   of the printed gate, drain and body columns, carried through the network,
+   reproduces the raw AC entry at `1e-3`. The same matrix with the
+   derivatives in the body column gives a second response. The adjusted
+   reference is the raw entry plus the second response less the first.
+3. **This code meets the adjusted reference** at `1e-3`.
+
+Both intrinsic matrices are made of `conducting_*_charge.expected` or
+`geometry_*_charge.expected` alone. The network they are carried through
+(its conductances, the DC voltages of its internal nodes, and the overlap
+and junction capacitances) is this code's and is held fixed; the raw
+agreement of the other entries and check 2 are what test it. The test
+repeats each point with the candidate's intrinsic capacitances 5 % high:
+the reference stays the same to the bit, and every excepted entry misses it.
+The raw and adjusted values are in the tables of the two sections; this code
+is within `4e-9` of each adjusted one.
+
+The body column of each excepted point, in fF, as printed / derivative, in
+the oracle's operating frame (in reverse, `x6`, `x7`, `x13`, `x20`, `x27` and
+`x28` here, `d` is the physical source):
+
+| Point | `cdb` | `cgb` | `csb` | `cbb` |
+|---|---|---|---|---|
+| conducting sky130 `x6` | -0.041203 / -0.040231 | -0.172262 / -0.172900 | -0.056979 / -0.056683 | 0.270444 / 0.269814 |
+| conducting sky130 `x7` | -0.041109 / -0.039674 | -0.159274 / -0.160199 | -0.059874 / -0.059455 | 0.260257 / 0.259329 |
+| conducting sky130 `x13` | -0.062279 / -0.059929 | -0.312203 / -0.313802 | -0.083983 / -0.083245 | 0.458465 / 0.456976 |
+| conducting sky130 `x23` | -0.791560 / -0.789577 | -2.678228 / -2.679795 | -1.179817 / -1.179282 | 4.649606 / 4.648654 |
+| conducting sky130 `x25` | -0.663697 / -0.662553 | -1.978718 / -1.979696 | -0.993825 / -0.993529 | 3.636240 / 3.635778 |
+| conducting gf180mcu `x20` | -1.385845 / -1.363130 | -0.987046 / -1.008160 | -1.785653 / -1.778390 | 4.158544 / 4.149681 |
+| geometry sky130 `x6` | -0.200086 / -0.201141 | -0.605024 / -0.604333 | -0.262139 / -0.262467 | 1.067249 / 1.067941 |
+| geometry sky130 `x13` | -1.430112 / -1.407346 | -0.380707 / -0.399998 | -1.978086 / -1.971194 | 3.788905 / 3.778537 |
+| geometry sky130 `x27` | -0.767456 / -0.761188 | -0.176089 / -0.181425 | -1.105895 / -1.104083 | 2.049440 / 2.046696 |
+| geometry sky130 `x28` | -0.858394 / -0.824801 | 0.282664 / 0.254152 | -1.203861 / -1.193706 | 1.779591 / 1.764354 |
+| geometry gf180mcu `x13` | -4.092273 / -4.005054 | -2.487248 / -2.558194 | -5.417480 / -5.390028 | 11.997001 / 11.953276 |
+
+`CAPSAICIN_BSIM4_REPORT=1` with the test's name and `--nocapture` prints
+these and each excepted entry.
 
 #### Other widths, lengths and finger counts
 
@@ -942,10 +988,8 @@ miss it.
 
 **Exceptions.** Of the 896 port entries, 865 match the raw AC response. The
 other 31, on 4.5 cards, are body and operating-source columns that pass the
-three checks of the section above: the printed body column differs from the
-derivative of the oracle's charges, the printed values reproduce the raw entry
-through the same network, and this code meets the adjusted reference. The
-4.6 card, gf180mcu `pfet_06v0`, has none.
+three checks of "The reference of an excepted entry" below. The 4.6 card,
+gf180mcu `pfet_06v0`, has none.
 
 | Point | `vd`, `vg`, `vb` at the ports (V) | Entry | Raw AC (fF) | Adjusted reference (fF) | Raw residual, relative |
 |---|---|---|---|---|---|
