@@ -33,8 +33,12 @@ changed, and why it matters. The format is set out in
   slopes used by the small-signal wrapper comparison (#629).
 - The same four-port comparison covers sky130's `nfet_20v0`,
   `nfet_20v0_nvt` and `pfet_20v0`, with their bias-dependent drift resistor
-  and parasitic diodes. `docs/bsim4.md` lists what stays open: two corners
-  of `nfet_20v0` and four off-state tuples of `nfet_20v0_nvt` (#121).
+  and parasitic diodes, at every catalogue corner, temperature and bias
+  (#121).
+- The BSIM4 DC core gives the conductances of an off device whose current
+  rounds by more than its narrow difference steps allow, as of
+  `nfet_20v0_nvt` at 125 °C and a −20 V body, where it refused the point
+  (#121).
 - The BSIM4 intrinsic and four-port capacitances are compared with ngspice-47
   on conducting sky130 and gf180mcu wrappers at further widths, lengths and
   finger counts, forward and reverse (#121).

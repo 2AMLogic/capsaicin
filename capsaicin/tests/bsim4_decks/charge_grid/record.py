@@ -86,6 +86,17 @@ def deck(device, w, l, corner, temp, points, step_scale=1.0):
         instances="\n".join(instances), observations="\n".join(print_lines)), keys, ports)
 
 
+# At -40 C with every port at zero, the oracle leaves the MOSFET's drain and
+# bulk a rounding error above its source at these corners of the n-channel 20 V
+# device. The C-V model jumps there, so the reference holds that side and the
+# comparison evaluates the candidate on it (`docs/bsim4.md`). The deck must
+# read these (vds, vbs) exactly.
+ROUNDED_ZERO = {
+    ("sky130_nfet_20v0", "leak", -40): (5.70587593709164155e-25, 4.85974992436306873e-27),
+    ("sky130_nfet_20v0", "wafer", -40): (4.61686107643130967e-33, 2.08222543370179702e-35),
+}
+
+
 def port_deck(device, w, l, corner, temp, points):
     """Measure the four columns with independent copies at the same DC bias."""
     library, call, path = wrapper(device, w, l, corner)
@@ -104,9 +115,14 @@ def port_deck(device, w, l, corner, temp, points):
                 observations.append("print " + " ".join(f"v({pin})" for pin in internal))
                 ports.update({f"v({pin})": 0.0 for pin in internal})
             if device.startswith("sky130_") and vd == vb == 0:
+                rounded = ROUNDED_ZERO.get((device, corner, temp)) if vg == 0 else None
                 bulk = f"@m.x{n}{drive}.{path}[vbs]"
                 observations.append("print " + bulk)
                 ports[bulk] = 0.0
+                if rounded:
+                    drain = f"@m.x{n}{drive}.{path}[vds]"
+                    observations.append("print " + drain)
+                    ports[drain], ports[bulk] = rounded
             for t, pin, v in zip(TERMINALS, pins, (vd, vg, 0, vb)):
                 instances.append(f"v{pin} {pin} 0 {v:.12g} ac {int(t == drive)}")
                 ports[f"v({pin})"] = v
@@ -158,7 +174,7 @@ def operating(sample):
     return [abs(d), g - min(d, 0.0), b - min(d, 0.0), *charges]
 
 
-def batches(device, points, port_grid=False):
+def batches(device, points, port_grid=False, corner=None, temp=None):
     # Solve a gate sweep at a time through the high-voltage drift networks,
     # and a body level at a time (65 points) for their port tables, where
     # loading the library dominates a small deck.
@@ -166,7 +182,12 @@ def batches(device, points, port_grid=False):
     size = len(points)
     if "20v0" in device or "16v0" in device:
         size = 65 if port_grid else 13
-    return [points[start:start + size] for start in range(0, len(points), size)]
+    split = [points[start:start + size] for start in range(0, len(points), size)]
+    # One gate sweep of this port table (points 170 to 182) converges a point
+    # at a time but not among the copies of a larger deck.
+    if port_grid and (device, corner, temp) == ("sky130_nfet_20v0", "wafer", 125):
+        split[2:] = [points[130:169], *[[p] for p in points[169:182]], points[182:]]
+    return split
 
 
 def intrinsic_row(values):
@@ -197,7 +218,7 @@ def record(binary, entry, corner, port_grid):
     rows = [f"# ngspice-47 {device} {corner} W={w}um L={l}um", "\t".join(header)]
     with tempfile.TemporaryDirectory() as tmp:
         for temp in TEMPERATURES:
-            for batch in batches(device, points, port_grid):
+            for batch in batches(device, points, port_grid, corner, temp):
                 try:
                     # At half the original body step for a port comparison,
                     # the second derivative estimate can distinguish a real
@@ -243,12 +264,6 @@ def main():
         # The 16 V sky130 wrapper circuits remain open on #121.
         pending = {"sky130_nfet_g5v0d16v0", "sky130_pfet_g5v0d16v0"}
         entries = [e for e in entries if e[0] not in pending]
-        # At these corners of the n-channel 20 V device the oracle leaves the
-        # bulk of a grounded device a rounding error off zero, across the C-V
-        # jump there, and the check in `measure` refuses the point.
-        entries = [(*e[:4], [c for c in e[4] if not (e[0] == "sky130_nfet_20v0"
-                                                     and c in ("leak", "wafer"))])
-                   for e in entries]
     if args.deck:
         device, corner, temp, point = args.deck
         entry = next((e for e in entries if e[0] == device), None)
@@ -256,7 +271,7 @@ def main():
                 or not point.isdigit() or not 1 <= int(point) <= 195):
             parser.error("choose a catalogue device, its corner, a grid temperature and point 1..195")
         points = list(biases(entry[3]))
-        selected = next(batch for batch in batches(device, points, args.ports)
+        selected = next(batch for batch in batches(device, points, args.ports, corner, int(temp))
                         if points[int(point) - 1] in batch)
         make_deck = port_deck if args.ports else deck
         inputs = (device, entry[1], entry[2], corner, int(temp), selected)

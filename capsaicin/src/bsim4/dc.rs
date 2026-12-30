@@ -2238,6 +2238,21 @@ impl Dc {
                         return Ok(centred);
                     }
                 }
+                // A current far below its own terms, as of an off device at
+                // a large reverse body bias, rounds by more than the noise
+                // above allows, and the steps so far disagree on a smooth
+                // curve. A wider step resolves it. It stands only if it is
+                // uniform across its own step and agrees with the wide one,
+                // which a jump or a kink inside either stencil prevents.
+                const WIDER_STEP: f64 = 1.0e-4;
+                if let (Some(plus), Some(minus)) = (sample(WIDER_STEP)?, sample(-WIDER_STEP)?) {
+                    let centred = (plus - minus) / (2.0 * WIDER_STEP);
+                    let jump = ((plus - i0) - (i0 - minus)) / WIDER_STEP;
+                    let budget = 1.0e-3 * centred.abs() + 8.0 * current_roundoff(i0) / WIDER_STEP;
+                    if jump.abs() <= budget && (wide - centred).abs() <= budget {
+                        return Ok(centred);
+                    }
+                }
                 return Err(Unsupported(
                     "a conductance across a discontinuity of the current",
                 ));
