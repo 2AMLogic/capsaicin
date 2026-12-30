@@ -67,9 +67,10 @@ const REQUIRE_PDK: &str = "CAPSAICIN_BSIM4_REQUIRE_PDK";
 /// harness, the model-card reader that resolves the pinned card, and the
 /// netlist crate whose number scanner reads the decks. The corpus workflow
 /// is filtered by paths, so each filter must name them.
-const CORPUS_BSIM4_PATHS: [&str; 5] = [
+const CORPUS_BSIM4_PATHS: [&str; 6] = [
     "capsaicin/src/bsim4/**",
     "capsaicin/tests/bsim4_oracle.rs",
+    "capsaicin/tests/bsim4_port/**",
     "capsaicin/tests/bsim4_decks/**",
     "capsaicin-modelcard/**",
     "capsaicin-netlist/**",

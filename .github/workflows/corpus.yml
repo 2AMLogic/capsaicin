@@ -41,6 +41,7 @@ on:
       - device-oracle/**
       - capsaicin/src/bsim4/**
       - capsaicin/tests/bsim4_oracle.rs
+      - capsaicin/tests/bsim4_port/**
       - capsaicin/tests/bsim4_decks/**
       - capsaicin/src/diode/**
       - capsaicin/tests/diode_oracle.rs
@@ -66,6 +67,7 @@ on:
       - device-oracle/**
       - capsaicin/src/bsim4/**
       - capsaicin/tests/bsim4_oracle.rs
+      - capsaicin/tests/bsim4_port/**
       - capsaicin/tests/bsim4_decks/**
       - capsaicin/src/diode/**
       - capsaicin/tests/diode_oracle.rs

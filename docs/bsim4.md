@@ -837,7 +837,14 @@ references.
 `1e-19 C`, and the sixteen derivatives, at `1e-3` with a floor of
 `1e-18 F`. The gate and drain columns are the printed ones, the body column
 is the central difference of the oracle's charges, and the source column
-closes each row on the other three.
+closes each row on the other three. The difference is divided by the step of
+the intrinsic body as the oracle solved it, the two readings of `@m[vbs]`,
+not by the step at the port: the substrate network lies between them.
+
+**Metric.** Every comparison here, intrinsic, raw, adjusted and the control
+without the network, is that of `docs/models.md`: an entry passes when both
+values are at or below the floor, and otherwise its error is the difference
+over the largest of the two magnitudes and the floor.
 
 **Port matrix.** The reference is `Im(I_i) / (2 pi f)` into port `i` with
 port `j` excited by 1 V at `f = 1 MHz` and the other three at AC ground;
@@ -854,17 +861,19 @@ the three are the body port. The reduction to the ports is exact in the
 complex system. No wrapper here has a terminal resistance. This assembly is
 test code, not the circuit block of #122.
 
-The network matters at the tolerance: 64 of the 448 sky130 entries miss
+The network matters at the tolerance: 63 of the 448 sky130 entries miss
 with the three internal nodes tied to the body port and match with it.
 
-**Exceptions.** All cards here are 4.5. Of the 896 entries, 869 match the
-raw AC response. The other 27, listed below, are body and operating-source
+**Exceptions.** The cards are 4.5, apart from gf180mcu `pfet_06v0` (`x22` to
+`x28`), which is 4.6; its 112 port entries match the raw AC response. Of the
+896 entries, 869 match it. The other 27, listed below, are body and operating-source
 columns (`d` is the operating source in reverse). For each, the printed body
 column less the derivative of the oracle's charges, carried through the same
 network, reproduces the raw value at `1e-3`; the adjusted reference is the
 raw value less the difference that substitution makes, and this code meets
-it. The test fails on any residual the printed values do not explain, and
-on a change in the number of exceptions.
+it. The test pins these point and entry keys: it requires raw agreement
+everywhere else, a raw miss at each listed entry, and both comparisons
+above there.
 
 | Point | `vd`, `vg`, `vb` at the ports (V) | Entry | Raw AC (fF) | Adjusted reference (fF) | Raw residual, relative |
 |---|---|---|---|---|---|

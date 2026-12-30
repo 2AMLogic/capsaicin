@@ -21,6 +21,271 @@ const SB: usize = 5;
 const DB: usize = 6;
 const NODES: usize = 7;
 
+/// The drain, gate and body voltages of the seven points of each wrapper, in
+/// the n-channel frame: `CONDUCTING_B` of `update_ac.py`.
+const BIASES: [[f64; 3]; 7] = [
+    [0.05, 1.2, -0.001],
+    [0.6, 0.9, -0.5],
+    [1.8, 1.2, -0.001],
+    [1.8, 1.8, -0.9],
+    [1.2, 0.5, -0.001],
+    [-0.6, 1.2, -1.0],
+    [-1.2, 1.8, -1.5],
+];
+/// The body step of the charge decks to each side, `BODY_STEP` there.
+const BODY_STEP: f64 = 1e-4;
+
+/// A wrapper call: cell, sign, parameters and the release of its card.
+type Cell = (&'static str, f64, &'static str, Release);
+
+/// What one PDK's pair of decks holds, and what the comparison must find.
+struct Corpus {
+    pdk: &'static str,
+    libraries: &'static [&'static str],
+    cells: [Cell; 4],
+    /// The port entries, by device number, that miss the raw AC response and
+    /// are held to the adjusted reference (`docs/bsim4.md`).
+    exceptions: &'static [(usize, &'static str)],
+    /// The number of entries that miss without the substrate network.
+    network_needed: usize,
+}
+
+const CORPORA: [Corpus; 2] = [
+    Corpus {
+        pdk: "sky130",
+        libraries: &[r#".lib "$CAPSAICIN_PDK_SKY130/models/sky130.lib.spice" tt"#],
+        cells: [
+            (
+                "sky130_fd_pr__nfet_01v8",
+                1.0,
+                "w=1 l=0.15",
+                Release::Bsim45,
+            ),
+            (
+                "sky130_fd_pr__pfet_01v8",
+                -1.0,
+                "w=1 l=0.15",
+                Release::Bsim45,
+            ),
+            (
+                "sky130_fd_pr__nfet_g5v0d10v5",
+                1.0,
+                "w=10 l=2",
+                Release::Bsim45,
+            ),
+            (
+                "sky130_fd_pr__nfet_01v8",
+                1.0,
+                "w=4 l=0.5 nf=4",
+                Release::Bsim45,
+            ),
+        ],
+        exceptions: &[
+            (6, "cdb"),
+            (6, "cgb"),
+            (6, "csd"),
+            (6, "csb"),
+            (6, "cbd"),
+            (6, "cbb"),
+            (7, "cdb"),
+            (7, "cgb"),
+            (7, "csd"),
+            (7, "csb"),
+            (7, "cbd"),
+            (7, "cbb"),
+            (13, "cdb"),
+            (13, "cgd"),
+            (13, "cgb"),
+            (13, "csd"),
+            (13, "csb"),
+            (13, "cbd"),
+            (13, "cbb"),
+            (23, "cdb"),
+            (25, "cdb"),
+        ],
+        network_needed: 63,
+    },
+    Corpus {
+        pdk: "gf180mcu",
+        libraries: &[
+            r#".include "$CAPSAICIN_PDK_GF180MCU/design.spice""#,
+            r#".lib "$CAPSAICIN_PDK_GF180MCU/sm141064.spice" typical"#,
+        ],
+        cells: [
+            ("nfet_03v3", 1.0, "w=10u l=0.28u", Release::Bsim45),
+            ("pfet_03v3", -1.0, "w=10u l=0.28u", Release::Bsim45),
+            ("nfet_06v0", 1.0, "w=10u l=0.7u", Release::Bsim45),
+            ("pfet_06v0", -1.0, "w=4u l=0.5u", Release::Bsim46),
+        ],
+        exceptions: &[
+            (20, "cdb"),
+            (20, "cgd"),
+            (20, "cgb"),
+            (20, "csd"),
+            (20, "csb"),
+            (20, "cbd"),
+        ],
+        network_needed: 0,
+    },
+];
+
+impl Corpus {
+    /// The 28 points by device number: the cell and `vd`, `vg`, `vb` at the
+    /// ports.
+    fn points(&self) -> impl Iterator<Item = (usize, Cell, [f64; 3])> + '_ {
+        self.cells
+            .iter()
+            .flat_map(|&cell| BIASES.map(|bias| (cell, bias.map(|v| cell.1 * v))))
+            .enumerate()
+            .map(|(k, (cell, bias))| (k + 1, cell, bias))
+    }
+
+    /// The lines of the AC deck: four excited copies of every point.
+    fn ac_deck(&self) -> Vec<String> {
+        let mut lines = vec![
+            format!(
+                "* Capacitance of conducting pinned {} wrappers by AC analysis at 1 MHz.",
+                self.pdk
+            ),
+            "* reltol: 1e-3".into(),
+            "* C[i][j] = -imag(i(v<i>_<device><j>)) / (2 pi f), the source of terminal j excited."
+                .into(),
+        ];
+        lines.extend(self.libraries.iter().map(|l| l.to_string()));
+        lines.push(".temp 27".into());
+        for (n, (cell, _, call, _), [vd, vg, vb]) in self.points() {
+            lines.push(format!("* device x{n} {cell} {vd} {vg} {vb}"));
+            for j in ["d", "g", "s", "b"] {
+                lines.push(format!(
+                    "x{n}{j} d{n}{j} g{n}{j} s{n}{j} b{n}{j} {cell} {call}"
+                ));
+                for (i, v) in [("d", vd), ("g", vg), ("s", 0.0), ("b", vb)] {
+                    let ac = u8::from(i == j);
+                    lines.push(format!("v{i}{n}{j} {i}{n}{j} 0 {v} ac {ac}"));
+                }
+            }
+        }
+        lines.push(".end".into());
+        lines
+    }
+
+    /// The lines of the charge deck: every point at three body biases.
+    fn charge_deck(&self) -> Vec<String> {
+        let mut lines = vec![
+            format!(
+                "* Charges of the conducting {} wrappers at three body biases.",
+                self.pdk
+            ),
+            "* reltol: 1e-3".into(),
+        ];
+        lines.extend(self.libraries.iter().map(|l| l.to_string()));
+        lines.push(".temp 27".into());
+        for (n, (cell, sign, call, _), [vd, vg, vb]) in self.points() {
+            for (suffix, step) in [("l", -BODY_STEP), ("m", 0.0), ("h", BODY_STEP)] {
+                let node = format!("{n}{suffix}");
+                lines.push(format!(
+                    "x{node} d{node} g{node} s{node} b{node} {cell} {call}"
+                ));
+                for (i, v) in [("d", vd), ("g", vg), ("s", 0.0), ("b", vb + sign * step)] {
+                    lines.push(format!("v{i}{node} {i}{node} 0 {v}"));
+                }
+            }
+        }
+        lines.push(".end".into());
+        lines
+    }
+
+    /// The observables of the AC reference.
+    fn ac_keys(&self) -> Vec<(String, String)> {
+        let mut keys = Vec::new();
+        for (n, ..) in self.points() {
+            for i in ["d", "g", "s", "b"] {
+                for j in ["d", "g", "s", "b"] {
+                    keys.push((format!("x{n}"), format!("c{i}{j}")));
+                }
+            }
+        }
+        keys
+    }
+
+    /// The observables of the charge reference.
+    fn charge_keys(&self) -> Vec<(String, String)> {
+        let mut keys = Vec::new();
+        for (n, ..) in self.points() {
+            for suffix in ["l", "m", "h"] {
+                let name = format!("x{n}{suffix}");
+                for kind in ["qd", "qg", "qs", "qb", "vbs"] {
+                    keys.push((name.clone(), kind.to_string()));
+                }
+                if suffix == "m" {
+                    for i in ["d", "g", "b", "s"] {
+                        for j in ["d", "g", "b"] {
+                            keys.push((name.clone(), format!("c{i}{j}")));
+                        }
+                    }
+                }
+            }
+        }
+        keys
+    }
+}
+
+/// The deck holds exactly these lines, numbers compared by value.
+fn assert_deck(name: &str, source: &str, want: &[String]) {
+    let same = |a: &str, b: &str| {
+        a == b
+            || matches!(
+                (parse_signed_number(a), parse_signed_number(b)),
+                (Some(a), Some(b)) if (a - b).abs() < 1e-12
+            )
+    };
+    let got: Vec<&str> = source.lines().collect();
+    for (number, (got, want)) in got.iter().zip(want).enumerate() {
+        let (a, b): (Vec<_>, Vec<_>) = (
+            got.split_whitespace().collect(),
+            want.split_whitespace().collect(),
+        );
+        assert!(
+            a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| same(a, b)),
+            "{name}: line {}: `{got}`, expected `{want}`",
+            number + 1
+        );
+    }
+    assert_eq!(got.len(), want.len(), "{name}: number of lines");
+}
+
+/// The reference holds each of these observables once and no other.
+fn assert_keys(name: &str, rows: &[(String, String, f64)], mut want: Vec<(String, String)>) {
+    let mut got: Vec<_> = rows
+        .iter()
+        .map(|(n, k, _)| (n.clone(), k.clone()))
+        .collect();
+    got.sort();
+    want.sort();
+    assert_eq!(got, want, "{name}: observables of the reference");
+}
+
+/// The relative error of the metric of `docs/models.md`: none when both are
+/// at or below the floor.
+fn error(got: f64, want: f64, floor: f64) -> f64 {
+    if got.abs() <= floor && want.abs() <= floor {
+        return 0.0;
+    }
+    (got - want).abs() / got.abs().max(want.abs()).max(floor)
+}
+
+/// Hold `got` to `want` by that metric.
+fn hold(what: &str, got: f64, want: f64, floor: f64, rtol: f64) {
+    let error = error(got, want, floor);
+    if std::env::var_os("CAPSAICIN_BSIM4_REPORT").is_some() {
+        eprintln!("{what} error {error:.3e} (here {got:.9e}, oracle {want:.9e})");
+    }
+    assert!(
+        error <= rtol,
+        "{what} = {got:.9e}, oracle {want:.9e}, error {error:.2e} > {rtol:.0e}"
+    );
+}
+
 type Matrix = [[f64; 4]; 4];
 type Admittance = [[f64; NODES]; NODES];
 
@@ -299,13 +564,24 @@ impl Network {
 fn a_conducting_pinned_wrapper_matches_the_oracle_at_its_ports() {
     let directory = decks_dir().join("charge_ac");
     let mut loaded = Libraries::new();
-    // The entries that carry the discrepancy, at the body and at the
-    // operating source.
-    for (pdk, expected_exceptions, expected_network_needed) in
-        [("sky130", (14, 7), 64), ("gf180mcu", (3, 3), 0)]
-    {
-        let name = format!("conducting_{pdk}");
+    for corpus in &CORPORA {
+        let name = format!("conducting_{}", corpus.pdk);
         let path = directory.join(format!("{name}.sp"));
+        let charge_name = format!("{name}_charge");
+        // The inventory needs no PDK.
+        let source = fs::read_to_string(&path).unwrap();
+        assert_deck(&name, &source, &corpus.ac_deck());
+        let charge_path = directory.join(format!("{charge_name}.sp"));
+        let charge_source = fs::read_to_string(&charge_path).unwrap();
+        assert_deck(&charge_name, &charge_source, &corpus.charge_deck());
+        let reference = path.with_extension("expected");
+        let text = expected_text(&reference);
+        let rtol = tolerance(&reference, &text);
+        let rows = expected(&text);
+        assert_keys(&name, &rows, corpus.ac_keys());
+        let charge_reference = charge_path.with_extension("expected");
+        let charge_rows = expected(&expected_text(&charge_reference));
+        assert_keys(&charge_name, &charge_rows, corpus.charge_keys());
         let circuit = parse(&path);
         let Some(library) = load_library(&circuit, &name, &mut loaded) else {
             assert!(!require_pdk(), "{name} requires its pinned PDK");
@@ -313,27 +589,13 @@ fn a_conducting_pinned_wrapper_matches_the_oracle_at_its_ports() {
             continue;
         };
         let library = Some(library);
-        let reference = path.with_extension("expected");
-        let text = expected_text(&reference);
-        let rtol = tolerance(&reference, &text);
-        let rows = expected(&text);
         let value = oracle_values(&rows, &name);
-        let charge_name = format!("{name}_charge");
-        let charge_reference = directory.join(format!("{charge_name}.expected"));
-        let charge_rows = expected(&expected_text(&charge_reference));
         let charge = oracle_values(&charge_rows, &charge_name);
         let checked = checked_geometries(&circuit, &resolve_deck(&circuit, library, &name));
-        let source = fs::read_to_string(&path).unwrap();
-        let (mut points, mut ports, mut exceptions) = (0, 0, (0, 0));
+        let mut exceptions = Vec::new();
         let mut network_needed = 0;
-        for line in source.lines() {
-            let Some(line) = line.strip_prefix("* device ") else {
-                continue;
-            };
-            let mut fields = line.split_whitespace();
-            let device = fields.next().unwrap();
-            fields.next().expect("the model");
-            let bias = [(); 3].map(|()| spice_number(fields.next().unwrap()));
+        for (point, (.., release), bias) in corpus.points() {
+            let device = &format!("x{point}");
             let number = &device[1..];
             let first = circuit
                 .devices
@@ -348,6 +610,7 @@ fn a_conducting_pinned_wrapper_matches_the_oracle_at_its_ports() {
                     .unwrap_or_else(|e| panic!("{name}: {device}: {e}"));
                 assert!(ohms == 0.0, "{name}: {device} has {ohms} ohm on a terminal");
             }
+            assert_eq!(found.params.release, release, "{name}: {device}");
             let mut network = Network::new(&found, &checked, bias);
             let sign = network.sign;
             let [vds, vgs, vbs] = network.biases();
@@ -369,19 +632,21 @@ fn a_conducting_pinned_wrapper_matches_the_oracle_at_its_ports() {
             };
             let middle = format!("{device}m");
             let at_step = |suffix: &str, q: &str| charge(&format!("{device}{suffix}"), q);
-            // `vb` of the deck, in the n-channel frame: the body steps of
-            // 1e-4 V of `update_ac.py`.
-            let step = 2e-4;
+            // The step of the intrinsic body, as the oracle solved it: the
+            // substrate network keeps it from the step at the port.
+            let step = at_step("h", "vbs") - at_step("l", "vbs");
+            assert!(
+                (step / (2.0 * BODY_STEP) - 1.0).abs() < 1e-2,
+                "{name}: {device}: a body step of {step:e} V"
+            );
             // The printed body column less the derivative of the charges.
             let mut difference = [[0.0; 4]; 4];
             let mut derivative = [0.0; 4];
             for (row, i) in (*b"dgsb").into_iter().enumerate() {
                 let q = format!("q{}", i as char);
                 let observable = terminal_observable(&terminals, &q, sign, reverse);
-                check(
-                    &charge_name,
-                    device,
-                    &q,
+                hold(
+                    &format!("{charge_name} @{device}[{q}]"),
                     observable.0,
                     charge(&middle, &q),
                     observable.1,
@@ -396,7 +661,8 @@ fn a_conducting_pinned_wrapper_matches_the_oracle_at_its_ports() {
                     } else {
                         charge(&middle, &column)
                     };
-                    check(&charge_name, device, &column, got, want, floor, rtol);
+                    let what = format!("{charge_name} @{device}[{column}]");
+                    hold(&what, got, want, floor, rtol);
                 }
                 // The source column closes the row on the other three.
                 let (got, floor) =
@@ -410,15 +676,8 @@ fn a_conducting_pinned_wrapper_matches_the_oracle_at_its_ports() {
                         })
                         .iter()
                         .sum::<f64>();
-                check(
-                    &charge_name,
-                    device,
-                    &format!("c{}s", i as char),
-                    got,
-                    closed,
-                    floor,
-                    rtol,
-                );
+                let what = format!("{charge_name} @{device}[c{}s]", i as char);
+                hold(&what, got, closed, floor, rtol);
             }
             for (row, i) in (*b"dgb").into_iter().enumerate() {
                 let row = [0, 1, 3][row];
@@ -450,42 +709,50 @@ fn a_conducting_pinned_wrapper_matches_the_oracle_at_its_ports() {
                 for j in 0..4 {
                     let entry = format!("c{}{}", b"dgsb"[i] as char, b"dgsb"[j] as char);
                     let raw = value(device, &entry);
-                    let close =
-                        |got: f64| (got - raw).abs() <= rtol * raw.abs().max(CAPACITANCE_FLOOR);
-                    ports += 1;
-                    if close(ours[i][j]) {
-                        network_needed += usize::from(!close(without[i][j]));
+                    let misses = |got: f64| error(got, raw, CAPACITANCE_FLOOR) > rtol;
+                    let what = format!("{name} @{device}[{entry}]");
+                    let listed_entry = corpus
+                        .exceptions
+                        .iter()
+                        .any(|&(n, e)| n == point && e == entry);
+                    network_needed += usize::from(!listed_entry && misses(without[i][j]));
+                    if !listed_entry {
+                        hold(&what, ours[i][j], raw, CAPACITANCE_FLOOR, rtol);
                         continue;
                     }
-                    assert_eq!(
-                        found.params.release,
-                        Release::Bsim45,
-                        "{name}: {device} {entry}: {:e} against {raw:e}",
-                        ours[i][j]
-                    );
-                    // Unexplained residuals fail here.
-                    check(
-                        &name,
-                        device,
-                        &entry,
-                        printed[i][j],
-                        raw,
-                        CAPACITANCE_FLOOR,
-                        rtol,
-                    );
-                    if j == B {
-                        exceptions.0 += 1;
-                    } else {
-                        assert_eq!(j, physical(b's'), "{name}: {device} {entry}");
-                        exceptions.1 += 1;
+                    assert!(misses(ours[i][j]), "{what}: a stale exception");
+                    assert_eq!(found.params.release, Release::Bsim45, "{what}");
+                    assert!(j == B || j == physical(b's'), "{what}: its column");
+                    // The printed values explain the raw response, and this
+                    // code meets the response with the derivative.
+                    let explains = format!("{what}, from the printed values");
+                    hold(&explains, printed[i][j], raw, CAPACITANCE_FLOOR, rtol);
+                    let adjusted = raw - (printed[i][j] - ours[i][j]);
+                    let what = format!("{what}, adjusted");
+                    hold(&what, ours[i][j], adjusted, CAPACITANCE_FLOOR, rtol);
+                    exceptions.push((point, entry.clone()));
+                    if std::env::var_os("CAPSAICIN_BSIM4_REPORT").is_some() {
+                        eprintln!(
+                            "exception {name} {device} {entry} raw {:.6} adjusted {:.6} residual {:.1e}",
+                            raw * 1e15,
+                            adjusted * 1e15,
+                            error(ours[i][j], raw, CAPACITANCE_FLOOR)
+                        );
                     }
                 }
             }
-            points += 1;
         }
-        assert_eq!((points, ports), (4 * 7, 4 * 7 * 16), "{name}");
-        assert_eq!(exceptions, expected_exceptions, "{name}");
+        // Every listed entry was met, each once.
+        let listed: Vec<_> = corpus
+            .exceptions
+            .iter()
+            .map(|&(n, e)| (n, e.to_string()))
+            .collect();
+        exceptions.sort();
+        let mut sorted = listed;
+        sorted.sort();
+        assert_eq!(exceptions, sorted, "{name}");
         // The entries that hold only with the network: without it they miss.
-        assert_eq!(network_needed, expected_network_needed, "{name}");
+        assert_eq!(network_needed, corpus.network_needed, "{name}");
     }
 }

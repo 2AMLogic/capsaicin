@@ -161,7 +161,8 @@ for name, variable, library, cells in PINNED:
                     charges.append(f"v{i}{node} {i}{node} 0 {sign * v:.10g}")
                 # gf180mcu names the MOSFET of a wrapper `m0`.
                 mosfet = f"@m.x{node}." + ("m0" if "gf180" in name else f"m{cell}")
-                kinds = [f"q{i}" for i in "dgsb"]
+                # vbs: the intrinsic body bias the DC solve reached.
+                kinds = [f"q{i}" for i in "dgsb"] + ["vbs"]
                 if suffix == "m":
                     kinds += [f"c{i}{j}" for i in "dgb" for j in "dgb"] + [f"cs{j}" for j in "dgb"]
                 operating += [(node, mosfet, kind) for kind in kinds]
