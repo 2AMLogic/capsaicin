@@ -3955,6 +3955,42 @@ fn a_body_response_at_the_roundoff_of_the_narrow_stencil_is_evaluated() {
     }
 }
 
+/// At 125 °C and a −20 V body the current of the off device rounds by more
+/// than the narrow steps allow for, and the 10 µV step leaves its one-sided
+/// slopes just over a part in a thousand apart. The curve is smooth, so the
+/// conductances are those of the neighbouring gate biases.
+#[test]
+fn an_off_device_whose_current_rounds_coarsely_has_conductances() {
+    let deck = "pinned_sky130_nfet_20v0_nvt_grid_sf.sp";
+    let mut circuit = parse(&decks_dir().join(deck));
+    circuit.temp = 125.0;
+    circuit.devices[0].instance.temp = 125.0;
+    let mut loaded = Libraries::new();
+    let library = load_library(&circuit, deck, &mut loaded);
+    if library.is_none() {
+        assert!(!require_pdk(), "{deck} requires its pinned PDK");
+        return;
+    }
+    let mut devices = resolve_deck(&circuit, library, deck);
+    let checked = checked_geometries(&circuit, &devices);
+    // The intrinsic device, as the port comparison evaluates it.
+    assert!(devices[0].params.set("rbodymod", 0.0));
+    let found = &devices[0];
+    let dc = dc_for_device(found, &checked);
+    // The internal biases the wrapper solve reaches at (15, 0, -20) V.
+    let [vds, vgs, vbs] = [14.999994748459, -1.4098463640661e-9, -19.999999900431];
+    let gm = |vgs: f64| {
+        dc.evaluate(&found.instance, vds, vgs, vbs)
+            .unwrap_or_else(|e| panic!("vgs = {vgs:e} V: {e}"))
+            .gm
+    };
+    let (at, beside) = (gm(vgs), gm(1e-3));
+    assert!(
+        at > 0.0 && at < beside && ((at - beside) / beside).abs() <= 0.1,
+        "{at:e} and {beside:e}"
+    );
+}
+
 /// The oracle's parameter check clamps a negative `prwg` at the geometry it
 /// sets up last for a model. In `refused/resistance_gate_setup.sp` the wide
 /// shared device (m1) keeps `prwg` and prints the digits of the earlier

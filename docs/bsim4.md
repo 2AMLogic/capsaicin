@@ -484,6 +484,22 @@ and the `(5, 0, -10) V` instance of the grid deck of the device passed
 on the roundoff of its own bias alone.
 `a_body_response_at_the_roundoff_of_the_narrow_stencil_is_evaluated`
 holds the point at `(5, 0, -12) V` and at `(5, 0, -20) V`.
+Both of those steps can also disagree on a smooth curve: an off device at
+125 °C and a −20 V body carries a current whose roundoff is larger than
+the estimate the detector allows. On `nfet_20v0_nvt` at `fs`, (Vd, Vg,
+Vb) = (5, 0, −20) V at the ports, the one-sided slopes of one intrinsic
+conductance differ by a factor of three at 10 nV and by 1.1 parts in a
+thousand at 10 µV. The core then takes the derivative of its equations at
+the bias, and accepts it only where the 10 µV slope agrees with it to a
+part in a thousand, beyond the roundoff of that step. A wider difference
+step is no substitute. In `derivative_branches.sp`, the `pole` model with
+`rdsw=1e-13 rdswmin=200 prwg=-1.00000004813684984` has its pole 2 nV from
+the operating overdrive: the 10 µV and 100 µV slopes step over it and
+agree on about +2.1 mS, where ngspice-47 prints a `gm` of −2.462514 mS.
+The derivative gives the latter, the slopes do not confirm it, and the
+core refuses (`the_conductances_stay_on_the_branch_of_the_gate_resistance_pole`).
+The four port tuples of "The 20 V wrappers at their ports" that the core
+refused before this rule are held by `catalogue_charges_and_capacitances`.
 The core also refuses ill-conditioned internal resistances and the
 degenerate card values measured below.
 With `rbodymod = 1` or `2` the three entry points solve the intrinsic body
@@ -824,9 +840,8 @@ The decks:
 
 Not covered yet, and left to further increments of #121:
 
-- The sky130 16 V wrapper-port grids, the `leak` and `wafer` corners of
-  `nfet_20v0` and four tuples of `nfet_20v0_nvt` at the ports (below), and
-  the separate RF paths.
+- The sky130 16 V wrapper-port grids, the two zero-bias port tuples of
+  `nfet_20v0` (both below) and the separate RF paths.
   The catalogue tables below give the intrinsic and port inventories.
 - `capmod` 0 and 1 are refused. Values outside 0 to 2 reset to 2 on both
   release lines, through either `Params::set` or the public field.
@@ -944,12 +959,14 @@ drain and source exchange places.
 | PDK | Device/corner pairs compared | Port tuples compared | Raw AC entries matched | Adjusted BSIM4.5 entries |
 |---|---:|---:|---:|---:|
 | gf180mcu | 55 | 32,175 | 511,800 | 3,000 |
-| sky130 | 70 | 40,946 | 644,513 | 10,623 |
-| Total | 125 | 73,121 | 1,156,313 | 13,623 |
+| sky130 | 72 | 42,118 | 663,247 | 10,641 |
+| Total | 127 | 74,293 | 1,175,047 | 13,641 |
 
-Every tuple of those device/corner pairs has a comparison but four. Those
-and the 1,170 tuples of the `leak` and `wafer` corners of `nfet_20v0` are
-listed under "The 20 V wrappers at their ports". The 5,850 sky130 port
+Every tuple of those device/corner pairs has a comparison but two, the
+zero-bias tuples of `nfet_20v0` at `leak` and `wafer`, −40 °C ("Zero bias
+at `leak` and `wafer`" below). They are unresolved, stay open on #121 and
+are not in the counts above; their 32 entries have a conditional check, 9
+of them adjusted. The 5,850 sky130 port
 tuples of `nfet_g5v0d16v0` and `pfet_g5v0d16v0`, 2,925 each, are also still
 to be compared. Their cards are `rdsmod = 1`, and the port network here does not
 stamp external resistances. Their port matrices and the separate sky130 RF paths, including the
@@ -1007,9 +1024,9 @@ printed terms, its signed residual against raw AC, propagated change,
 adjusted reference and candidate, all in farads. The same key retrieves
 the printed and charge-derived intrinsic entries in the two measurement
 tables. The test checks the exact list of entries requiring adjustment.
-Of these entries, 9,480 drive the body and 4,143 drive the operating
-source (4,038 at physical S and 105 at physical D). The largest relative
-error for the printed response against raw AC is 1.28e−7. For the
+Of these entries, 9,494 drive the body and 4,147 drive the operating
+source (4,042 at physical S and 105 at physical D). The largest relative
+error for the printed response against raw AC is 2.89e−7. For the
 candidate against the adjusted reference it is 1.38e−5.
 [Port tables](../capsaicin/tests/bsim4_decks/charge_grid/ports) and
 [per-entry record](../capsaicin/tests/bsim4_decks/charge_grid/ports/adjustments.txt).
@@ -1056,33 +1073,37 @@ branch:
 
 The port decks of these devices take one body level (65 biases) at a time.
 
-The `leak` and `wafer` corners of `nfet_20v0` have no port table. With the
-drain and body ports at the source potential the oracle leaves the MOSFET's
-bulk a rounding error off zero, `4.9e-27 V` at `leak` and `2.1e-35 V` at
-`wafer`, −40 °C. The capacitance jumps across zero there, and the sign
-changes with the solver options and `.nodeset`, with a gate sweep in a deck
-as with a body level. This is not an exclusion: the 1,170 tuples stay open
-on #121. Their intrinsic charges and capacitances are compared.
+**Zero bias at `leak` and `wafer`.** With every port at zero and −40 °C,
+the oracle leaves the drain and the bulk of the `nfet_20v0` MOSFET a
+rounding error above its source. The drain junction capacitance jumps
+there, by 1.18 fF in the port `Cdd` at `leak`: with the drain and bulk of
+the candidate at exactly zero the printed terms miss the raw entry by
+1.4 %. The oracle's values, read from the port deck, are:
 
-These four tuples have no port comparison. All are at 125 °C with the gate
-at 0 V and the body at −20 V:
-
-| Table | Point | Drain |
+| Corner | `vds` | `vbs` |
 |---|---:|---:|
-| `nfet_20v0_nvt`, `fs` | 144 | 5 V |
-| `nfet_20v0_nvt`, `fs` | 170 | 15 V |
-| `nfet_20v0_nvt`, `sf` | 170 | 15 V |
-| `nfet_20v0_nvt`, `sf` | 183 | 20 V |
+| `leak` | 5.70587593709164e−25 V | 4.85974992436307e−27 V |
+| `wafer` | 4.61686107643131e−33 V | 2.08222543370180e−35 V |
 
-The DC core refuses them with "a conductance across a discontinuity of the
-current". The channel current there is below 1 nA and `Dc::drain_current`
-returns it, but the difference stencil of `Dc::evaluate` does not give a
-slope: at (15 V, 0 V, −20 V) on `sf` it succeeds at gate voltages of
-`1e-9` V, `1e-3` V and `-1e-5` V and refuses at 0 V, `1e-7` V and
-`1e-5` V. This is a limitation of the candidate, not an exclusion: the four
-tuples stay open on
-[#121](https://github.com/2AMLogic/capsaicin/issues/121). The test requires
-exactly this list. Their intrinsic charges and capacitances are compared.
+The candidate solves the wrapper to exactly zero on every node, so **these
+two tuples have no port comparison and stay open on
+[#121](https://github.com/2AMLogic/capsaicin/issues/121)**. In `Cdd`, the
+solved state gives 84.4390 fF against 85.6181 fF of raw AC at `leak`
+(1.4 %) and 39.5890 fF against 42.0866 fF at `wafer` (5.9 %).
+
+The port tables hold the oracle's side, and `record.py` requires the deck
+to read the values above exactly. The test makes a conditional check: it
+puts the candidate's drain and bulk on those values at these two tuples
+only (`ROUNDED_ZERO`), which holds the AC response given that side of the
+jump, not the DC solution. The sign is a property of the oracle's solve
+under the deck's solver options, not of the device: a `.nodeset` of `d1`
+gives the other sign at `leak`, where `Cdd` is then 59.9366 fF. No options
+tried left the oracle at exactly zero. The intrinsic deck of `wafer`
+rounds its bulk below zero.
+
+The port table of `nfet_20v0` at `wafer`, 125 °C takes points 170 to 182
+one at a time: the deck of that gate sweep among the others of its body
+level does not reach an operating point.
 
 #### Conducting wrappers at their ports
 
