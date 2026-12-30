@@ -131,6 +131,11 @@ def port_deck(device, w, l, corner, temp, points):
     solver = solver_options(device)
     if device.startswith("sky130_"):
         solver += " noopiter"  # Start the substrate network at zero via source stepping.
+    if "g5v0d16v0" in device:
+        # Finer gmin steps run a zero-bias bulk down to exactly zero. The
+        # default steps leave a residue of either sign, on either side of the
+        # C-V jump there.
+        solver += " itl1=1000 gminfactor=2"
     text = (HERE / "ports.sp.in").read_text().format(
         device=device, corner=corner, temp=temp, library=library, solver=solver,
         instances="\n".join(instances), biases="\n".join(observations),
@@ -260,10 +265,6 @@ def main():
     if args.half_step and not (args.ports and args.deck):
         parser.error("--half-step requires --ports --deck")
     entries = list(catalogue())
-    if args.ports:
-        # The 16 V sky130 wrapper circuits remain open on #121.
-        pending = {"sky130_nfet_g5v0d16v0", "sky130_pfet_g5v0d16v0"}
-        entries = [e for e in entries if e[0] not in pending]
     if args.deck:
         device, corner, temp, point = args.deck
         entry = next((e for e in entries if e[0] == device), None)

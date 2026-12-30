@@ -1,4 +1,9 @@
-//! The wrappers of sky130's 20 V devices: a drift resistor between the drain
+//! The wrappers of sky130's 16 V and 20 V devices. The 16 V pair has a drift
+//! resistor between the drain port and `d1`, and behind `d1` the MOSFET
+//! with the external resistances of its `rdsmod = 1` card and its substrate
+//! network; its wrapper's two diodes have zero area and add nothing.
+//!
+//! The 20 V devices have a drift resistor between the drain
 //! port and a node `d1`, whose value the n-channel devices make a function of the voltages at the ports and at `d1`, parasitic diodes from
 //! the drain port, `d1` and the source port to the body port, and behind
 //! `d1` the MOSFET with its diffusion resistances and substrate network.
@@ -186,6 +191,13 @@ impl Card {
 
 impl Drift {
     pub(super) fn new(cell: &str, corner: &str, temp: f64, resistance: SeriesResistance) -> Self {
+        if cell.ends_with("fet_g5v0d16v0") {
+            return Drift {
+                resistance,
+                temp,
+                diodes: Vec::new(),
+            };
+        }
         let (drain, source) = match cell {
             "sky130_fd_pr__nfet_20v0" => (&NFET_DRAIN, Some(&NFET_SOURCE)),
             "sky130_fd_pr__nfet_20v0_nvt" => (&NATIVE_DRAIN, Some(&NATIVE_SOURCE)),
@@ -262,7 +274,8 @@ impl Network {
         };
         flow(D, D1, drift.current(v));
         let (d1, di, si) = (D1, self.node(DI), self.node(SI));
-        for (from, to, ohms) in [(d1, di, self.series.0), (S, si, self.series.1)] {
+        let series = self.series_at(v)?;
+        for (from, to, ohms) in [(d1, di, series.0), (S, si, series.1)] {
             if ohms != 0.0 {
                 flow(from, to, (v[from] - v[to]) / ohms);
             }
@@ -309,7 +322,10 @@ impl Network {
     /// Solve every internal node at DC by Newton's method on the currents
     /// leaving them, starting at the oracle's intrinsic voltages `start`.
     pub(super) fn settle_drift(&mut self, start: [f64; 3]) -> Result<(), Unsupported> {
-        let drift = self.drift.as_ref().expect("a drift wrapper");
+        let drift = self
+            .drift
+            .as_ref()
+            .expect("a wrapper with a drift resistor");
         let [vds, vgs, vbs] = start;
         let source = self.v[G] - vgs;
         let mut v = self.v;
@@ -387,6 +403,27 @@ impl Network {
         let Some(drift) = &self.drift else {
             return;
         };
+        // External resistances that read the gate or the body carry their
+        // dependence into the matrix, as the drift resistor does.
+        if self.external.is_some() {
+            let (d1, di, si) = (D1, self.node(DI), self.node(SI));
+            for (side, from, to) in [(0, d1, di), (1, S, si)] {
+                let current = |v: &[f64; NODES]| {
+                    let series = self.series_at(v).unwrap();
+                    (v[from] - v[to]) / [series.0, series.1][side]
+                };
+                // The source port is its own node, apart from `si`.
+                for k in [from, to, G, BI] {
+                    const H: f64 = 1e-6;
+                    let (mut up, mut down) = (self.v, self.v);
+                    up[k] += H;
+                    down[k] -= H;
+                    let slope = (current(&up) - current(&down)) / (2.0 * H);
+                    g[from][k] += slope;
+                    g[to][k] -= slope;
+                }
+            }
+        }
         for k in [D, G, S, B, D1] {
             const H: f64 = 1e-6;
             let (mut up, mut down) = (self.v, self.v);

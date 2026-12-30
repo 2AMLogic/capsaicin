@@ -840,8 +840,8 @@ The decks:
 
 Not covered yet, and left to further increments of #121:
 
-- The sky130 16 V wrapper-port grids, the two zero-bias port tuples of
-  `nfet_20v0` (both below) and the separate RF paths.
+- The two zero-bias port tuples of `nfet_20v0` (below) and the separate RF
+  paths.
   The catalogue tables below give the intrinsic and port inventories.
 - `capmod` 0 and 1 are refused. Values outside 0 to 2 reset to 2 on both
   release lines, through either `Params::set` or the public field.
@@ -918,8 +918,8 @@ take the dimensions set inside the wrappers, including the 4.62
 `pfet_20v0`. It includes the `nfet_20v0_nvt` at drain 20 V, gate 0 V,
 body −20 V, and the `pfet_20v0` points whose internal drain diode conducts.
 A circuit solve from the ports alone for these wrappers is tracked in
-[#607](https://github.com/2AMLogic/capsaicin/issues/607); the 20 V port
-comparison below starts from the oracle's voltages instead. The intrinsic
+[#607](https://github.com/2AMLogic/capsaicin/issues/607); the 16 V and 20 V
+port comparisons below start from the oracle's voltages instead. The intrinsic
 results use the internal biases ngspice obtained at those same points.
 The following section counts the catalogue port comparisons separately.
 The conducting, geometry and resistive suites also exercise selected
@@ -938,7 +938,8 @@ CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test --release -p capsaicin --test bsim4_ora
 
 The generator reads the library directives and internal MOSFET path of
 the matching pinned DC deck. For the 16 V sky130 pair the oracle uses
-its default gmin stepping at `reltol=1e-8`. The other devices use
+its default gmin stepping at `reltol=1e-8`, in finer steps for the port
+decks. The other devices use
 `reltol=1e-9` with source stepping, with a finer ramp for the two sky130
 20 V nFETs. The generator requires a converged operating point, one
 finite reading per requested observable, and measured port voltages
@@ -950,29 +951,25 @@ also resolves and evaluates each device.
 
 #### Four-port capacitance on the catalogue grid
 
-The port tables cover all 11 gf180mcu catalogue devices and 15 sky130
-devices at the same geometry, 195 biases and three temperatures as the
-intrinsic tables. Each reported tuple contains all 16 signed entries in
-physical D/G/S/B order, including points where the intrinsic operating
-drain and source exchange places.
+The port tables cover all 11 gf180mcu and 17 sky130 catalogue devices at
+the same geometry, 195 biases and three temperatures as the intrinsic
+tables. Each reported tuple contains all 16 signed entries in physical
+D/G/S/B order, including points where the intrinsic operating drain and
+source exchange places.
 
 | PDK | Device/corner pairs compared | Port tuples compared | Raw AC entries matched | Adjusted BSIM4.5 entries |
 |---|---:|---:|---:|---:|
 | gf180mcu | 55 | 32,175 | 511,800 | 3,000 |
-| sky130 | 72 | 42,118 | 663,247 | 10,641 |
-| Total | 127 | 74,293 | 1,175,047 | 13,641 |
+| sky130 | 82 | 47,968 | 754,665 | 12,823 |
+| Total | 137 | 80,143 | 1,266,465 | 15,823 |
 
-Every tuple of those device/corner pairs has a comparison but two, the
-zero-bias tuples of `nfet_20v0` at `leak` and `wafer`, −40 °C ("Zero bias
-at `leak` and `wafer`" below). They are unresolved, stay open on #121 and
-are not in the counts above; their 32 entries have a conditional check, 9
-of them adjusted. The 5,850 sky130 port
-tuples of `nfet_g5v0d16v0` and `pfet_g5v0d16v0`, 2,925 each, are also still
-to be compared. Their cards are `rdsmod = 1`, and the port network here does not
-stamp external resistances. Their port matrices and the separate sky130 RF paths, including the
-`rgatemod = 3` gate network on `rf_nfet_01v8`, remain open on
-[#121](https://github.com/2AMLogic/capsaicin/issues/121). The intrinsic
-table above includes all five devices.
+Every requested tuple has a comparison but two, the zero-bias tuples of
+`nfet_20v0` at `leak` and `wafer`, −40 °C ("Zero bias at `leak` and
+`wafer`" below). They are unresolved, stay open on #121 and are not in the
+counts above; their 32 entries have a conditional check, 9 of them
+adjusted. The separate sky130 RF paths, including the `rgatemod = 3` gate
+network on `rf_nfet_01v8`, are not catalogue devices and also remain open
+on [#121](https://github.com/2AMLogic/capsaicin/issues/121).
 
 The AC deck uses four copies of each wrapper at the requested DC bias.
 It drives one physical port of each copy with a 1 V signal at 1 MHz and
@@ -1024,8 +1021,10 @@ printed terms, its signed residual against raw AC, propagated change,
 adjusted reference and candidate, all in farads. The same key retrieves
 the printed and charge-derived intrinsic entries in the two measurement
 tables. The test checks the exact list of entries requiring adjustment.
-Of these entries, 9,494 drive the body and 4,147 drive the operating
-source (4,042 at physical S and 105 at physical D). The largest relative
+Of these entries, 11,081 are in the body column, 4,517 in the source
+column, 223 in the drain column and 2 in the gate column; a difference in
+an intrinsic body or source term reaches other port columns through the
+internal nodes of a wrapper. The largest relative
 error for the printed response against raw AC is 2.89e−7. For the
 candidate against the adjusted reference it is 1.38e−5.
 [Port tables](../capsaicin/tests/bsim4_decks/charge_grid/ports) and
@@ -1043,6 +1042,28 @@ python3 -I "$grid" --ports --half-step --deck gf180mcu_nfet_06v0_dss ss 125 61
 CAPSAICIN_BSIM4_REQUIRE_PDK=1 CAPSAICIN_BSIM4_PORT_REPORT=1 \
   cargo test --release -p capsaicin --test bsim4_oracle catalogue_charges_and_capacitances -- --nocapture
 ```
+
+#### The 16 V wrappers at their ports
+
+`nfet_g5v0d16v0` and `pfet_g5v0d16v0` put a drift resistor between the
+drain port and a node `d1`, and behind `d1` a `rdsmod = 1` MOSFET with its
+substrate network. The wrapper's two diodes take `area = ad/2` and
+`pj = pd/2`, which are zero at these calls, so the network carries none.
+The external source and drain resistances are stamped as their own
+branches. `Dc::series_resistances` gives them at the node voltages and
+`Dc::with_resistances_outside` evaluates the MOSFET at the nodes behind
+them. The small-signal stamp carries the resistances' dependence on the
+gate and the body, by central differences: the p-channel card has
+`prwb = -4e-4`. The DC solve is the one of the 20 V wrappers below, started
+at the oracle's intrinsic voltages.
+
+The AC decks of this pair add `itl1=1000 gminfactor=2` to the solver
+options. At zero drain and body bias the default gmin steps leave the
+oracle's bulk a residue of either sign, far below any physical voltage
+(−3.6e−300 V at one −40 °C point), and the junction capacitance jumps at
+zero: on that point the port `Cdd` moves by 46 aF. The finer steps bring
+the bulk to exactly zero, which `record.py` requires. The intrinsic tables
+of the pair keep their earlier solver options.
 
 #### The 20 V wrappers at their ports
 

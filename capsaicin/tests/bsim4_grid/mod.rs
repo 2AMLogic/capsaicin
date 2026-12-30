@@ -174,7 +174,7 @@ fn port_adjustments() -> HashMap<Key, Vec<Adjustment>> {
     }
     assert_eq!(
         by_point.values().map(Vec::len).sum::<usize>(),
-        13_650,
+        15_832,
         "number of recorded BSIM4.5 port adjustments"
     );
     by_point
@@ -294,15 +294,9 @@ fn catalogue_charges_and_capacitances() {
             let title = format!("# ngspice-47 {device} {corner} W={width}um L={length}um");
             let intrinsic = Table::new(&directory(), &filename);
             let mut lines = intrinsic.rows(&title, HEADER);
-            // The 16 V sky130 wrapper circuits remain open on #121
-            // (`docs/bsim4.md`).
-            let has_port_grid =
-                !matches!(*device, "sky130_nfet_g5v0d16v0" | "sky130_pfet_g5v0d16v0");
-            let ports = has_port_grid.then(|| {
-                port_files.insert(filename.clone());
-                Table::new(&directory().join("ports"), &filename)
-            });
-            let mut port_lines = ports.as_ref().map(|t| t.rows(&title, PORT_HEADER));
+            port_files.insert(filename.clone());
+            let ports = Table::new(&directory().join("ports"), &filename);
+            let mut port_lines = ports.rows(&title, PORT_HEADER);
             let suffix = if corner == nominal {
                 String::new()
             } else {
@@ -345,7 +339,7 @@ fn catalogue_charges_and_capacitances() {
                     if let Some((dc, resolved, _)) = &fet {
                         observation.compare(dc, &resolved.instance, &what);
                     }
-                    if let Some(port_lines) = &mut port_lines {
+                    {
                         let data = readings::<24>(port_lines.next(), tuple, &what);
                         let raw =
                             std::array::from_fn(|i| data[4 + i * 4..8 + i * 4].try_into().unwrap());
@@ -399,7 +393,7 @@ fn catalogue_charges_and_capacitances() {
                 }
             }
             assert!(
-                port_lines.iter_mut().all(|l| l.next().is_none()),
+                port_lines.next().is_none(),
                 "{filename}: unexpected port tuple"
             );
             assert!(lines.next().is_none(), "{filename}: unexpected tuple");
@@ -412,11 +406,11 @@ fn catalogue_charges_and_capacitances() {
     assert_eq!(devices, catalogue);
     assert_eq!(cases.len(), 137);
     assert_eq!(tuples, 80_145);
-    assert_eq!(port_files.len(), 127);
-    assert_eq!(port_tuples, 74_295);
+    assert_eq!(port_files.len(), 137);
+    assert_eq!(port_tuples, 80_145);
     // Without the PDKs no network is built.
     if require_pdk() {
-        assert_eq!((compared_tuples, conditional_tuples), (74_293, 2));
+        assert_eq!((compared_tuples, conditional_tuples), (80_143, 2));
     }
     assert!(
         ledger.is_empty(),
