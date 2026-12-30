@@ -440,6 +440,7 @@ use capsaicin_modelcard::{
 };
 use capsaicin_netlist::parse_signed_number;
 
+mod bsim4_grid;
 mod bsim4_port;
 
 fn decks_dir() -> PathBuf {
@@ -1154,6 +1155,27 @@ fn check(
     assert!(
         error <= rtol,
         "{deck_name}: @{instance}[{parameter}] = {got:.9e}, oracle {want:.9e}, error {error:.2e} > {rtol:.0e}"
+    );
+}
+
+/// Relative error according to `docs/models.md`, zero if both values are
+/// at or below the floor.
+fn error(got: f64, want: f64, floor: f64) -> f64 {
+    if got.abs() <= floor && want.abs() <= floor {
+        return 0.0;
+    }
+    (got - want).abs() / got.abs().max(want.abs()).max(floor)
+}
+
+/// Hold `got` to `want` by that metric.
+fn hold(what: &str, got: f64, want: f64, floor: f64, rtol: f64) {
+    let error = error(got, want, floor);
+    if std::env::var_os("CAPSAICIN_BSIM4_REPORT").is_some() {
+        eprintln!("{what} error {error:.3e} (here {got:.9e}, oracle {want:.9e})");
+    }
+    assert!(
+        error <= rtol,
+        "{what} = {got:.9e}, oracle {want:.9e}, error {error:.2e} > {rtol:.0e}"
     );
 }
 

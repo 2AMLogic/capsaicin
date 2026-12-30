@@ -476,27 +476,6 @@ fn assert_keys(name: &str, rows: &[(String, String, f64)], mut want: Vec<(String
     assert_eq!(got, want, "{name}: observables of the reference");
 }
 
-/// The relative error of the metric of `docs/models.md`: none when both are
-/// at or below the floor.
-fn error(got: f64, want: f64, floor: f64) -> f64 {
-    if got.abs() <= floor && want.abs() <= floor {
-        return 0.0;
-    }
-    (got - want).abs() / got.abs().max(want.abs()).max(floor)
-}
-
-/// Hold `got` to `want` by that metric.
-fn hold(what: &str, got: f64, want: f64, floor: f64, rtol: f64) {
-    let error = error(got, want, floor);
-    if std::env::var_os("CAPSAICIN_BSIM4_REPORT").is_some() {
-        eprintln!("{what} error {error:.3e} (here {got:.9e}, oracle {want:.9e})");
-    }
-    assert!(
-        error <= rtol,
-        "{what} = {got:.9e}, oracle {want:.9e}, error {error:.2e} > {rtol:.0e}"
-    );
-}
-
 type Matrix = [[f64; 4]; 4];
 type Admittance = [[f64; NODES]; NODES];
 

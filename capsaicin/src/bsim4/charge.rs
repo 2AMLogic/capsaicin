@@ -93,20 +93,53 @@ impl Dc {
         vgs: f64,
         vbs: f64,
     ) -> Result<TerminalCharges, Unsupported> {
+        let dc = self.for_charge(inst)?;
+        let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
+        dc.charges_n(inst, at.vds, at.vgs, at.vbs)
+    }
+
+    /// Intrinsic charges and their 4 × 4 voltage derivatives at a known
+    /// internal operating point. Supply physical D, G and B voltages relative
+    /// to the **internal source**. This entry point is for callers that already
+    /// have the solution of the series and substrate networks. Terminal order,
+    /// multiplication by finger and instance count, and signs are the same as
+    /// for [`Dc::terminal_charges`].
+    pub fn charges_at_intrinsic_bias(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        vbs: f64,
+    ) -> Result<TerminalCharges, Unsupported> {
+        let dc = self.for_charge(inst)?;
+        let sign = dc.sign();
+        dc.charges_n(inst, sign * vds, sign * vgs, sign * vbs)
+    }
+
+    fn for_charge(&self, inst: &Instance) -> Result<Dc, Unsupported> {
         let dc = self.for_current(inst)?;
-        let p = &dc.params;
-        if p.capmod != 2 {
+        if dc.params.capmod != 2 {
             return Err(Unsupported("a capacitance model other than capmod = 2"));
         }
-        let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
+        Ok(dc)
+    }
+
+    /// Prepared card and equivalent n-channel voltages, before the D/S swap.
+    fn charges_n(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        vbs: f64,
+    ) -> Result<TerminalCharges, Unsupported> {
         // A negative `xpart` disables the intrinsic charges in the oracle.
-        if p.xpart < 0.0 {
+        if self.params.xpart < 0.0 {
             return Ok(TerminalCharges::default());
         }
-        let size = dc.size(inst)?;
+        let size = self.size(inst)?;
         let scale = inst.m * inst.nf;
         // The source and drain exchange roles below zero drain bias.
-        let reverse = at.vds < 0.0;
+        let reverse = vds < 0.0;
         let mut result = TerminalCharges::default();
         // One pass for the voltage of the drain, the gate and the body.
         for (column, seed) in [
@@ -114,19 +147,19 @@ impl Dc {
             (1, [0.0, 1.0, 0.0]),
             (3, [0.0, 0.0, 1.0]),
         ] {
-            let mut vd = Dual::new(at.vds, seed[0]);
-            let mut vg = Dual::new(at.vgs, seed[1]);
-            let mut vb = Dual::new(at.vbs, seed[2]);
+            let mut vd = Dual::new(vds, seed[0]);
+            let mut vg = Dual::new(vgs, seed[1]);
+            let mut vb = Dual::new(vbs, seed[2]);
             if reverse {
                 (vg, vb) = (vg - vd, vb - vd);
                 vd = -vd;
             }
-            let [mut qd, qg, mut qs, qb] = dc.forward_charges(&size, vd, vg, vb)?;
+            let [mut qd, qg, mut qs, qb] = self.forward_charges(&size, vd, vg, vb)?;
             if reverse {
                 (qd, qs) = (qs, qd);
             }
             for (row, q) in [qd, qg, qs, qb].into_iter().enumerate() {
-                result.charge[row] = dc.sign() * scale * q.value;
+                result.charge[row] = self.sign() * scale * q.value;
                 result.capacitance[row][column] = scale * q.slope;
             }
         }
@@ -436,6 +469,37 @@ mod tests {
                 let dc = Dc::new(p, polarity, 27.0);
                 check(Dc::terminal_charges, &dc, sign);
                 check(Dc::overlap_charges, &dc, sign);
+            }
+        }
+    }
+
+    #[test]
+    fn known_internal_bias_applies_the_series_drop_once() {
+        let inst = Instance {
+            w: 2e-6,
+            l: 0.5e-6,
+            nrd: 3.0,
+            nrs: 2.0,
+            ..Instance::default()
+        };
+        for polarity in [Polarity::Nmos, Polarity::Pmos] {
+            let mut p = Params::with_polarity(polarity);
+            assert!(p.set("rsh", 100.0));
+            let dc = Dc::new(p, polarity, 27.0);
+            let sign = dc.sign();
+            for drain in [-0.3, 0.6] {
+                let [d, g, b] = [drain, 1.6, -0.5].map(|v| sign * v);
+                let at = dc
+                    .for_current(&inst)
+                    .unwrap()
+                    .intrinsic_biases(&inst, d, g, b)
+                    .unwrap();
+                assert!((at.vds - drain).abs() > 1e-6);
+                let external = dc.terminal_charges(&inst, d, g, b).unwrap();
+                let internal = dc
+                    .charges_at_intrinsic_bias(&inst, sign * at.vds, sign * at.vgs, sign * at.vbs)
+                    .unwrap();
+                assert_eq!(external, internal);
             }
         }
     }

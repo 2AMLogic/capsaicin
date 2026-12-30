@@ -27,6 +27,7 @@ faer = { package = "faier", version = "0.25", default-features = false, features
 dyn-stack = { version = "=0.13.2", optional = true }
 
 [dev-dependencies]
+capsaicin-device-oracle = { path = "../device-oracle" }
 capsaicin-diff = { path = "../capsaicin-diff" }
 capsaicin-modelcard = { path = "../capsaicin-modelcard" }
 capsaicin-netlist = { path = "../capsaicin-netlist" }

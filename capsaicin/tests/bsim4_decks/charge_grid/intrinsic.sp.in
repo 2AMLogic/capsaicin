@@ -1,0 +1,12 @@
+Intrinsic charge grid of {device}, {corner}, {temp} C
+{library}
+.temp {temp}
+.options {solver}
+{instances}
+.control
+set numdgt=17
+op
+{observations}
+quit
+.endc
+.end
