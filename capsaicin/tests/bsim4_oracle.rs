@@ -175,7 +175,9 @@
 //! charges and capacitances").
 //! `charge_ac/conducting_*` holds the matrix at the ports of a conducting
 //! wrapper, and `charge_ac/resistive_*` that of one with resistors on its
-//! drain and source (`bsim4_port/`).
+//! drain and source (`bsim4_port/`). `charge_grid/` holds the intrinsic and
+//! port matrices over the catalogue grid, the 16 V and 20 V wrappers behind
+//! their drift resistors (`bsim4_port/drift.rs`).
 //! With `CAPSAICIN_BSIM4_REPORT` set, the core refusals are tallied per
 //! device (`docs/bsim4.md`).
 //! The cold decks hold their 0.5 V forward body or reversed drain bias, with

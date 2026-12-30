@@ -537,6 +537,8 @@ pub(super) struct Network {
     /// The drift resistor of a 20 V wrapper and its diodes. `series` then
     /// holds the diffusion resistances of the MOSFET behind it.
     drift: Option<Drift>,
+    /// The card and instance whose external resistances depend on the bias.
+    external: Option<(Dc, Instance)>,
     /// The voltages of all the nodes against the source port.
     v: [f64; NODES],
 }
@@ -548,9 +550,20 @@ impl Network {
         bias: [f64; 3],
         series: (f64, f64),
     ) -> Self {
+        assert!(fet.params.rdsmod == 0, "an unmodelled resistance");
+        Self::assemble(fet, checked, bias, series)
+    }
+
+    /// [`Network::new`] without its requirement that the card has no
+    /// external resistances, for a caller that stamps them.
+    fn assemble(
+        fet: &Resolved,
+        checked: &HashMap<String, [f64; 3]>,
+        bias: [f64; 3],
+        series: (f64, f64),
+    ) -> Self {
         let p = &fet.params;
         assert!(p.rbodymod == 0 || p.rbodymod == 1, "a scalable network");
-        assert!(p.rdsmod == 0, "an unmodelled resistance");
         let conductance = |r: f64| 1.0 / r.max(1e-3) + p.gbmin;
         let resistors =
             (p.rbodymod == 1).then(|| [p.rbpb, p.rbsb, p.rbps, p.rbdb, p.rbpd].map(conductance));
@@ -584,6 +597,7 @@ impl Network {
             series,
             diodes: [0.0; 2],
             drift: None,
+            external: None,
             v: [vd, vg, 0.0, vb, vb, vb, vb, vd, 0.0, vd],
         };
         if series != (0.0, 0.0) {
@@ -599,6 +613,16 @@ impl Network {
         }
         network.settle();
         network
+    }
+
+    /// The resistances on the drain and the source at the node voltages.
+    fn series_at(&self, v: &[f64; NODES]) -> Result<(f64, f64), Unsupported> {
+        let Some((card, inst)) = &self.external else {
+            return Ok(self.series);
+        };
+        let nodes = [self.node(SI), self.node(DI)].map(|n| v[n]);
+        let [source, drain] = card.series_resistances(inst, v[G], v[self.node(BI)], nodes)?;
+        Ok((drain, source))
     }
 
     /// The node the MOSFET's drain, source or body is wired to.
@@ -680,9 +704,12 @@ impl Network {
         // Without the networks the internal nodes are their ports.
         let [bi, sb, db, di, si, _] = INTERNAL.map(|n| self.node(n));
         let drain = self.node(D1);
-        for (port, node, ohms) in [(drain, di, self.series.0), (S, si, self.series.1)] {
-            if ohms != 0.0 {
-                between(&mut g, port, node, 1.0 / ohms);
+        // External resistances depend on the bias: `stamp_drift` stamps them.
+        if self.external.is_none() {
+            for (port, node, ohms) in [(drain, di, self.series.0), (S, si, self.series.1)] {
+                if ohms != 0.0 {
+                    between(&mut g, port, node, 1.0 / ohms);
+                }
             }
         }
         self.stamp_drift(&mut g, &mut c);
@@ -1163,7 +1190,8 @@ impl Network {
                 .as_ref()
                 .map_or(0.0, |r| r.ohms_at(fet.instance.temp, &|_| 0.0).unwrap())
         };
-        if let Some(resistance) = fet.series[D].as_ref().filter(|_| cell.contains("20v0")) {
+        let drifted = cell.contains("20v0") || cell.contains("g5v0d16v0");
+        if let Some(resistance) = fet.series[D].as_ref().filter(|_| drifted) {
             return Self::for_drift(fet, checked, cell, corner, bias, oracle_bias, resistance);
         }
         assert_eq!((ohms(G), ohms(B)), (0.0, 0.0));
@@ -1172,7 +1200,7 @@ impl Network {
         Ok(network)
     }
 
-    /// A 20 V wrapper. The diffusion resistances of the card are stamped as
+    /// A 16 V or 20 V wrapper. The resistances of the card are stamped as
     /// their own branches, so that the drain diode sits outside them.
     fn for_drift(
         fet: &Resolved,
@@ -1207,11 +1235,26 @@ impl Network {
                 0.0
             }
         };
-        let series = (ohms(fet.instance.nrd), ohms(fet.instance.nrs));
-        assert!(bare.params.set("rsh", 0.0));
-        // `new` solves no network of its own without series resistance.
-        let mut network = Network::new(&bare, checked, bias, (0.0, 0.0));
+        // The external resistances of an `rdsmod = 1` card read the bias,
+        // and take the squares with them. Their values here only mark that
+        // the two internal nodes exist.
+        let external = (fet.params.rdsmod == 1).then(|| {
+            let card = dc_for_device(&bare, checked);
+            (card, bare.instance.clone())
+        });
+        let series = if external.is_some() {
+            (1.0, 1.0)
+        } else {
+            (ohms(fet.instance.nrd), ohms(fet.instance.nrs))
+        };
+        assert!(external.is_some() || bare.params.set("rsh", 0.0));
+        // `assemble` solves no network of its own without series resistance.
+        let mut network = Network::assemble(&bare, checked, bias, (0.0, 0.0));
         network.series = series;
+        if external.is_some() {
+            network.intrinsic = network.intrinsic.with_resistances_outside();
+            network.external = external;
+        }
         network.drift = Some(Drift::new(
             cell,
             corner,

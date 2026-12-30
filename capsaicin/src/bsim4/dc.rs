@@ -73,6 +73,9 @@ pub struct Dc {
     /// oracle's check of this model. Other sizes have no such confirmation.
     /// [`Dc::with_checked_geometry`] says what it permits.
     checked_geometry: Option<[f64; 3]>,
+    /// The caller stamps the source and drain resistances:
+    /// [`Dc::with_resistances_outside`].
+    resistances_outside: bool,
 }
 
 /// The operating point of one instance: the drain current into the drain
@@ -412,7 +415,19 @@ impl Dc {
             polarity,
             temp_k: temp_c + KELVIN,
             checked_geometry: None,
+            resistances_outside: false,
         }
+    }
+
+    /// Take the biases at the internal ends of the source and drain
+    /// resistances: evaluation adds neither the diffusion squares nor the
+    /// external resistances of an `rdsmod = 1` card, and the caller stamps
+    /// them from [`Dc::series_resistances`]. The card is otherwise read as
+    /// written, so `rdsmod = 1` still leaves `rdsw` out of the channel
+    /// current.
+    pub fn with_resistances_outside(mut self) -> Self {
+        self.resistances_outside = true;
+        self
     }
 
     /// Record the geometry that model setup established receives the parameter
@@ -939,6 +954,7 @@ impl Dc {
             polarity: self.polarity,
             temp_k: self.temp_k,
             checked_geometry: self.checked_geometry,
+            resistances_outside: self.resistances_outside,
         };
         dc.check(inst)?;
         Ok(dc)
@@ -1237,9 +1253,10 @@ impl Dc {
     /// resistances of an `rdsmod = 1` card, or a diffusion resistance at
     /// either terminal.
     fn has_terminal_resistance(&self, inst: &Instance) -> bool {
-        self.params.rdsmod == 1
-            || Self::diffusion_resistance(self.params.rsh, inst.nrs) > 0.0
-            || Self::diffusion_resistance(self.params.rsh, inst.nrd) > 0.0
+        !self.resistances_outside
+            && (self.params.rdsmod == 1
+                || Self::diffusion_resistance(self.params.rsh, inst.nrs) > 0.0
+                || Self::diffusion_resistance(self.params.rsh, inst.nrd) > 0.0)
     }
 
     /// Whether the card puts the substrate-resistance network between the
@@ -1627,6 +1644,80 @@ impl Dc {
         Ok(intrinsic)
     }
 
+    /// `Weffcj^WR NF` in micrometres, the width an external resistance is
+    /// divided by (Chapter 5).
+    fn resistance_width(&self, inst: &Instance) -> Result<f64, Unsupported> {
+        Ok((1.0e6 * self.size(inst)?.weffcj).powf(self.params.wr) * inst.nf)
+    }
+
+    /// The resistance of one terminal of one device, in ohms, with `gate`
+    /// the gate above the internal node of the terminal and `body` that
+    /// node above the intrinsic body, both of the equivalent n-channel
+    /// device. `nominal` and `minimum` are `rsw` and `rswmin` or `rdw` and
+    /// `rdwmin`; `diffusion` is the resistance of the terminal's squares.
+    fn terminal_resistance(
+        &self,
+        width: f64,
+        [gate, body]: [f64; 2],
+        nominal: f64,
+        minimum: f64,
+        diffusion: f64,
+    ) -> f64 {
+        let p = &self.params;
+        if p.rdsmod != 1 {
+            return diffusion;
+        }
+        let variable = if nominal == 0.0 {
+            0.0
+        } else {
+            let flat_band = if p.ngate > 0.0 {
+                THERMAL_VOLTAGE_PER_KELVIN * (p.tnom + KELVIN) * (p.ngate / p.nsd).ln()
+            } else {
+                0.0
+            };
+            let gate = smooth_positive(Tangent::<false>::from(gate - flat_band), 0.01).value;
+            let t = 1.0 / (1.0 + p.prwg * gate) + p.prwb * body;
+            nominal * smooth_positive(Tangent::<false>::from(t), 0.1).value
+        };
+        // The oracle substitutes 1000 S when there is no diffusion
+        // conductance. The contact is per device, independent of nf.
+        let contact = if diffusion > 0.0 { 0.0 } else { 1.0e-3 };
+        contact + (variable + minimum) / width + diffusion
+    }
+
+    /// The resistances between the source and drain terminals and the
+    /// intrinsic device, `[source, drain]` in ohms for the `m` devices
+    /// together: the external resistances of an `rdsmod = 1` card in series
+    /// with the diffusion squares, or the squares alone. For callers that
+    /// stamp these resistances themselves ([`Dc::with_resistances_outside`]).
+    /// `gate`, `body` (the intrinsic body) and `nodes` (the internal source
+    /// and drain) are voltages against any common reference.
+    pub fn series_resistances(
+        &self,
+        inst: &Instance,
+        gate: f64,
+        body: f64,
+        nodes: [f64; 2],
+    ) -> Result<[f64; 2], Unsupported> {
+        let dc = self.for_current(inst)?;
+        let p = &dc.params;
+        let width = dc.resistance_width(inst)?;
+        let sign = dc.sign();
+        Ok([
+            (nodes[0], p.rsw, p.rswmin, inst.nrs),
+            (nodes[1], p.rdw, p.rdwmin, inst.nrd),
+        ]
+        .map(|(node, nominal, minimum, squares)| {
+            dc.terminal_resistance(
+                width,
+                [sign * (gate - node), sign * (node - body)],
+                nominal,
+                minimum,
+                Self::diffusion_resistance(p.rsh, squares),
+            ) / inst.m
+        }))
+    }
+
     /// The voltages at the internal ends of the source and drain
     /// resistances, relative to the external source, at the terminal
     /// biases `vds`, `vgs`, `vbs` of the equivalent n-channel device, and
@@ -1649,31 +1740,18 @@ impl Dc {
         let drain_diffusion = Self::diffusion_resistance(p.rsh, inst.nrd);
         let diodes = self.diodes(inst)?;
         let network = self.substrate_network(inst)?;
-        let width = (1.0e6 * self.size(inst)?.weffcj).powf(p.wr) * inst.nf;
-        let flat_band = if p.ngate > 0.0 {
-            THERMAL_VOLTAGE_PER_KELVIN * (p.tnom + KELVIN) * (p.ngate / p.nsd).ln()
-        } else {
-            0.0
-        };
+        let width = self.resistance_width(inst)?;
         // The body term sees the intrinsic body node: with the
         // substrate-resistance network it is lifted above the external bulk
         // node (`docs/bsim4.md`, the substrate-resistance network).
         let resistance = |node: f64, body: f64, nominal: f64, minimum: f64, diffusion: f64| {
-            if !external {
-                return diffusion;
-            }
-            let variable = if nominal == 0.0 {
-                0.0
-            } else {
-                let gate =
-                    smooth_positive(Tangent::<false>::from(vgs - node - flat_band), 0.01).value;
-                let t = 1.0 / (1.0 + p.prwg * gate) + p.prwb * (node - body);
-                nominal * smooth_positive(Tangent::<false>::from(t), 0.1).value
-            };
-            // The oracle substitutes 1000 S when there is no diffusion
-            // conductance. The contact is per device, independent of nf.
-            let contact = if diffusion > 0.0 { 0.0 } else { 1.0e-3 };
-            contact + (variable + minimum) / width + diffusion
+            self.terminal_resistance(
+                width,
+                [vgs - node, node - body],
+                nominal,
+                minimum,
+                diffusion,
+            )
         };
         let junctions = |x: [f64; 2], body: f64| {
             Self::junction_voltages(network, &diodes, x[1] - x[0], vbs - x[0], body)
@@ -3188,6 +3266,47 @@ mod tests {
             p.set(n, *v);
         }
         Dc::new(p, Polarity::Nmos, 27.0)
+    }
+
+    /// A caller that stamps the resistances itself gets the DC solution of
+    /// [`Dc::evaluate`]: at the internal nodes [`Dc::series_resistances`]
+    /// drops carry, the bare evaluation returns the same current.
+    #[test]
+    fn resistances_stamped_outside_close_on_the_same_solution() {
+        let dc = card(&[
+            ("rdsmod", 1.0),
+            ("rsw", 100.0),
+            ("rdw", 50.0),
+            ("prwg", 0.1),
+            ("prwb", -4e-2),
+        ]);
+        let inst = Instance {
+            l: 1.0e-6,
+            ..Instance::default()
+        };
+        let (vds, vgs, vbs) = (1.0, 1.5, -0.5);
+        let whole = dc.evaluate(&inst, vds, vgs, vbs).unwrap();
+        let outside = dc.clone().with_resistances_outside();
+        let (mut source, mut drain) = (0.0, vds);
+        for _ in 0..100 {
+            let [rs, rd] = dc
+                .series_resistances(&inst, vgs, vbs, [source, drain])
+                .unwrap();
+            let op = outside
+                .evaluate(&inst, drain - source, vgs - source, vbs - source)
+                .unwrap();
+            (source, drain) = (rs * op.id, vds - rd * op.id);
+        }
+        let op = outside
+            .evaluate(&inst, drain - source, vgs - source, vbs - source)
+            .unwrap();
+        assert!(source > 1e-3 && drain < vds - 1e-3, "{source} {drain}");
+        assert!(
+            (op.id - whole.id).abs() <= 1e-9 * whole.id,
+            "{} {}",
+            op.id,
+            whole.id
+        );
     }
 
     fn vth(dc: &Dc, l: f64, vds: f64, vbs: f64) -> Result<f64, Unsupported> {
