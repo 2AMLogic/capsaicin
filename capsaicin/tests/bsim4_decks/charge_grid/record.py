@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record the intrinsic catalogue grid with the repository's pinned oracle."""
+"""Record the intrinsic or four-port catalogue grid with the repository's pinned oracle."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from itertools import islice, product
@@ -16,7 +16,7 @@ TERMINALS = "dgsb"
 BIAS = ["vds", "vgs", "vbs"]
 CHARGES = ["q" + i for i in TERMINALS]
 PRINTED = ["c" + i + j for i in TERMINALS for j in "dgb"]
-READING = re.compile(r"^((?:@|v\()[^\s=]+)\s*=\s*(\S+)\s*$")
+READING = re.compile(r"^((?:@|v\(|imag\()[^\s=]+)\s*=\s*(\S+)\s*$")
 
 
 def catalogue():
@@ -33,7 +33,7 @@ def biases(supply):
                round(-b * supply / 2, 9))
 
 
-def deck(device, w, l, corner, temp, points):
+def wrapper(device, w, l, corner):
     """Reuse the DC deck's MOSFET observation path and discrete corner files."""
     pdk, short = device.split("_", 1)
     nominal = "tt" if pdk == "sky130" else "typical"
@@ -47,16 +47,29 @@ def deck(device, w, l, corner, temp, points):
     path = re.match(r"\* observe: @m\.x1\.(\S+?)\[vth\]", observe)[1]
     cell = "sky130_fd_pr__" + short if pdk == "sky130" else short
     unit = "" if pdk == "sky130" else "u"
-    sign = 1 if "nfet" in short else -1
+    return library, f"{cell} w={w}{unit} l={l}{unit}", path
+
+
+def solver_options(device):
+    # The cold 16 V pair uses ngspice's default gmin stepping. The
+    # behavioral drift network of the 20 V nFET uses a finer source ramp.
+    steps = 200 if device.startswith("sky130_nfet_20v0") else 100
+    return ("reltol=1e-8" if "g5v0d16v0" in device else
+            f"reltol=1e-9 itl1=500 srcsteps={steps} gminsteps=0")
+
+
+def deck(device, w, l, corner, temp, points, step_scale=1.0):
+    library, call, path = wrapper(device, w, l, corner)
+    sign = 1 if "nfet" in device else -1
     instances, print_lines, keys = [], [], []
     ports = {}
     for n, (vd, vg, vb) in enumerate(points):
         # Resolve the sharp C-V transition near zero. At several volts of
         # reverse bias, a larger step resolves attofarads in picocoulombs.
-        step = max(1e-6, abs(vb) * 1e-5)
+        step = step_scale * max(1e-6, abs(vb) * 1e-5)
         for suffix, offset in [("l", -step), ("m", 0), ("h", step)]:
             node = f"{n}{suffix}"
-            instances.append(f"x{node} d{node} g{node} 0 b{node} {cell} w={w}{unit} l={l}{unit}")
+            instances.append(f"x{node} d{node} g{node} 0 b{node} {call}")
             readings = []
             for terminal, v in zip("dgb", [vd, vg, vb + sign * offset]):
                 pin = f"{terminal}{node}"
@@ -67,24 +80,55 @@ def deck(device, w, l, corner, temp, points):
             row = [f"@m.x{node}.{path}[{key}]" for key in names]
             print_lines.append("print " + " ".join(readings + row))
             keys.extend(row)
-    # The cold 16 V pair uses ngspice's default gmin stepping. The
-    # behavioral drift network of the 20 V nFET uses a finer source ramp.
-    steps = 200 if device.startswith("sky130_nfet_20v0") else 100
-    solver = ("reltol=1e-8" if "g5v0d16v0" in device else
-              f"reltol=1e-9 itl1=500 srcsteps={steps} gminsteps=0")
     return ((HERE / "intrinsic.sp.in").read_text().format(
         device=device, corner=corner, temp=temp, library=library,
-        solver=solver,
+        solver=solver_options(device),
         instances="\n".join(instances), observations="\n".join(print_lines)), keys, ports)
 
 
+def port_deck(device, w, l, corner, temp, points):
+    """Measure the four columns with independent copies at the same DC bias."""
+    library, call, path = wrapper(device, w, l, corner)
+    instances, observations, keys = [], [], []
+    ports = {}
+    for n, (vd, vg, vb) in enumerate(points):
+        for drive in TERMINALS:
+            pins = [f"{t}{n}{drive}" for t in TERMINALS]
+            instances.append(f"x{n}{drive} {' '.join(pins)} {call}")
+            # With D=S=B=0 no DC current crosses either block resistor.
+            # Start the free internal nodes there so round-off in the DC solve
+            # cannot choose the other side of the C-V jump at exactly zero.
+            if device.endswith("_dss") and vd == vb == 0:
+                internal = [f"x{n}{drive}.{node}" for node in ("d1", "s1")]
+                instances.append(".nodeset " + " ".join(f"v({pin})=0" for pin in internal))
+                observations.append("print " + " ".join(f"v({pin})" for pin in internal))
+                ports.update({f"v({pin})": 0.0 for pin in internal})
+            if device.startswith("sky130_") and vd == vb == 0:
+                bulk = f"@m.x{n}{drive}.{path}[vbs]"
+                observations.append("print " + bulk)
+                ports[bulk] = 0.0
+            for t, pin, v in zip(TERMINALS, pins, (vd, vg, 0, vb)):
+                instances.append(f"v{pin} {pin} 0 {v:.12g} ac {int(t == drive)}")
+                ports[f"v({pin})"] = v
+            observations.append("print " + " ".join(f"v({pin})" for pin in pins))
+        keys.extend(f"imag(i(v{i}{n}{j}))" for i in TERMINALS for j in TERMINALS)
+    solver = solver_options(device)
+    if device.startswith("sky130_"):
+        solver += " noopiter"  # Start the substrate network at zero via source stepping.
+    text = (HERE / "ports.sp.in").read_text().format(
+        device=device, corner=corner, temp=temp, library=library, solver=solver,
+        instances="\n".join(instances), biases="\n".join(observations),
+        currents="\n".join("print " + " ".join(keys[k:k+4]) for k in range(0, len(keys), 4)))
+    return text, keys, ports
+
+
 def measure(binary, text, keys, ports, directory):
-    path = directory / "intrinsic.sp"
+    path = directory / "measure.sp"
     path.write_text(text)
     run = subprocess.run([binary, "-n", "-b", path], cwd=directory, text=True,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True)
+                         capture_output=True, check=True)
     if not re.search(r"^No\. of Data Rows\s*:\s*1\s*$", run.stdout, re.MULTILINE):
-        failed = [line for line in run.stdout.splitlines() if
+        failed = [line for line in (run.stderr + run.stdout).splitlines() if
                   "failed" in line.lower() or "aborted" in line.lower() or "singular" in line.lower()]
         raise RuntimeError("operating point failed: " + " | ".join(failed[-6:]))
     readings = {}
@@ -101,7 +145,8 @@ def measure(binary, text, keys, ports, directory):
         raise RuntimeError(f"missing {missing[:2]} or unexpected reading\n{run.stdout[-2400:]}")
     # Bind the tuple key and both perturbations to measured port voltages.
     for pin, requested in ports.items():
-        if abs(readings[pin] - requested) > 1e-9:
+        tolerance = 0 if pin.startswith(("v(x", "@m")) else 1e-9
+        if abs(readings[pin] - requested) > tolerance:
             raise ValueError(f"{pin}: measured {readings[pin]}, requested {requested}")
     return iter(readings[k] for k in keys)
 
@@ -120,27 +165,56 @@ def batches(device, points):
     return [points[start:start + size] for start in range(0, len(points), size)]
 
 
-def record(binary, entry, corner):
+def intrinsic_row(values):
+    low = list(islice(values, 7))
+    middle = list(islice(values, 7 + len(PRINTED)))
+    high = list(islice(values, 7))
+    delta = [h - l for h, l in zip(operating(high), operating(low))]
+    return middle, delta
+
+
+def body_slopes(middle, delta):
+    dd, dg, db = delta[:3]
+    if abs(db) <= 1e-8:
+        raise ValueError(f"unresolved intrinsic body step {db}")
+    printed = middle[7:]
+    return [(dq - printed[3*i]*dd - printed[3*i + 1]*dg) / db
+            for i, dq in enumerate(delta[3:])]
+
+
+def record(binary, entry, corner, port_grid):
     device, w, l, supply, _ = entry
     points = list(biases(supply))
     header = ["temp", "vd", "vg", "vb", *BIAS, *CHARGES, *PRINTED,
               "delta_vd_op", "delta_vg_op", "delta_vb_op", *["delta_" + q for q in CHARGES]]
+    if port_grid:
+        header = ["temp", "vd", "vg", "vb", *["c" + i + j for i in TERMINALS for j in TERMINALS],
+                  *["half_c" + i + "b" for i in TERMINALS]]
     rows = [f"# ngspice-47 {device} {corner} W={w}um L={l}um", "\t".join(header)]
     with tempfile.TemporaryDirectory() as tmp:
         for temp in TEMPERATURES:
             for batch in batches(device, points):
-                text, keys, ports = deck(device, w, l, corner, temp, batch)
                 try:
-                    values = measure(binary, text, keys, ports, Path(tmp))
+                    # At half the original body step for a port comparison,
+                    # the second derivative estimate can distinguish a real
+                    # printed-column discrepancy from finite-difference noise.
+                    text, keys, ports = deck(device, w, l, corner, temp, batch,
+                                             step_scale=0.5 if port_grid else 1.0)
+                    charges = measure(binary, text, keys, ports, Path(tmp))
+                    if port_grid:
+                        text, keys, ports = port_deck(device, w, l, corner, temp, batch)
+                        currents = measure(binary, text, keys, ports, Path(tmp))
+                    for point in batch:
+                        middle, delta = intrinsic_row(charges)
+                        if port_grid:
+                            caps = [-i / (2 * math.pi * 1e6) for i in islice(currents, 16)]
+                            data = [*caps, *body_slopes(middle, delta)]
+                        else:
+                            data = middle + delta
+                        rows.append("\t".join(f"{v:.14g}" for v in (temp, *point, *data)))
                 except (RuntimeError, ValueError, subprocess.SubprocessError) as e:
                     raise RuntimeError(f"{device} {corner} {temp} {batch[0]}..{batch[-1]}: {e}") from e
-                for point in batch:
-                    low = list(islice(values, 7))
-                    middle = list(islice(values, 7 + len(PRINTED)))
-                    high = list(islice(values, 7))
-                    delta = [h - l for h, l in zip(operating(high), operating(low))]
-                    rows.append("\t".join(f"{v:.14g}" for v in (temp, *point, *middle, *delta)))
-    target = HERE / f"{device}_{corner}.tsv"
+    target = (HERE / "ports" if port_grid else HERE) / f"{device}_{corner}.tsv"
     with tempfile.TemporaryDirectory(dir=HERE) as stage:
         candidate = Path(stage) / target.name
         candidate.write_text("\n".join(rows) + "\n")
@@ -151,11 +225,21 @@ def record(binary, entry, corner):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("devices", nargs="*", help="catalogue names (default: all)")
+    parser.add_argument("--ports", action="store_true", help="record the four-port AC reference")
+    parser.add_argument("--half-step", action="store_true",
+                        help="with --ports --deck, print the confirming body-step deck")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--deck", nargs=4, metavar=("DEVICE", "CORNER", "TEMP", "POINT"),
                         help="print the exact measurement deck containing point 1..195")
     args = parser.parse_args()
+    if args.half_step and not (args.ports and args.deck):
+        parser.error("--half-step requires --ports --deck")
     entries = list(catalogue())
+    if args.ports:
+        # The 16 V and 20 V sky130 wrapper circuits remain open on #121.
+        pending = {"sky130_nfet_g5v0d16v0", "sky130_pfet_g5v0d16v0",
+                   "sky130_nfet_20v0", "sky130_nfet_20v0_nvt", "sky130_pfet_20v0"}
+        entries = [e for e in entries if e[0] not in pending]
     if args.deck:
         device, corner, temp, point = args.deck
         entry = next((e for e in entries if e[0] == device), None)
@@ -164,7 +248,9 @@ def main():
             parser.error("choose a catalogue device, its corner, a grid temperature and point 1..195")
         points = list(biases(entry[3]))
         selected = next(batch for batch in batches(device, points) if points[int(point) - 1] in batch)
-        text, _, _ = deck(device, entry[1], entry[2], corner, int(temp), selected)
+        make_deck = port_deck if args.ports else deck
+        inputs = (device, entry[1], entry[2], corner, int(temp), selected)
+        text, _, _ = deck(*inputs, step_scale=0.5) if args.half_step else make_deck(*inputs)
         print(text, end="")
         return
     unknown = set(args.devices) - {e[0] for e in entries}
@@ -173,7 +259,7 @@ def main():
     binary = subprocess.check_output([HERE.parents[3] / "tools/oracle/ngspice", "--path"],
                                      text=True).strip()
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        tasks = [pool.submit(record, binary, entry, corner) for entry in entries
+        tasks = [pool.submit(record, binary, entry, corner, args.ports) for entry in entries
                  if not args.devices or entry[0] in args.devices for corner in entry[-1]]
         failures = []
         for future in as_completed(tasks):

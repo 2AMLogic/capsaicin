@@ -3,6 +3,7 @@
 //! voltages ngspice actually reached inside the wrapper, including at points
 //! where its surrounding circuit has to conduct to reach that solution.
 use super::*;
+use bsim4_port::Adjustment;
 use capsaicin_device_oracle::request::{BiasGrid, PdkId};
 
 const TEMPERATURES: [i32; 3] = [-40, 27, 125];
@@ -15,48 +16,218 @@ fn directory() -> PathBuf {
     decks_dir().join("charge_grid")
 }
 
-/// Columns following the tuple key, in the order of HEADER. Use the
-/// actual internal voltages even when #607 defers the wrapper's DC solve.
-fn compare_row(dc: &Dc, inst: &Instance, sign: f64, data: &[f64], what: &str) {
-    let (bias, data) = data.split_at(3);
-    let (charge, data) = data.split_at(4);
-    let (printed, delta) = data.split_at(12);
-    let [d, g, b] = <[f64; 3]>::try_from(bias).unwrap();
-    let result = dc
-        .charges_at_intrinsic_bias(inst, sign * d, sign * g, sign * b)
-        .unwrap_or_else(|e| panic!("{what}: {e}"));
-    let [dd, dg, db] = [delta[0], delta[1], delta[2]];
-    assert!(
-        db.abs() > 1e-8,
-        "{what}: unresolved intrinsic body step {db:e}"
-    );
-    for (i, t) in "dgsb".chars().enumerate() {
-        let [cd, cg] = [printed[3 * i], printed[3 * i + 1]];
-        // The wrapper can move the internal drain and source when its body
-        // port is stepped. Remove both contributions to the charge difference
-        // before dividing by the change at the internal body.
-        let cb = (delta[3 + i] - cd * dd - cg * dg) / db;
-        let cs = -(cd + cg + cb);
-        for (name, reference) in [
-            (format!("q{t}"), charge[i]),
-            (format!("c{t}d"), cd),
-            (format!("c{t}g"), cg),
-            (format!("c{t}s"), cs),
-            (format!("c{t}b"), cb),
-        ] {
-            let (got, floor) = terminal_observable(&result, &name, sign, d < 0.0);
-            hold(&format!("{what} {name}"), got, reference, floor, RTOL);
+/// A row of the intrinsic oracle table, reduced to the same physical
+/// D/G/S/B frame as the candidate. The printed three-column table is
+/// retained in its original operating frame for the half-step control.
+pub(super) struct Observation {
+    pub bias: [f64; 3],
+    pub reverse: bool,
+    charge: [f64; 4],
+    pub printed: [[f64; 3]; 4],
+    pub intrinsic: bsim4_port::Intrinsic,
+}
+
+impl Observation {
+    fn new(data: &[f64], sign: f64, what: &str) -> Self {
+        let bias: [f64; 3] = data[..3].try_into().unwrap();
+        let reverse = bias[0] < 0.0;
+        let printed: [[f64; 3]; 4] =
+            std::array::from_fn(|i| data[7 + 3 * i..10 + 3 * i].try_into().unwrap());
+        let [dd, dg, db] = data[19..22].try_into().unwrap();
+        assert!(
+            f64::abs(db) > 1e-8,
+            "{what}: unresolved intrinsic body step {db:e}"
+        );
+        // Correct the charge difference for the movement of the other
+        // internal voltages while ngspice steps the body port.
+        let body =
+            std::array::from_fn(|i| (data[22 + i] - printed[i][0] * dd - printed[i][1] * dg) / db);
+        let mut charge: [f64; 4] = data[3..7].try_into().unwrap();
+        if reverse {
+            charge.swap(0, 2);
+        }
+        Self {
+            bias: bias.map(|v| sign * v),
+            reverse,
+            charge: charge.map(|q| sign * q),
+            intrinsic: bsim4_port::Intrinsic::new(printed, body, reverse),
+            printed,
+        }
+    }
+
+    fn compare(&self, dc: &Dc, inst: &Instance, what: &str) {
+        let [vd, vg, vb] = self.bias;
+        let got = dc
+            .charges_at_intrinsic_bias(inst, vd, vg, vb)
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        for (i, t) in "dgsb".chars().enumerate() {
+            hold(
+                &format!("{what} q{t}"),
+                got.charge[i],
+                self.charge[i],
+                CHARGE_FLOOR,
+                RTOL,
+            );
+            for (j, u) in "dgsb".chars().enumerate() {
+                hold(
+                    &format!("{what} c{t}{u}"),
+                    got.capacitance[i][j],
+                    self.intrinsic.derivative[i][j],
+                    CAPACITANCE_FLOOR,
+                    RTOL,
+                );
+            }
         }
     }
 }
 
+/// A reference must contain exactly one finite reading per named column,
+/// at each requested tuple in catalogue order.
+struct Table {
+    name: String,
+    source: String,
+}
+
+impl Table {
+    fn new(dir: &Path, filename: &str) -> Self {
+        let path = dir.join(filename);
+        Self {
+            name: path.display().to_string(),
+            source: fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())),
+        }
+    }
+
+    fn rows(&self, title: &str, header: &str) -> impl Iterator<Item = &str> {
+        let mut lines = self.source.lines();
+        assert_eq!(lines.next(), Some(title), "{}", self.name);
+        assert!(
+            lines
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .eq(header.split_whitespace()),
+            "{}: column inventory",
+            self.name
+        );
+        lines
+    }
+}
+
+fn readings<const N: usize>(row: Option<&str>, tuple: [f64; 4], what: &str) -> [f64; N] {
+    let mut fields = row
+        .unwrap_or_else(|| panic!("{what}: missing tuple"))
+        .split_whitespace();
+    let values: [f64; N] = std::array::from_fn(|_| fields.next().unwrap().parse().unwrap());
+    assert!(
+        fields.next().is_none() && values.iter().all(|v| v.is_finite()),
+        "{what}: invalid readings"
+    );
+    assert_eq!(values[..4], tuple, "{what}");
+    values
+}
+
+const PORT_HEADER: &str =
+    "temp vd vg vb cdd cdg cds cdb cgd cgg cgs cgb csd csg css csb cbd cbg cbs cbb half_cdb half_cgb half_csb half_cbb";
+
+type Key = (String, i32, usize);
+
+/// The reviewed per-entry evidence. Unlisted entries must match raw AC.
+fn port_adjustments() -> HashMap<Key, Vec<Adjustment>> {
+    let source = fs::read_to_string(directory().join("ports/adjustments.txt")).unwrap();
+    let mut lines = source.lines();
+    assert_eq!(
+        lines.next(),
+        Some("table temp point entry raw printed printed_minus_raw change adjusted candidate")
+    );
+    let mut by_point: HashMap<Key, Vec<Adjustment>> = HashMap::new();
+    for line in lines {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let [table, temp, point, entry, raw, printed, residual, change, adjusted, candidate] =
+            fields[..]
+        else {
+            panic!("invalid port adjustment: {line}");
+        };
+        let key = (
+            table.to_owned(),
+            temp.parse().unwrap(),
+            point.parse().unwrap(),
+        );
+        let entries = by_point.entry(key).or_default();
+        assert!(
+            !entries.iter().any(|e| e.entry == entry),
+            "duplicate: {line}"
+        );
+        let evidence = Adjustment {
+            entry: entry.into(),
+            raw: raw.parse().unwrap(),
+            printed: printed.parse().unwrap(),
+            change: change.parse().unwrap(),
+            adjusted: adjusted.parse().unwrap(),
+            candidate: candidate.parse().unwrap(),
+        };
+        evidence.check_value(
+            evidence.printed - evidence.raw,
+            residual.parse().unwrap(),
+            line,
+        );
+        entries.push(evidence);
+    }
+    assert_eq!(
+        by_point.values().map(Vec::len).sum::<usize>(),
+        13_548,
+        "number of recorded BSIM4.5 port adjustments"
+    );
+    by_point
+}
+
+impl Adjustment {
+    fn check_raw(&self, raw: &[[f64; 4]; 4], what: &str) {
+        let [b'c', i, j] = self.entry.as_bytes() else {
+            panic!("{what}: {}", self.entry)
+        };
+        let index = |t| b"dgsb".iter().position(|v| v == t).unwrap();
+        self.check_value(self.raw, raw[index(i)][index(j)], what);
+        self.check_value(self.raw + self.change, self.adjusted, what);
+        assert!(
+            error(self.candidate, self.raw, CAPACITANCE_FLOOR) > RTOL
+                && error(self.candidate, self.adjusted, CAPACITANCE_FLOOR) <= RTOL,
+            "{what}: candidate residuals"
+        );
+        assert!(
+            error(self.printed, self.raw, CAPACITANCE_FLOOR) <= RTOL,
+            "{what}: printed response"
+        );
+    }
+
+    // The file displays rounded farads. Allow numerical variation in the
+    // network reduction while retaining the original per-entry AC tolerance.
+    fn check_value(&self, measured: f64, recorded: f64, what: &str) {
+        let scale = self
+            .raw
+            .abs()
+            .max(self.adjusted.abs())
+            .max(CAPACITANCE_FLOOR);
+        assert!(
+            (measured - recorded).abs() <= 1e-7 * scale,
+            "{what} {}: recorded {recorded:e}, measured {measured:e}",
+            self.entry
+        );
+    }
+}
+
 #[test]
-fn catalogue_intrinsic_charges_and_capacitances() {
+fn catalogue_charges_and_capacitances() {
     let manifest = fs::read_to_string(directory().join("catalogue.txt")).unwrap();
     let mut devices = HashSet::new();
     let mut cases = HashSet::new();
     let mut files = HashSet::new();
     let mut tuples = 0;
+    let mut port_files = HashSet::new();
+    let mut port_tuples = 0;
+    let mut ledger = port_adjustments();
+    let mut measured = Vec::new();
+    let mut documented = Vec::new();
+    let report = std::env::var_os("CAPSAICIN_BSIM4_PORT_REPORT").is_some();
     let mut loaded = Libraries::new();
     for line in manifest.lines().filter(|l| !l.starts_with('#')) {
         let fields: Vec<_> = line.split_whitespace().collect();
@@ -96,17 +267,23 @@ fn catalogue_intrinsic_charges_and_capacitances() {
             );
             let filename = format!("{device}_{corner}.tsv");
             files.insert(filename.clone());
-            let source = fs::read_to_string(directory().join(&filename))
-                .unwrap_or_else(|e| panic!("{filename}: {e}"));
-            let mut lines = source.lines();
-            let header = format!("# ngspice-47 {device} {corner} W={width}um L={length}um");
-            assert_eq!(lines.next(), Some(header.as_str()), "{filename}");
-            assert_eq!(
-                lines.next().unwrap().split_whitespace().collect::<Vec<_>>(),
-                HEADER.split_whitespace().collect::<Vec<_>>(),
-                "{filename}"
+            let title = format!("# ngspice-47 {device} {corner} W={width}um L={length}um");
+            let intrinsic = Table::new(&directory(), &filename);
+            let mut lines = intrinsic.rows(&title, HEADER);
+            // The 16 V and 20 V sky130 wrapper circuits remain open on #121.
+            let has_port_grid = !matches!(
+                *device,
+                "sky130_nfet_g5v0d16v0"
+                    | "sky130_pfet_g5v0d16v0"
+                    | "sky130_nfet_20v0"
+                    | "sky130_nfet_20v0_nvt"
+                    | "sky130_pfet_20v0"
             );
-
+            let ports = has_port_grid.then(|| {
+                port_files.insert(filename.clone());
+                Table::new(&directory().join("ports"), &filename)
+            });
+            let mut port_lines = ports.as_ref().map(|t| t.rows(&title, PORT_HEADER));
             let suffix = if corner == nominal {
                 String::new()
             } else {
@@ -136,36 +313,60 @@ fn catalogue_intrinsic_charges_and_capacitances() {
                     let [fet] = <[Resolved; 1]>::try_from(fets)
                         .unwrap_or_else(|_| panic!("{base}: expected one MOSFET"));
                     let checked = checked_geometries(&deck, std::slice::from_ref(&fet));
-                    (dc_for_device(&fet, &checked), fet.instance)
+                    (dc_for_device(&fet, &checked), fet, checked)
                 });
-                for point in &biases {
+                for (index, point) in biases.iter().enumerate() {
                     let what = format!(
                         "{filename} {temp} C vd={} vg={} vb={}",
                         point.vds, point.vgs, point.vbs
                     );
-                    let line = lines
-                        .next()
-                        .unwrap_or_else(|| panic!("{what}: missing tuple"));
-                    let row: Vec<f64> = line
-                        .split_whitespace()
-                        .map(|v| v.parse().unwrap())
-                        .collect();
-                    assert_eq!(row.len(), 30, "{what}");
-                    assert!(
-                        row.iter().all(|v| v.is_finite()),
-                        "{what}: nonfinite reading"
-                    );
-                    assert_eq!(
-                        row[..4],
-                        [f64::from(temp), point.vds, point.vgs, point.vbs],
-                        "{what}"
-                    );
-                    if let Some((dc, inst)) = &fet {
-                        compare_row(dc, inst, sign, &row[4..], &what);
+                    let tuple = [f64::from(temp), point.vds, point.vgs, point.vbs];
+                    let row = readings::<30>(lines.next(), tuple, &what);
+                    let observation = Observation::new(&row[4..], sign, &what);
+                    if let Some((dc, resolved, _)) = &fet {
+                        observation.compare(dc, &resolved.instance, &what);
+                    }
+                    if let Some(port_lines) = &mut port_lines {
+                        let data = readings::<24>(port_lines.next(), tuple, &what);
+                        let raw =
+                            std::array::from_fn(|i| data[4 + i * 4..8 + i * 4].try_into().unwrap());
+                        let key = (filename.clone(), temp, index + 1);
+                        let listed = ledger.remove(&key).unwrap_or_default();
+                        for reference in &listed {
+                            reference.check_raw(&raw, &what);
+                        }
+                        if let Some((_, resolved, checked)) = &fet {
+                            let bias = [point.vds, point.vgs, point.vbs];
+                            let network =
+                                bsim4_port::Network::for_grid(resolved, checked, &cell, bias);
+                            let half_body = data[20..24].try_into().unwrap();
+                            for a in network.compare_grid(
+                                resolved.params.release,
+                                &observation,
+                                raw,
+                                half_body,
+                                &what,
+                            ) {
+                                if report {
+                                    eprintln!(
+                                        "PORT {filename} {temp} {} {} {:.15e} {:.15e} {:.15e} {:.15e} {:.15e} {:.15e}",
+                                        index + 1, a.entry, a.raw, a.printed, a.printed - a.raw,
+                                        a.change, a.adjusted, a.candidate
+                                    );
+                                }
+                                measured.push((key.clone(), a));
+                            }
+                            documented.extend(listed.into_iter().map(|a| (key.clone(), a)));
+                        }
+                        port_tuples += 1;
                     }
                     tuples += 1;
                 }
             }
+            assert!(
+                port_lines.iter_mut().all(|l| l.next().is_none()),
+                "{filename}: unexpected port tuple"
+            );
             assert!(lines.next().is_none(), "{filename}: unexpected tuple");
         }
     }
@@ -176,10 +377,37 @@ fn catalogue_intrinsic_charges_and_capacitances() {
     assert_eq!(devices, catalogue);
     assert_eq!(cases.len(), 137);
     assert_eq!(tuples, 80_145);
-    let actual = fs::read_dir(directory())
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|f| f.ends_with(".tsv"))
-        .collect::<HashSet<_>>();
-    assert_eq!(actual, files);
+    assert_eq!(port_files.len(), 115);
+    assert_eq!(port_tuples, 67_275);
+    assert!(
+        ledger.is_empty(),
+        "unknown tuple(s) in the adjustment inventory"
+    );
+    assert_eq!(
+        measured.len(),
+        documented.len(),
+        "number of adjusted port entries"
+    );
+    for ((key, got), (listed, want)) in measured.iter().zip(&documented) {
+        assert_eq!(
+            (key, &got.entry),
+            (listed, &want.entry),
+            "adjusted entry inventory"
+        );
+        let what = format!("{key:?}");
+        got.check_value(got.printed, want.printed, &what);
+        got.check_value(got.change, want.change, &what);
+        got.check_value(got.adjusted, want.adjusted, &what);
+    }
+    for (dir, files) in [
+        (directory(), files),
+        (directory().join("ports"), port_files),
+    ] {
+        let actual = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|f| f.ends_with(".tsv"))
+            .collect::<HashSet<_>>();
+        assert_eq!(actual, files);
+    }
 }

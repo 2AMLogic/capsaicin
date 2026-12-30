@@ -1580,7 +1580,7 @@ impl Dc {
         body: f64,
     ) -> Result<f64, Unsupported> {
         let (d, g, _) = forward_biases(vds, vgs, 0.0);
-        let core = self.core_n::<false>(inst, d.into(), g, body.into(), None)?;
+        let core = self.core_n::<false>(inst, d.into(), g.into(), body.into(), None)?;
         // Back from the operating source to the physical one.
         let vbs = body + vds.min(0.0);
         let biases = [vds, vgs, vbs].map(Tangent::<false>::from);
@@ -1692,7 +1692,7 @@ impl Dc {
             let source_junction = diodes[0].current(source_side).0;
             let drain_junction = diodes[1].current(drain_side).0;
             let (d, g, b) = forward_biases(intrinsic_vds, intrinsic_vgs, intrinsic_vbs);
-            let core = self.core_n::<false>(inst, d.into(), g, b.into(), None)?;
+            let core = self.core_n::<false>(inst, d.into(), g.into(), b.into(), None)?;
             let (at_source, at_drain) = if intrinsic_vds < 0.0 {
                 (-core.id - core.isub, -core.id)
             } else {
@@ -2066,10 +2066,10 @@ impl Dc {
     fn gate_overdrive<const TRACK: bool>(
         &self,
         s: &Sized,
-        vgs: f64,
+        vgs: Tangent<TRACK>,
         vth: Tangent<TRACK>,
     ) -> Tangent<TRACK> {
-        vgs - vth - self.poly_gate_drop(s, Tangent::<false>::from(vgs)).value
+        vgs - vth - self.poly_gate_drop(s, vgs)
     }
 
     /// The operating point at the applied terminal voltages `vds`, `vgs`
@@ -2171,7 +2171,7 @@ impl Dc {
         vbs: f64,
     ) -> Result<OperatingPoint, Unsupported> {
         let (d, g, b) = forward_biases(vds, vgs, vbs);
-        let core = self.core_n::<false>(inst, d.into(), g, b.into(), None)?;
+        let core = self.core_n::<false>(inst, d.into(), g.into(), b.into(), None)?;
         let forward = frame_sign(vds) > 0.0;
         let sign = if forward { self.sign() } else { -self.sign() };
         // The conductances are taken in the applied terminal voltages, so
@@ -2223,6 +2223,21 @@ impl Dc {
                 if jump.abs() <= 1.0e-3 * wide.abs() + wide_noise {
                     return Ok(wide);
                 }
+                // Near a stationary point the two one-sided slopes can
+                // differ appreciably even on a smooth branch. For smooth
+                // curvature their difference halves with the step while
+                // the centred derivative stays put. A jump within the
+                // narrow stencil does not have that scaling.
+                let half = WIDE_STEP / 2.0;
+                if let (Some(plus), Some(minus)) = (sample(half)?, sample(-half)?) {
+                    let centred = (plus - minus) / (2.0 * half);
+                    let asymmetry = ((plus - i0) - (i0 - minus)) / half;
+                    let budget = 1e-3 * wide.abs() + 8.0 * wide_noise;
+                    if (wide - centred).abs() <= budget && (jump - 2.0 * asymmetry).abs() <= budget
+                    {
+                        return Ok(centred);
+                    }
+                }
                 return Err(Unsupported(
                     "a conductance across a discontinuity of the current",
                 ));
@@ -2241,7 +2256,7 @@ impl Dc {
             // stencil. Differentiate the same local equations at the bias.
             // The polarity of the current cancels that of the body voltage.
             let body_slope = self
-                .core_n::<true>(inst, d.into(), g, Tangent::new(b, 1.0), Some(&core))?
+                .core_n::<true>(inst, d.into(), g.into(), Tangent::new(b, 1.0), Some(&core))?
                 .id_slope;
             if !body_slope.is_finite() {
                 return Err(Unsupported("a non-finite body conductance"));
@@ -2254,7 +2269,7 @@ impl Dc {
         // rationalized Vdseff carries the zero-bias slope and the velocity
         // limit carries both current derivatives without a subtraction.
         let operating_gds = self
-            .core_n::<true>(inst, Tangent::new(d, 1.0), g, b.into(), Some(&core))?
+            .core_n::<true>(inst, Tangent::new(d, 1.0), g.into(), b.into(), Some(&core))?
             .id_slope;
         if !operating_gds.is_finite() {
             return Err(Unsupported("a non-finite drain conductance"));
@@ -2303,6 +2318,37 @@ impl Dc {
         })
     }
 
+    /// Small-signal derivatives of the impact-ionisation current (6.1.1)
+    /// flowing from the operating drain into the body. The entries are in
+    /// siemens, in physical drain, gate and body voltages against the source.
+    /// Like the channel conductances, these are local to the intrinsic device
+    /// at the bias its terminal and substrate networks leave it.
+    pub fn substrate_conductances(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        vbs: f64,
+    ) -> Result<[f64; 3], Unsupported> {
+        let dc = self.for_current(inst)?;
+        let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
+        let (d, g, b) = forward_biases(at.vds, at.vgs, at.vbs);
+        let op = dc.core_n::<false>(inst, d.into(), g.into(), b.into(), None)?;
+        let mut slopes = [0.0; 3];
+        for (k, slope) in slopes.iter_mut().enumerate() {
+            let seed = |i, v| Tangent::<true>::new(v, f64::from(i == k));
+            let local = dc.core_n(inst, seed(0, d), seed(1, g), seed(2, b), Some(&op))?;
+            *slope = inst.m * local.isub_slope;
+        }
+        if at.vds < 0.0 {
+            slopes[0] = -slopes.iter().sum::<f64>();
+        }
+        if slopes.iter().any(|s| !s.is_finite()) {
+            return Err(Unsupported("a non-finite substrate conductance"));
+        }
+        Ok(slopes)
+    }
+
     /// The channel current into the external drain at the applied terminal
     /// voltages, with the sign convention and support limits of [`Dc::evaluate`].
     pub fn drain_current(
@@ -2331,7 +2377,9 @@ impl Dc {
         let (d, g, b) = forward_biases(vds, vgs, vbs);
         Ok(self.sign()
             * frame_sign(vds)
-            * self.core_n::<false>(inst, d.into(), g, b.into(), op)?.id)
+            * self
+                .core_n::<false>(inst, d.into(), g.into(), b.into(), op)?
+                .id)
     }
 
     /// Both the operating and reference overdrives use (3.1.6). The
@@ -2369,7 +2417,7 @@ impl Dc {
         s: &Sized,
         b: &Body<TRACK>,
         vds: Tangent<TRACK>,
-        vgs: f64,
+        vgs: Tangent<TRACK>,
         op: Option<&Core>,
     ) -> Result<GateOverdrive<TRACK>, Unsupported> {
         let coxe = self.coxe();
@@ -2416,7 +2464,7 @@ impl Dc {
         &self,
         inst: &Instance,
         vds: Tangent<TRACK>,
-        vgs: f64,
+        vgs: Tangent<TRACK>,
         vbs: Tangent<TRACK>,
         op: Option<&Core>,
     ) -> Result<Core, Unsupported> {
@@ -2865,6 +2913,7 @@ impl Dc {
             id: id.value,
             id_slope: id.slope,
             isub: isub.value,
+            isub_slope: isub.slope,
             leff: s.leff,
             weff: weff.value,
             overshoot_field: overshoot_field.value,
@@ -2998,6 +3047,7 @@ struct Core {
     /// The current derivative along the seeded bias in the operating frame.
     id_slope: f64,
     isub: f64,
+    isub_slope: f64,
     leff: f64,
     weff: f64,
     /// What velocity overshoot adds to `Esat` at this point, in V/m; zero
@@ -4088,6 +4138,41 @@ mod tests {
             w: 10e-6,
             l: inst_l,
             ..Instance::default()
+        }
+    }
+
+    #[test]
+    fn substrate_conductances_follow_the_signed_current_on_both_operating_drains() {
+        let inst = Instance {
+            m: 3.0,
+            ..wide(1e-6)
+        };
+        for polarity in [Polarity::Nmos, Polarity::Pmos] {
+            let mut dc = intrinsic_card();
+            dc.polarity = polarity;
+            dc.params.set("ngate", 5e18);
+            dc.params.set("vfb", -1.2);
+            dc.params.set("alpha0", 1e-6);
+            dc.params.set("beta0", 2.0);
+            let signed_current =
+                |v: [f64; 3]| dc.sign() * dc.evaluate(&inst, v[0], v[1], v[2]).unwrap().isub;
+            for bias in [[3.0, 1.5, -0.2], [-3.0, -1.5, -3.2]] {
+                let bias = bias.map(|v| dc.sign() * v);
+                let slopes = dc
+                    .substrate_conductances(&inst, bias[0], bias[1], bias[2])
+                    .unwrap();
+                for (i, slope) in slopes.into_iter().enumerate() {
+                    let mut up = bias;
+                    let mut down = bias;
+                    up[i] += 1e-5;
+                    down[i] -= 1e-5;
+                    let diff = (signed_current(up) - signed_current(down)) / 2e-5;
+                    assert!(
+                        diff.abs() > 1e-9 && (slope - diff).abs() < 1e-5 * diff.abs(),
+                        "{polarity:?} {bias:?} terminal {i}: {slope:e}, measured {diff:e}"
+                    );
+                }
+            }
         }
     }
 
@@ -9965,7 +10050,7 @@ mod tests {
             .unwrap()
             .expect("the card has the network");
         let core = dc
-            .core_n::<false>(inst, vds.into(), vgs, body.into(), None)
+            .core_n::<false>(inst, vds.into(), vgs.into(), body.into(), None)
             .expect("the intrinsic point");
         let network = dc.substrate_network(inst).unwrap().unwrap();
         let diodes = dc.diodes(inst).unwrap();
@@ -10165,7 +10250,7 @@ mod tests {
         let solved = dc.loaded_body_node(&inst, vds, vgs, vbs, None).unwrap();
         let residual_at = |body: f64| {
             let core = dc
-                .core_n::<false>(&inst, vds.into(), vgs, body.into(), None)
+                .core_n::<false>(&inst, vds.into(), vgs.into(), body.into(), None)
                 .unwrap();
             body - vbs - dc.body_resistance(&inst).unwrap().unwrap() * core.isub
         };
