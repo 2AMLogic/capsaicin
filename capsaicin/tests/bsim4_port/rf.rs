@@ -6,7 +6,7 @@
 use super::*;
 
 /// Cell, sign and call, `CELLS` of `update_rf.py`.
-const CELLS: [(&str, f64, &str); 10] = [
+const CELLS: [(&str, f64, &str); 31] = [
     (
         "sky130_fd_pr__rf_nfet_01v8_bM02",
         1.0,
@@ -57,6 +57,111 @@ const CELLS: [(&str, f64, &str); 10] = [
         1.0,
         "w=1.65 l=0.15 m=2",
     ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_bM02W3p00",
+        1.0,
+        "ad=0.421 pd=3.29 as=0.843 ps=6.58 l=0.15 m=2 nrd=40.44 nrs=20.22",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_bM02W5p00",
+        1.0,
+        "ad=0.707 pd=5.33 as=1.414 ps=10.66 l=0.15 m=2 nrd=24.27 nrs=12.13",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_bM04W3p00",
+        1.0,
+        "ad=0.421 pd=3.29 as=0.632 ps=4.94 l=0.15 m=4 nrd=40.44 nrs=26.96",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_bM04W5p00",
+        1.0,
+        "ad=0.707 pd=5.33 as=1.061 ps=8.00 l=0.15 m=4 nrd=24.27 nrs=16.18",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_lvt_bM02W3p00",
+        1.0,
+        "w=3.00 l=0.15 m=2",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_lvt_bM02W5p00",
+        1.0,
+        "l=0.15 m=2",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_lvt_bM02W5p00L0p18",
+        1.0,
+        "m=2",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_lvt_bM02W5p00L0p25",
+        1.0,
+        "m=2",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_lvt_bM04W3p00",
+        1.0,
+        "w=3.00 l=0.15 m=4",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_lvt_bM04W5p00",
+        1.0,
+        "l=0.15 m=4",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_lvt_bM04W5p00L0p18",
+        1.0,
+        "m=4",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_lvt_bM04W5p00L0p25",
+        1.0,
+        "m=4",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_g5v0d10v5_bM02W5p00",
+        1.0,
+        "ad=0.707 pd=5.33 as=1.414 ps=10.66 l=0.50 m=2 nrd=24.267 nrs=12.133",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_g5v0d10v5_bM04W5p00",
+        1.0,
+        "ad=0.707 pd=5.33 as=1.06 ps=7.995 l=0.50 m=4 nrd=24.267 nrs=16.178",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_g5v0d10v5_bM04W7p00",
+        1.0,
+        "ad=0.993 pd=7.37 as=1.49 ps=11.055 l=0.50 m=4 nrd=17.33 nrs=11.56",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_g5v0d10v5_bM10W5p00",
+        1.0,
+        "ad=0.707 pd=5.33 as=0.85 ps=6.396 l=0.50 m=10 nrd=24.27 nrs=20.22",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_g5v0d10v5_bM10W7p00",
+        1.0,
+        "ad=0.993 pd=7.37 as=1.19 ps=8.844 l=0.50 m=10 nrd=17.33 nrs=14.44",
+    ),
+    (
+        "sky130_fd_pr__rf_pfet_01v8_bM02W3p00",
+        -1.0,
+        "ad=0.421 pd=3.29 as=0.843 ps=6.58 l=0.15 m=2 nrd=133.33 nrs=66.67",
+    ),
+    (
+        "sky130_fd_pr__rf_pfet_01v8_bM02W5p00",
+        -1.0,
+        "ad=0.707 pd=5.33 as=1.414 ps=10.66 l=0.15 m=2 nrd=80.00 nrs=40.00",
+    ),
+    (
+        "sky130_fd_pr__rf_pfet_01v8_bM04W3p00",
+        -1.0,
+        "ad=0.421 pd=3.29 as=0.632 ps=4.94 l=0.15 m=4 nrd=133.33 nrs=88.89",
+    ),
+    (
+        "sky130_fd_pr__rf_pfet_01v8_bM04W5p00",
+        -1.0,
+        "ad=0.707 pd=5.33 as=1.061 ps=8.00 l=0.15 m=4 nrd=80.00 nrs=53.33",
+    ),
 ];
 /// The frequencies of the AC reference and the suffix of their observables.
 const FREQUENCIES: [(&str, f64); 2] = [("", 1e6), ("_hf", 1e9)];
@@ -64,7 +169,7 @@ const FREQUENCIES: [(&str, f64); 2] = [("", 1e6), ("_hf", 1e9)];
 const CONDUCTANCE_FLOOR: f64 = 1e-14;
 /// The port entries, by device number, that miss the raw AC response and are
 /// held to the adjusted reference (`docs/bsim4.md`).
-const EXCEPTIONS: [(usize, &str); 7] = [
+const EXCEPTIONS: [(usize, &str); 21] = [
     (4, "ggb_hf"),
     (11, "ggd_hf"),
     (18, "ggb_hf"),
@@ -72,11 +177,25 @@ const EXCEPTIONS: [(usize, &str); 7] = [
     (32, "ggd_hf"),
     (44, "ggd_hf"),
     (59, "ggd_hf"),
+    (74, "ggb_hf"),
+    (102, "cdb"),
+    (102, "cdb_hf"),
+    (109, "cdb"),
+    (109, "cdb_hf"),
+    (130, "cdb"),
+    (130, "cdb_hf"),
+    (137, "cdb"),
+    (137, "cdb_hf"),
+    (144, "cdb"),
+    (144, "cdb_hf"),
+    (151, "cdb"),
+    (151, "cdb_hf"),
+    (158, "ggb_hf"),
 ];
 /// The number of the other entries that miss with no gate network, and with
 /// every node of the substrate network at the body port.
-const GATE_NEEDED: usize = 1636;
-const BODY_NEEDED: usize = 1786;
+const GATE_NEEDED: usize = 5353;
+const BODY_NEEDED: usize = 5407;
 
 fn points() -> impl Iterator<Item = (usize, (&'static str, f64, &'static str), [f64; 3])> {
     CELLS

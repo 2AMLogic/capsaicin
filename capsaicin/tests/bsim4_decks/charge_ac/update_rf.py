@@ -16,8 +16,8 @@ BODY_STEP = 1e-4
 # The capacitance is taken at the first frequency; at the second the gate
 # resistances show, and the whole admittance is compared.
 FREQUENCIES = [("", 1e6), ("_hf", 1e9)]
-# Cell, sign and call: the calls of the library's fixed-size cells, and one
-# over two fingers.
+# Cell, sign and call: all 30 single-MOSFET core subcircuits of the four
+# `_b.pm3.spice` files (the library's calls), and one call over two fingers.
 CELLS = [
     ("sky130_fd_pr__rf_nfet_01v8_bM02", 1,
      "ad=0.231 pd=1.93 as=0.462 ps=3.86 w=1.65 l=0.15 m=2 nrd=72.80 nrs=36.40"),
@@ -38,6 +38,48 @@ CELLS = [
      "ad=0.421 pd=3.29 as=0.51 ps=3.948 w=3.01 l=0.50 m=10 nrd=40.44 nrs=33.70"),
     ("sky130_fd_pr__rf_nfet_01v8_lvt_bM02", 1,
      "w=1.65 l=0.15 m=2"),
+    ("sky130_fd_pr__rf_nfet_01v8_bM02W3p00", 1,
+     "ad=0.421 pd=3.29 as=0.843 ps=6.58 l=0.15 m=2 nrd=40.44 nrs=20.22"),
+    ("sky130_fd_pr__rf_nfet_01v8_bM02W5p00", 1,
+     "ad=0.707 pd=5.33 as=1.414 ps=10.66 l=0.15 m=2 nrd=24.27 nrs=12.13"),
+    ("sky130_fd_pr__rf_nfet_01v8_bM04W3p00", 1,
+     "ad=0.421 pd=3.29 as=0.632 ps=4.94 l=0.15 m=4 nrd=40.44 nrs=26.96"),
+    ("sky130_fd_pr__rf_nfet_01v8_bM04W5p00", 1,
+     "ad=0.707 pd=5.33 as=1.061 ps=8.00 l=0.15 m=4 nrd=24.27 nrs=16.18"),
+    ("sky130_fd_pr__rf_nfet_01v8_lvt_bM02W3p00", 1,
+     "w=3.00 l=0.15 m=2"),
+    ("sky130_fd_pr__rf_nfet_01v8_lvt_bM02W5p00", 1,
+     "l=0.15 m=2"),
+    ("sky130_fd_pr__rf_nfet_01v8_lvt_bM02W5p00L0p18", 1,
+     "m=2"),
+    ("sky130_fd_pr__rf_nfet_01v8_lvt_bM02W5p00L0p25", 1,
+     "m=2"),
+    ("sky130_fd_pr__rf_nfet_01v8_lvt_bM04W3p00", 1,
+     "w=3.00 l=0.15 m=4"),
+    ("sky130_fd_pr__rf_nfet_01v8_lvt_bM04W5p00", 1,
+     "l=0.15 m=4"),
+    ("sky130_fd_pr__rf_nfet_01v8_lvt_bM04W5p00L0p18", 1,
+     "m=4"),
+    ("sky130_fd_pr__rf_nfet_01v8_lvt_bM04W5p00L0p25", 1,
+     "m=4"),
+    ("sky130_fd_pr__rf_nfet_g5v0d10v5_bM02W5p00", 1,
+     "ad=0.707 pd=5.33 as=1.414 ps=10.66 l=0.50 m=2 nrd=24.267 nrs=12.133"),
+    ("sky130_fd_pr__rf_nfet_g5v0d10v5_bM04W5p00", 1,
+     "ad=0.707 pd=5.33 as=1.06 ps=7.995 l=0.50 m=4 nrd=24.267 nrs=16.178"),
+    ("sky130_fd_pr__rf_nfet_g5v0d10v5_bM04W7p00", 1,
+     "ad=0.993 pd=7.37 as=1.49 ps=11.055 l=0.50 m=4 nrd=17.33 nrs=11.56"),
+    ("sky130_fd_pr__rf_nfet_g5v0d10v5_bM10W5p00", 1,
+     "ad=0.707 pd=5.33 as=0.85 ps=6.396 l=0.50 m=10 nrd=24.27 nrs=20.22"),
+    ("sky130_fd_pr__rf_nfet_g5v0d10v5_bM10W7p00", 1,
+     "ad=0.993 pd=7.37 as=1.19 ps=8.844 l=0.50 m=10 nrd=17.33 nrs=14.44"),
+    ("sky130_fd_pr__rf_pfet_01v8_bM02W3p00", -1,
+     "ad=0.421 pd=3.29 as=0.843 ps=6.58 l=0.15 m=2 nrd=133.33 nrs=66.67"),
+    ("sky130_fd_pr__rf_pfet_01v8_bM02W5p00", -1,
+     "ad=0.707 pd=5.33 as=1.414 ps=10.66 l=0.15 m=2 nrd=80.00 nrs=40.00"),
+    ("sky130_fd_pr__rf_pfet_01v8_bM04W3p00", -1,
+     "ad=0.421 pd=3.29 as=0.632 ps=4.94 l=0.15 m=4 nrd=133.33 nrs=88.89"),
+    ("sky130_fd_pr__rf_pfet_01v8_bM04W5p00", -1,
+     "ad=0.707 pd=5.33 as=1.061 ps=8.00 l=0.15 m=4 nrd=80.00 nrs=53.33"),
 ]
 
 
