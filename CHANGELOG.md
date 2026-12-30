@@ -31,6 +31,10 @@ changed, and why it matters. The format is set out in
   67,275 catalogue bias points across all 11 gf180mcu devices and 12 sky130
   devices. `Dc::substrate_conductances` supplies the impact-ionisation
   slopes used by the small-signal wrapper comparison (#629).
+- The same four-port comparison covers sky130's `nfet_20v0`,
+  `nfet_20v0_nvt` and `pfet_20v0`, with their bias-dependent drift resistor
+  and parasitic diodes. `docs/bsim4.md` lists what stays open: two corners
+  of `nfet_20v0` and four off-state tuples of `nfet_20v0_nvt` (#121).
 - The BSIM4 intrinsic and four-port capacitances are compared with ngspice-47
   on conducting sky130 and gf180mcu wrappers at further widths, lengths and
   finger counts, forward and reverse (#121).

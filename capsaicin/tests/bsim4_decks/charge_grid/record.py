@@ -158,10 +158,14 @@ def operating(sample):
     return [abs(d), g - min(d, 0.0), b - min(d, 0.0), *charges]
 
 
-def batches(device, points):
-    # Solve a gate sweep at a time through the high-voltage drift networks.
+def batches(device, points, port_grid=False):
+    # Solve a gate sweep at a time through the high-voltage drift networks,
+    # and a body level at a time (65 points) for their port tables, where
+    # loading the library dominates a small deck.
     # Independent copies at the other geometries fit into one operating point.
-    size = 13 if "20v0" in device or "16v0" in device else len(points)
+    size = len(points)
+    if "20v0" in device or "16v0" in device:
+        size = 65 if port_grid else 13
     return [points[start:start + size] for start in range(0, len(points), size)]
 
 
@@ -193,7 +197,7 @@ def record(binary, entry, corner, port_grid):
     rows = [f"# ngspice-47 {device} {corner} W={w}um L={l}um", "\t".join(header)]
     with tempfile.TemporaryDirectory() as tmp:
         for temp in TEMPERATURES:
-            for batch in batches(device, points):
+            for batch in batches(device, points, port_grid):
                 try:
                     # At half the original body step for a port comparison,
                     # the second derivative estimate can distinguish a real
@@ -236,10 +240,15 @@ def main():
         parser.error("--half-step requires --ports --deck")
     entries = list(catalogue())
     if args.ports:
-        # The 16 V and 20 V sky130 wrapper circuits remain open on #121.
-        pending = {"sky130_nfet_g5v0d16v0", "sky130_pfet_g5v0d16v0",
-                   "sky130_nfet_20v0", "sky130_nfet_20v0_nvt", "sky130_pfet_20v0"}
+        # The 16 V sky130 wrapper circuits remain open on #121.
+        pending = {"sky130_nfet_g5v0d16v0", "sky130_pfet_g5v0d16v0"}
         entries = [e for e in entries if e[0] not in pending]
+        # At these corners of the n-channel 20 V device the oracle leaves the
+        # bulk of a grounded device a rounding error off zero, across the C-V
+        # jump there, and the check in `measure` refuses the point.
+        entries = [(*e[:4], [c for c in e[4] if not (e[0] == "sky130_nfet_20v0"
+                                                     and c in ("leak", "wafer"))])
+                   for e in entries]
     if args.deck:
         device, corner, temp, point = args.deck
         entry = next((e for e in entries if e[0] == device), None)
@@ -247,7 +256,8 @@ def main():
                 or not point.isdigit() or not 1 <= int(point) <= 195):
             parser.error("choose a catalogue device, its corner, a grid temperature and point 1..195")
         points = list(biases(entry[3]))
-        selected = next(batch for batch in batches(device, points) if points[int(point) - 1] in batch)
+        selected = next(batch for batch in batches(device, points, args.ports)
+                        if points[int(point) - 1] in batch)
         make_deck = port_deck if args.ports else deck
         inputs = (device, entry[1], entry[2], corner, int(temp), selected)
         text, _, _ = deck(*inputs, step_scale=0.5) if args.half_step else make_deck(*inputs)

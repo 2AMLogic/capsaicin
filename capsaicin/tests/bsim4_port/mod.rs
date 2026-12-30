@@ -13,6 +13,9 @@ use super::*;
 use capsaicin::diode;
 use capsaicin::newton::{Block, Charges};
 
+mod drift;
+use drift::Drift;
+
 const D: usize = 0;
 const G: usize = 1;
 const S: usize = 2;
@@ -26,9 +29,12 @@ const DB: usize = 6;
 /// Without them the two are the ports.
 const DI: usize = 7;
 const SI: usize = 8;
-const NODES: usize = 9;
+/// The node between a drift resistor and the MOSFET's diffusion resistance.
+/// Without a drift resistor it is the drain port.
+const D1: usize = 9;
+const NODES: usize = 10;
 /// The nodes that are not ports.
-const INTERNAL: [usize; 5] = [BI, SB, DB, DI, SI];
+const INTERNAL: [usize; 6] = [BI, SB, DB, DI, SI, D1];
 
 /// The drain, gate and body voltages of the seven points of each wrapper, in
 /// the n-channel frame: `CONDUCTING_B` of `update_ac.py`.
@@ -528,6 +534,9 @@ pub(super) struct Network {
     /// The depletion capacitances of the diodes from the drain and the source
     /// ports to the body port.
     diodes: [f64; 2],
+    /// The drift resistor of a 20 V wrapper and its diodes. `series` then
+    /// holds the diffusion resistances of the MOSFET behind it.
+    drift: Option<Drift>,
     /// The voltages of all the nodes against the source port.
     v: [f64; NODES],
 }
@@ -574,7 +583,8 @@ impl Network {
             ports: [vd, vg, 0.0, vb],
             series,
             diodes: [0.0; 2],
-            v: [vd, vg, 0.0, vb, vb, vb, vb, vd, 0.0],
+            drift: None,
+            v: [vd, vg, 0.0, vb, vb, vb, vb, vd, 0.0, vd],
         };
         if series != (0.0, 0.0) {
             let (vds, vgs, _) = behind(
@@ -594,7 +604,9 @@ impl Network {
     /// The node the MOSFET's drain, source or body is wired to.
     fn node(&self, node: usize) -> usize {
         match node {
+            DI if self.series.0 == 0.0 && self.drift.is_some() => D1,
             DI if self.series.0 == 0.0 => D,
+            D1 if self.drift.is_none() => D,
             SI if self.series.1 == 0.0 => S,
             BI | SB | DB if self.resistors.is_none() => B,
             _ => node,
@@ -666,12 +678,14 @@ impl Network {
         let mut g = [[0.0; NODES]; NODES];
         let mut c = [[0.0; NODES]; NODES];
         // Without the networks the internal nodes are their ports.
-        let [bi, sb, db, di, si] = INTERNAL.map(|n| self.node(n));
-        for (port, node, ohms) in [(D, di, self.series.0), (S, si, self.series.1)] {
+        let [bi, sb, db, di, si, _] = INTERNAL.map(|n| self.node(n));
+        let drain = self.node(D1);
+        for (port, node, ohms) in [(drain, di, self.series.0), (S, si, self.series.1)] {
             if ohms != 0.0 {
                 between(&mut g, port, node, 1.0 / ohms);
             }
         }
+        self.stamp_drift(&mut g, &mut c);
         for (port, capacitance) in [D, S].into_iter().zip(self.diodes) {
             between(&mut c, port, B, capacitance);
         }
@@ -1140,17 +1154,72 @@ impl Network {
         fet: &Resolved,
         checked: &HashMap<String, [f64; 3]>,
         cell: &str,
+        corner: &str,
         bias: [f64; 3],
-    ) -> Self {
+        oracle_bias: [f64; 3],
+    ) -> Result<Self, Unsupported> {
         let ohms = |k: usize| {
             fet.series[k]
                 .as_ref()
                 .map_or(0.0, |r| r.ohms_at(fet.instance.temp, &|_| 0.0).unwrap())
         };
+        if let Some(resistance) = fet.series[D].as_ref().filter(|_| cell.contains("20v0")) {
+            return Self::for_drift(fet, checked, cell, corner, bias, oracle_bias, resistance);
+        }
         assert_eq!((ohms(G), ohms(B)), (0.0, 0.0));
         let mut network = Network::new(fet, checked, bias, (ohms(D), ohms(S)));
         network.diodes = block_diodes(cell, network.sign, network.ports, fet.instance.temp);
-        network
+        Ok(network)
+    }
+
+    /// A 20 V wrapper. The diffusion resistances of the card are stamped as
+    /// their own branches, so that the drain diode sits outside them.
+    fn for_drift(
+        fet: &Resolved,
+        checked: &HashMap<String, [f64; 3]>,
+        cell: &str,
+        corner: &str,
+        bias: [f64; 3],
+        oracle_bias: [f64; 3],
+        resistance: &SeriesResistance,
+    ) -> Result<Self, Unsupported> {
+        // The other terminals are wired to their ports.
+        assert!(fet.series[G..]
+            .iter()
+            .flatten()
+            .all(|r| r.resistors.is_empty()));
+        let mut bare = Resolved {
+            params: fet.params.clone(),
+            polarity: fet.polarity,
+            instance: fet.instance.clone(),
+            oracle: fet.oracle.clone(),
+            model: fet.model.clone(),
+            series: [None, None, None, None],
+            ports: Vec::new(),
+            nodes: fet.nodes.clone(),
+            rest: Vec::new(),
+        };
+        let ohms = |squares: f64| {
+            let ohms = fet.params.rsh * squares;
+            if ohms > 0.0 {
+                ohms / fet.instance.m
+            } else {
+                0.0
+            }
+        };
+        let series = (ohms(fet.instance.nrd), ohms(fet.instance.nrs));
+        assert!(bare.params.set("rsh", 0.0));
+        // `new` solves no network of its own without series resistance.
+        let mut network = Network::new(&bare, checked, bias, (0.0, 0.0));
+        network.series = series;
+        network.drift = Some(Drift::new(
+            cell,
+            corner,
+            fet.instance.temp,
+            resistance.clone(),
+        ));
+        network.settle_drift(oracle_bias)?;
+        Ok(network)
     }
 
     /// Use raw AC first for every entry. Any miss needs the discrepancy
@@ -1166,9 +1235,17 @@ impl Network {
     ) -> Vec<Adjustment> {
         const RTOL: f64 = 1e-3;
         let at = self.biases();
+        // Behind a drift resistor the intrinsic drain is what is left of
+        // the port voltage after the drop, so both solves resolve it to a
+        // part of the port voltage.
+        let dropped = if self.drift.is_some() {
+            self.ports[D].abs()
+        } else {
+            0.0
+        };
         for (got, want) in at.into_iter().zip(observation.bias) {
             assert!(
-                (got - want).abs() <= 1e-8 * want.abs().max(1.0),
+                (got - want).abs() <= 1e-8 * want.abs().max(1.0).max(dropped),
                 "{what}: internal bias {got:e}, oracle {want:e}"
             );
         }

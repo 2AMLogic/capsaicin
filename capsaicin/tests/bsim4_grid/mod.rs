@@ -174,7 +174,7 @@ fn port_adjustments() -> HashMap<Key, Vec<Adjustment>> {
     }
     assert_eq!(
         by_point.values().map(Vec::len).sum::<usize>(),
-        13_548,
+        13_623,
         "number of recorded BSIM4.5 port adjustments"
     );
     by_point
@@ -215,6 +215,16 @@ impl Adjustment {
     }
 }
 
+/// The table, temperature and one-based bias index of each port tuple the
+/// candidate refuses.
+const NOT_COMPARED: [(&str, i32, usize); 4] = [
+    ("sky130_nfet_20v0_nvt_fs.tsv", 125, 144),
+    ("sky130_nfet_20v0_nvt_fs.tsv", 125, 170),
+    ("sky130_nfet_20v0_nvt_sf.tsv", 125, 170),
+    ("sky130_nfet_20v0_nvt_sf.tsv", 125, 183),
+];
+const DISCONTINUITY: &str = "a conductance across a discontinuity of the current";
+
 #[test]
 fn catalogue_charges_and_capacitances() {
     let manifest = fs::read_to_string(directory().join("catalogue.txt")).unwrap();
@@ -226,6 +236,8 @@ fn catalogue_charges_and_capacitances() {
     let mut port_tuples = 0;
     let mut ledger = port_adjustments();
     let mut measured = Vec::new();
+    let mut refused = Vec::new();
+    let mut resolved_all = true;
     let mut documented = Vec::new();
     let report = std::env::var_os("CAPSAICIN_BSIM4_PORT_REPORT").is_some();
     let mut loaded = Libraries::new();
@@ -270,14 +282,13 @@ fn catalogue_charges_and_capacitances() {
             let title = format!("# ngspice-47 {device} {corner} W={width}um L={length}um");
             let intrinsic = Table::new(&directory(), &filename);
             let mut lines = intrinsic.rows(&title, HEADER);
-            // The 16 V and 20 V sky130 wrapper circuits remain open on #121.
+            // The 16 V sky130 wrapper circuits remain open on #121, as do
+            // two corners of `nfet_20v0`, where the oracle's bulk at zero
+            // bias is a rounding error off zero (`docs/bsim4.md`).
             let has_port_grid = !matches!(
-                *device,
-                "sky130_nfet_g5v0d16v0"
-                    | "sky130_pfet_g5v0d16v0"
-                    | "sky130_nfet_20v0"
-                    | "sky130_nfet_20v0_nvt"
-                    | "sky130_pfet_20v0"
+                (*device, corner),
+                ("sky130_nfet_g5v0d16v0" | "sky130_pfet_g5v0d16v0", _)
+                    | ("sky130_nfet_20v0", "leak" | "wafer")
             );
             let ports = has_port_grid.then(|| {
                 port_files.insert(filename.clone());
@@ -335,10 +346,25 @@ fn catalogue_charges_and_capacitances() {
                         for reference in &listed {
                             reference.check_raw(&raw, &what);
                         }
+                        resolved_all &= fet.is_some();
                         if let Some((_, resolved, checked)) = &fet {
                             let bias = [point.vds, point.vgs, point.vbs];
-                            let network =
-                                bsim4_port::Network::for_grid(resolved, checked, &cell, bias);
+                            let network = match bsim4_port::Network::for_grid(
+                                resolved,
+                                checked,
+                                &cell,
+                                corner,
+                                bias,
+                                observation.bias,
+                            ) {
+                                Ok(network) => network,
+                                Err(e) => {
+                                    refused.push((filename.clone(), temp, index + 1, e.0));
+                                    port_tuples += 1;
+                                    tuples += 1;
+                                    continue;
+                                }
+                            };
                             let half_body = data[20..24].try_into().unwrap();
                             for a in network.compare_grid(
                                 resolved.params.release,
@@ -377,8 +403,17 @@ fn catalogue_charges_and_capacitances() {
     assert_eq!(devices, catalogue);
     assert_eq!(cases.len(), 137);
     assert_eq!(tuples, 80_145);
-    assert_eq!(port_files.len(), 115);
-    assert_eq!(port_tuples, 67_275);
+    assert_eq!(port_files.len(), 125);
+    assert_eq!(port_tuples, 73_125);
+    // Port tuples without a comparison: the core refuses the conductances
+    // of the off device there (`docs/bsim4.md`). They remain open on #121.
+    if resolved_all {
+        let open: Vec<_> = NOT_COMPARED
+            .iter()
+            .map(|&(table, temp, point)| (table.to_owned(), temp, point, DISCONTINUITY))
+            .collect();
+        assert_eq!(refused, open, "port tuples without a comparison");
+    }
     assert!(
         ledger.is_empty(),
         "unknown tuple(s) in the adjustment inventory"
