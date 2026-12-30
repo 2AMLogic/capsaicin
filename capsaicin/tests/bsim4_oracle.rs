@@ -174,7 +174,8 @@
 //! overlap, fringing and junction depletion (`docs/bsim4.md`, "The intrinsic
 //! charges and capacitances").
 //! `charge_ac/conducting_*` holds the matrix at the ports of a conducting
-//! wrapper (`bsim4_port/`).
+//! wrapper, and `charge_ac/resistive_*` that of one with resistors on its
+//! drain and source (`bsim4_port/`).
 //! With `CAPSAICIN_BSIM4_REPORT` set, the core refusals are tallied per
 //! device (`docs/bsim4.md`).
 //! The cold decks hold their 0.5 V forward body or reversed drain bias, with
