@@ -839,10 +839,9 @@ The decks:
 The catalogue tables below give the intrinsic and port inventories. Not
 covered:
 
-- The port matrices of the RF cells that hold more than one MOSFET or add
-  resistors and capacitors around one, deferred to
-  [#607](https://github.com/2AMLogic/capsaicin/issues/607) ("The RF wrappers
-  at their ports").
+- The port matrices of composite sky130 RF cells. Comparisons of cells
+  whose wrappers connect directly to the ports remain on #121.
+  [RF coverage inventory](#the-rf-wrappers-at-their-ports)
 - `capmod` 0 and 1 are refused. Values outside 0 to 2 reset to 2 on both
   release lines, through either `Params::set` or the public field.
   `Params::set` reports `cvchargemod` as unknown. No pinned card writes it.
@@ -1132,8 +1131,21 @@ section, `tt` and 27 °C: 70 points, 20 of them in reverse.
 | `x57` to `x63` | `rf_nfet_g5v0d10v5_bM10` | 3.01 | 0.50 | 1 | 10 |
 | `x64` to `x70` | `rf_nfet_01v8_lvt_bM02` | 1.65 | 0.15 | 1 | 2 |
 
-These are all nine core subcircuits of the four RF devices with a gate
-network, one of them also over two fingers.
+The four pinned `*_b.pm3.spice` files define 30 single-MOSFET subcircuits.
+The ten calls above sample nine of them, one per BSIM4 model name, with a
+second finger configuration for `rf_nfet_01v8_bM02`. The counts below are
+distinct subcircuit names in the DC and AC decks.
+
+| RF device | DC core subcircuits | AC core subcircuits |
+|---|---:|---:|
+| `rf_nfet_01v8` | 6 | 2 |
+| `rf_pfet_01v8` | 6 | 2 |
+| `rf_nfet_g5v0d10v5` | 8 | 3 |
+| `rf_nfet_01v8_lvt` | 10 | 2 |
+
+The other 21 subcircuits, including `rf_nfet_01v8_lvt_bM02W3p00`, have DC
+coverage only. Other sizes, bins, corners and temperatures exercised by the
+DC decks also lie outside this RF AC sample.
 
 **The gate network** (`Dc::gate_network`). The gate port reaches a middle
 node through the electrode resistance, and the middle node reaches the
@@ -1214,21 +1226,36 @@ with `CAPSAICIN_PDK_SKY130` set. `CAPSAICIN_BSIM4_REPORT=1` on
 `a_pinned_sky130_rf_wrapper` with `--nocapture` prints each excepted entry
 and its body column.
 
-**RF cells deferred to #607.** These cells need a network of several
-MOSFETs, or of resistors and capacitors around one, which this harness does
-not assemble. Their port comparison is deferred to a circuit solve,
-[#607](https://github.com/2AMLogic/capsaicin/issues/607):
+**Composite RF cells with directly connected wrappers.** Their cell-level
+port comparisons remain open on [#121](https://github.com/2AMLogic/capsaicin/issues/121).
+Each wrapper can be evaluated at its own terminal biases. Map both the
+current rows and the driven-voltage columns of its admittance matrix to
+the cell ports and sum the contributions, including terminals tied to the
+same port.
 
-- the `aF` cells of `rf_nfet_01v8_lvt`, `rf_pfet_01v8` and `rf_pfet_01v8_mvt`;
-- the per-size `aM02`, `aM04`, `bM02`, `bM04`, `bM10` and `hcM04` cell files,
-  which connect calls of a standard wrapper back to back;
-- the `cM` and `mcM` cells;
-- `rf_nfet_20v0_nvt_withptap`.
+- `rf_nfet_20v0_nvt_withptap` puts two identical `nfet_20v0_nvt` wrappers
+  in parallel. Its port matrix is twice that of one wrapper at the same bias.
+- `rf_pfet_01v8_mcM04W3p00L0p15` has two forward calls and two with drain
+  and source exchanged. The `rf_nfet_01v8_lvt` `cM` cells also have dummy
+  devices with terminals tied to the substrate port.
+- The per-size `aF`, `aM02`, `aM04`, `aM10`, `bM02`, `bM04`, `bM10`,
+  `hcM04` and `mcM04` definitions with every wrapper terminal at a cell port
+  take the same sum. The port order is the one each subcircuit declares.
+  The single-MOSFET `b` cores sampled above have their own definitions.
 
-The calls they are made of are standard wrappers, whose ports are compared
-above, but that does not compare the cell. The seven points per call above are
-a selection of the core subcircuits' sizes and bins: other sizes, corners and
-temperatures of the cores have DC comparisons only.
+**RF cells with internal nodes.** In `rf_nfet_01v8_lvt_aM02W5p00L0p25`
+only the gate is a port. In `rf_pfet_01v8_mcM04W5p00L0p15` the four
+wrappers share an internal bulk node and the bulk port is disconnected.
+Both cells need that internal circuit solved. [#607](https://github.com/2AMLogic/capsaicin/issues/607)
+
+The fifteen `aF` cells loaded by the library entry point put resistors and
+capacitors around a wrapper. Their port comparison needs those elements
+and their internal nodes in the AC network. Seven wrap `nfet_01v8_lvt`,
+five wrap `pfet_01v8` and the three `rf_pfet_01v8_mvt` cells wrap
+`pfet_01v8_mvt`. That last wrapper has DC coverage only. Both the port
+catalogue and the RF AC decks omit it. Where a per-size file repeats one
+of these fifteen names, ngspice keeps the entry-point definition with the
+resistors. [AC handoff to #607](https://github.com/2AMLogic/capsaicin/issues/607#issuecomment-8236014065)
 
 #### Conducting wrappers at their ports
 
