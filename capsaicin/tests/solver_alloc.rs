@@ -1,12 +1,10 @@
 //! A refactorization and a solve reuse the symbolic phase and the workspace
 //! of the numeric factors, so they take no memory from the allocator. This
-//! test refactors the same values it factored, so it covers an unchanged
-//! pivot sequence only; `solver_alloc_changed_values.rs` covers changed
-//! values for the in-house solver, and `FaerLu` may allocate on those
-//! (faier#53). `FaerLu` is behind the `faer` feature, so without it the
-//! `faer` half of this test is not compiled. The
-//! counting allocator below sees every allocation in the process, so this is
-//! the only test in this binary and it runs alone.
+//! test measures allocations on the calling thread, where the solvers run.
+//! Both real solvers refactor unchanged values here. The in-house solver
+//! also refactors changed complex values here and changed real values in
+//! `solver_alloc_changed_values.rs`. `FaerLu`, tested with the `faer`
+//! feature, may allocate on changed values (faier#53).
 
 use capsaicin::ac::AcAnalysis;
 use capsaicin::mna::{Ac, Circuit, Complex};
@@ -14,26 +12,9 @@ use capsaicin::mna::{Ac, Circuit, Complex};
 use capsaicin::solver::faer_lu::FaerLu;
 use capsaicin::solver::left_looking::{ComplexLeftLooking, LeftLooking};
 use capsaicin::solver::{Pattern, SparseLu};
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-static BYTES: AtomicUsize = AtomicUsize::new(0);
-
-struct Counting;
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        BYTES.fetch_add(layout.size(), Ordering::Relaxed);
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
+mod counting;
+use counting::counted;
 
 fn matrix(n: usize) -> (Pattern, Vec<f64>) {
     let mut entries = Vec::new();
@@ -55,12 +36,6 @@ fn matrix(n: usize) -> (Pattern, Vec<f64>) {
     Pattern::from_triplets(n, &entries)
 }
 
-fn allocated_during<T>(f: impl FnOnce() -> T) -> (T, usize) {
-    let before = BYTES.load(Ordering::Relaxed);
-    let out = f();
-    (out, BYTES.load(Ordering::Relaxed) - before)
-}
-
 #[test]
 fn refactor_and_solve_allocate_nothing() {
     let (pattern, values) = matrix(400);
@@ -71,11 +46,11 @@ fn refactor_and_solve_allocate_nothing() {
     LeftLooking::refactor(&symbolic, &mut numeric, &values).unwrap();
     let mut x = vec![0.0; 400];
     LeftLooking::solve(&mut numeric, &rhs, &mut x);
-    let ((), bytes) = allocated_during(|| {
+    let ((), count) = counted(|| {
         LeftLooking::refactor(&symbolic, &mut numeric, &values).unwrap();
         LeftLooking::solve(&mut numeric, &rhs, &mut x);
     });
-    assert_eq!(bytes, 0, "left-looking refactor and solve allocated");
+    assert_eq!(count, 0, "left-looking refactor and solve allocated");
 
     // Complex values, refactorized at other values than the factored ones,
     // as an AC sweep does.
@@ -87,11 +62,11 @@ fn refactor_and_solve_allocate_nothing() {
     let symbolic = ComplexLeftLooking::analyze(&pattern).unwrap();
     let mut numeric = ComplexLeftLooking::factor(&symbolic, &first).unwrap();
     let mut z = vec![Complex::ZERO; 400];
-    let ((), bytes) = allocated_during(|| {
+    let ((), count) = counted(|| {
         ComplexLeftLooking::refactor(&symbolic, &mut numeric, &second).unwrap();
         ComplexLeftLooking::solve(&mut numeric, &rhs_c, &mut z);
     });
-    assert_eq!(bytes, 0, "complex refactor and solve allocated");
+    assert_eq!(count, 0, "complex refactor and solve allocated");
 
     // A whole frequency point of the AC analysis after the first.
     let mut circuit = Circuit::new();
@@ -104,8 +79,8 @@ fn refactor_and_solve_allocate_nothing() {
     let mut analysis = AcAnalysis::new(&assembly).unwrap();
     let mut out = vec![Complex::ZERO; assembly.dimension()];
     analysis.solve_at(1e3, &mut out).unwrap();
-    let ((), bytes) = allocated_during(|| analysis.solve_at(2e3, &mut out).unwrap());
-    assert_eq!(bytes, 0, "a further frequency point allocated");
+    let ((), count) = counted(|| analysis.solve_at(2e3, &mut out).unwrap());
+    assert_eq!(count, 0, "a further frequency point allocated");
 
     #[cfg(feature = "faer")]
     {
@@ -114,11 +89,11 @@ fn refactor_and_solve_allocate_nothing() {
         FaerLu::refactor(&symbolic, &mut numeric, &values).unwrap();
         let mut y = vec![0.0; 400];
         FaerLu::solve(&mut numeric, &rhs, &mut y);
-        let ((), bytes) = allocated_during(|| {
+        let ((), count) = counted(|| {
             FaerLu::refactor(&symbolic, &mut numeric, &values).unwrap();
             FaerLu::solve(&mut numeric, &rhs, &mut y);
         });
-        assert_eq!(bytes, 0, "faer refactor and solve allocated");
+        assert_eq!(count, 0, "faer refactor and solve allocated");
         for (a, b) in x.iter().zip(&y) {
             assert!((a - b).abs() < 1e-9 * a.abs().max(1.0));
         }

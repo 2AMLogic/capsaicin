@@ -3,32 +3,13 @@
 //! chosen different pivots. The data are the 4×4 matrix of the review of
 //! PR #82 on which `faer_lu::FaerLu::refactor` allocates (faier#53).
 //!
-//! This uses the counting allocator of `solver_alloc.rs`. It sees every
-//! allocation in the process, so this is the only test in this binary and
-//! it runs alone.
+//! The counter measures allocations on the thread that runs the refactor.
 
 use capsaicin::solver::left_looking::LeftLooking;
 use capsaicin::solver::{Pattern, SparseLu};
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-static BYTES: AtomicUsize = AtomicUsize::new(0);
-
-struct Counting;
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        BYTES.fetch_add(layout.size(), Ordering::Relaxed);
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
+mod counting;
+use counting::counted;
 
 #[test]
 fn left_looking_refactor_of_changed_values_allocates_nothing() {
@@ -43,11 +24,9 @@ fn left_looking_refactor_of_changed_values_allocates_nothing() {
     let mut numeric = LeftLooking::factor(&symbolic, &initial).unwrap();
     LeftLooking::refactor(&symbolic, &mut numeric, &initial).unwrap();
 
-    let before = BYTES.load(Ordering::Relaxed);
-    LeftLooking::refactor(&symbolic, &mut numeric, &changed).unwrap();
-    let bytes = BYTES.load(Ordering::Relaxed) - before;
+    let ((), count) = counted(|| LeftLooking::refactor(&symbolic, &mut numeric, &changed).unwrap());
     assert_eq!(
-        bytes, 0,
+        count, 0,
         "left-looking refactor of changed values allocated"
     );
 }
