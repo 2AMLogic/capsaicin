@@ -57,8 +57,10 @@ oracle, no unmeasured performance claims, and measure before optimizing.
   refused; the table of record is
   [`docs/bsim4.md`](docs/bsim4.md#the-dc-core-feature-set-and-status).
   The comparison of drain current and conductances with the oracle on both
-  PDKs' cards (#120) is complete, with the exceptions that page lists; #121,
-  charge and capacitance, is next in the epic's order.
+  PDKs' cards (#120) is complete, with the exceptions that page lists. So is
+  that of charge and capacitance (#121), with the port matrices of the RF
+  cells that need a circuit solve deferred to #607; #122 is next in the
+  epic's order.
 - **Sweep engine (#20), phase 1 done.** The job model
   ([`docs/sweeps.md`](docs/sweeps.md)), Monte Carlo semantics and sampling
   ([`docs/monte-carlo.md`](docs/monte-carlo.md)), and the benchmark protocol
@@ -96,10 +98,10 @@ model.
   phase 1 completes; none is filed yet apart from #316 (below).
 - **The rest of BSIM4 phase 2** (#16), in the epic's order after #120. Each
   step is done when its comparison with the oracle is committed and passes:
-  1. Charge and capacitance models and gate currents (#121; the DC junction
-     currents are in):
-     terminal charges, capacitances and gate currents match the oracle over
-     bias, geometry, corner and temperature.
+  1. Done: charge and capacitance models and gate currents (#121).
+     Terminal charges, capacitances and gate currents are held to the oracle
+     over bias, geometry, corner and temperature, with the sample and the
+     deferrals [`docs/bsim4.md`](docs/bsim4.md) lists.
   2. The struct-of-arrays block evaluator (#122): a committed profile
      before any SIMD work, and the SIMD and scalar paths bit-compared.
   3. Newton integration (#123): the loop with device limiting, gmin and
@@ -137,8 +139,7 @@ model.
 ## Blocked and waiting
 
 - **Linear core phase 2** waits on phase 1, which is #15 and PR #82.
-- **BSIM4 phase 2** waits in the order above: #121 on the DC core (#120),
-  #122 on #120 and #121, the BSIM4 block of #123 on #120 to #122, and #124
+- **BSIM4 phase 2** waits in the order above: #122 on #120 and #121, the BSIM4 block of #123 on #120 to #122, and #124
   on #120 to #123 and on the operating point and transient analysis of the
   linear core.
 - **Sweep engine phase 2** is blocked by the linear core and BSIM4 (#20;

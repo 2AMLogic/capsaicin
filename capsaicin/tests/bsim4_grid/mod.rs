@@ -174,7 +174,7 @@ fn port_adjustments() -> HashMap<Key, Vec<Adjustment>> {
     }
     assert_eq!(
         by_point.values().map(Vec::len).sum::<usize>(),
-        15_832,
+        15_823,
         "number of recorded BSIM4.5 port adjustments"
     );
     by_point
@@ -215,28 +215,6 @@ impl Adjustment {
     }
 }
 
-/// The table, temperature, `vds` and `vbs` of each port tuple where, with
-/// every port at zero, the oracle leaves the MOSFET's drain and bulk a
-/// rounding error above its source, at the first bias of each:
-/// `ROUNDED_ZERO` of `record.py`. The candidate's solved state is exactly
-/// zero, on the other side of a C-V jump, and does not match there. These
-/// tuples stay unresolved (#121): the check on the oracle's side of the
-/// jump is conditional and does not count them as compared.
-const ROUNDED_ZERO: [(&str, i32, f64, f64); 2] = [
-    (
-        "sky130_nfet_20v0_leak.tsv",
-        -40,
-        5.705875937091642e-25,
-        4.859749924363069e-27,
-    ),
-    (
-        "sky130_nfet_20v0_wafer.tsv",
-        -40,
-        4.61686107643131e-33,
-        2.082225433701797e-35,
-    ),
-];
-
 #[test]
 fn catalogue_charges_and_capacitances() {
     let manifest = fs::read_to_string(directory().join("catalogue.txt")).unwrap();
@@ -247,7 +225,6 @@ fn catalogue_charges_and_capacitances() {
     let mut port_files = HashSet::new();
     let mut port_tuples = 0;
     let mut compared_tuples = 0;
-    let mut conditional_tuples = 0;
     let mut ledger = port_adjustments();
     let mut measured = Vec::new();
     let mut documented = Vec::new();
@@ -350,7 +327,7 @@ fn catalogue_charges_and_capacitances() {
                         }
                         if let Some((_, resolved, checked)) = &fet {
                             let bias = [point.vds, point.vgs, point.vbs];
-                            let mut network = bsim4_port::Network::for_grid(
+                            let network = bsim4_port::Network::for_grid(
                                 resolved,
                                 checked,
                                 &cell,
@@ -359,15 +336,7 @@ fn catalogue_charges_and_capacitances() {
                                 observation.bias,
                             )
                             .unwrap_or_else(|e| panic!("{what}: {e}"));
-                            let rounded = ROUNDED_ZERO
-                                .iter()
-                                .find(|r| (r.0, r.1) == (filename.as_str(), temp));
-                            if let Some(&(.., vds, vbs)) = rounded.filter(|_| index == 0) {
-                                network.round_zero(vds, vbs);
-                                conditional_tuples += 1;
-                            } else {
-                                compared_tuples += 1;
-                            }
+                            compared_tuples += 1;
                             let half_body = data[20..24].try_into().unwrap();
                             for a in network.compare_grid(
                                 resolved.params.release,
@@ -410,7 +379,7 @@ fn catalogue_charges_and_capacitances() {
     assert_eq!(port_tuples, 80_145);
     // Without the PDKs no network is built.
     if require_pdk() {
-        assert_eq!((compared_tuples, conditional_tuples), (80_143, 2));
+        assert_eq!(compared_tuples, 80_145);
     }
     assert!(
         ledger.is_empty(),

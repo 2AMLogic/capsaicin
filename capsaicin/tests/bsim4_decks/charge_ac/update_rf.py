@@ -28,6 +28,16 @@ CELLS = [
     ("sky130_fd_pr__rf_nfet_01v8_lvt_bM04", 1, "w=1.65 l=0.15 m=4"),
     ("sky130_fd_pr__rf_nfet_01v8_bM02", 1,
      "ad=0.462 pd=3.86 as=0.693 ps=5.79 w=1.65 l=0.18 nf=2 m=1 nrd=36.40 nrs=24.27"),
+    ("sky130_fd_pr__rf_nfet_01v8_bM04", 1,
+     "ad=0.231 pd=1.93 as=0.347 ps=2.90 w=1.65 l=0.15 m=4 nrd=72.80 nrs=48.53"),
+    ("sky130_fd_pr__rf_pfet_01v8_bM04", -1,
+     "ad=0.231 pd=1.93 as=0.347 ps=2.90 w=1.65 l=0.15 m=4 nrd=240.00 nrs=160.00"),
+    ("sky130_fd_pr__rf_nfet_g5v0d10v5_bM02", 1,
+     "ad=0.42 pd=3.29 as=0.84 ps=6.58 w=3.01 l=0.50 m=2 nrd=40.44 nrs=20.22"),
+    ("sky130_fd_pr__rf_nfet_g5v0d10v5_bM10", 1,
+     "ad=0.421 pd=3.29 as=0.51 ps=3.948 w=3.01 l=0.50 m=10 nrd=40.44 nrs=33.70"),
+    ("sky130_fd_pr__rf_nfet_01v8_lvt_bM02", 1,
+     "w=1.65 l=0.15 m=2"),
 ]
 
 

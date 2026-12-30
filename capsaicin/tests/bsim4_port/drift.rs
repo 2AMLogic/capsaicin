@@ -387,23 +387,6 @@ impl Network {
         panic!("the drift wrapper did not settle from the oracle's biases {start:?}");
     }
 
-    /// Put the MOSFET's drain `vds` and its bulk and junction nodes `vbs`
-    /// above the source, after a solve that leaves every node at zero: the
-    /// side of the C-V jump the oracle's rounding takes at the two tuples
-    /// `ROUNDED_ZERO` lists.
-    pub(in super::super) fn round_zero(&mut self, vds: f64, vbs: f64) {
-        assert!(
-            self.v.iter().all(|&v| v == 0.0),
-            "a rounded zero on a biased wrapper"
-        );
-        for n in [self.node(DI), D1] {
-            self.v[n] = vds;
-        }
-        for n in [BI, SB, DB] {
-            self.v[n] = vbs;
-        }
-    }
-
     /// Stamp the bias dependence of the external resistances, and the drift
     /// resistor and the diodes, linearized at `v`.
     pub(super) fn stamp_drift(&self, g: &mut Admittance, c: &mut Admittance) {
