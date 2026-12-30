@@ -12,6 +12,8 @@ use capsaicin::transient::{
 };
 use std::f64::consts::PI;
 
+#[path = "transient/clamped.rs"]
+mod clamped;
 mod counting;
 #[path = "transient/deck.rs"]
 mod transient;
