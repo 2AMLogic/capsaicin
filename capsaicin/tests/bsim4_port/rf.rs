@@ -131,6 +131,58 @@ fn port_names() -> Vec<(usize, usize, usize, String)> {
     names
 }
 
+/// Whether a port entry misses its reference. A nonfinite value on either
+/// side is a failure and never a match: its error compares false.
+fn misses(got: f64, want: f64, floor: f64, rtol: f64, what: &str) -> bool {
+    assert!(
+        got.is_finite() && want.is_finite(),
+        "{what}: nonfinite port entry, here {got:e}, oracle {want:e}"
+    );
+    error(got, want, floor) > rtol
+}
+
+#[test]
+fn a_nonfinite_port_entry_is_not_a_match() {
+    for (got, want) in [
+        (1.0, f64::NAN),
+        (f64::NAN, 1.0),
+        (1.0, f64::INFINITY),
+        (f64::INFINITY, f64::INFINITY),
+    ] {
+        let judged = std::panic::catch_unwind(|| misses(got, want, 0.0, 1e-3, "entry"));
+        assert!(judged.is_err(), "{got} against {want}");
+    }
+    assert!(!misses(1.0, 1.0, 0.0, 1e-3, "entry"));
+    assert!(misses(1.1, 1.0, 0.0, 1e-3, "entry"));
+}
+
+/// The adjusted references of one candidate matrix: its own port response,
+/// those of the oracle's two intrinsic matrices, and raw AC plus the change
+/// between them.
+struct Judged {
+    ours: [Matrix; 4],
+    printed: [Matrix; 4],
+    change: [Matrix; 4],
+    adjusted: [Matrix; 4],
+}
+
+fn judge(network: &Network, candidate: Matrix, raw: &[Matrix; 4], oracle: &Intrinsic) -> Judged {
+    let printed = responses(network, oracle.printed);
+    let derived = responses(network, oracle.derivative);
+    let change: [Matrix; 4] = std::array::from_fn(|w| {
+        std::array::from_fn(|i| std::array::from_fn(|j| derived[w][i][j] - printed[w][i][j]))
+    });
+    let adjusted = std::array::from_fn(|w| {
+        std::array::from_fn(|i| std::array::from_fn(|j| raw[w][i][j] + change[w][i][j]))
+    });
+    Judged {
+        ours: responses(network, candidate),
+        printed,
+        change,
+        adjusted,
+    }
+}
+
 /// `[C at 1 MHz, G at 1 GHz, C at 1 GHz]` of the network with `intrinsic`.
 fn responses(network: &Network, intrinsic: Matrix) -> [Matrix; 4] {
     let [g, c] = network.admittance(intrinsic, FREQUENCIES[0].1);
@@ -333,12 +385,28 @@ fn a_pinned_sky130_rf_wrapper_matches_the_oracle_at_its_ports() {
         });
 
         let candidate = terminals.capacitance;
-        let ours = responses(&network, candidate);
-        let printed = responses(&network, oracle.printed);
-        let derived = responses(&network, oracle.derivative);
+        // Raw AC by matrix; `port_names` covers every entry it reads.
+        let mut raw = [[[0.0; 4]; 4]; 4];
+        for (which, i, j, entry) in port_names() {
+            raw[which][i][j] = value(&device, &entry);
+        }
+        let judged = judge(&network, candidate, &raw, &oracle);
+        // The whole reference calculation again with a candidate 5 % off:
+        // no reference may move by a bit.
+        let off = judge(
+            &network,
+            candidate.map(|row| row.map(|c| 1.05 * c)),
+            &raw,
+            &oracle,
+        );
+        let bits = |m: &[Matrix; 4]| m.map(|w| w.map(|row| row.map(f64::to_bits)));
+        for (suffix, a, b) in [
+            ("printed", &off.printed, &judged.printed),
+            ("adjusted", &off.adjusted, &judged.adjusted),
+        ] {
+            assert_eq!(bits(a), bits(b), "{name}: {device}: {suffix}");
+        }
         let refined = responses(&network, fine.derivative);
-        // A candidate 5 % off moves no reference, and misses each one.
-        let off = responses(&network, candidate.map(|row| row.map(|c| 1.05 * c)));
         // The controls: no gate network, and the body's nodes at the port.
         let gate = network.gate.take();
         let ungated = responses(&network, candidate);
@@ -353,25 +421,27 @@ fn a_pinned_sky130_rf_wrapper_matches_the_oracle_at_its_ports() {
             } else {
                 CAPACITANCE_FLOOR
             };
-            let raw = value(&device, &entry);
-            let misses = |got: f64| error(got, raw, floor) > rtol;
+            let raw = raw[which][i][j];
             let what = format!("{name} @{device}[{entry}]");
             let listed = EXCEPTIONS.iter().any(|&(n, e)| n == point && e == entry);
-            gate_needed += usize::from(!listed && misses(ungated[which][i][j]));
-            body_needed += usize::from(!listed && misses(tied[which][i][j]));
-            if !misses(ours[which][i][j]) {
+            let misses = |got: f64| misses(got, raw, floor, rtol, &what);
+            let here = judged.ours[which][i][j];
+            gate_needed += usize::from(misses(ungated[which][i][j]) && !listed);
+            body_needed += usize::from(misses(tied[which][i][j]) && !listed);
+            if !misses(here) {
                 assert!(!listed, "{what}: a stale exception");
                 continue;
             }
             // Adjusted: raw AC plus the change the derivative of the oracle's
             // charges makes in place of its printed terms.
-            let change = derived[which][i][j] - printed[which][i][j];
-            let adjusted = raw + change;
+            let change = judged.change[which][i][j];
+            let printed = judged.printed[which][i][j];
+            let adjusted = judged.adjusted[which][i][j];
             if report {
                 eprintln!(
                     "exception {what} raw {raw:.6e} printed {:.6e} adjusted {adjusted:.6e} \
                      here {:.6e}",
-                    printed[which][i][j], ours[which][i][j]
+                    printed, here
                 );
                 for (row, terminal) in (*b"dgsb").into_iter().enumerate() {
                     let at = operating_to_physical(terminal, reverse);
@@ -384,24 +454,19 @@ fn a_pinned_sky130_rf_wrapper_matches_the_oracle_at_its_ports() {
                     );
                 }
             }
-            assert!(
-                listed,
-                "{what}: here {:e}, oracle {raw:e}",
-                ours[which][i][j]
-            );
+            assert!(listed, "{what}: here {here:e}, oracle {raw:e}");
             assert!(
                 disagrees
                     && change != 0.0
-                    && (change - (refined[which][i][j] - printed[which][i][j])).abs()
-                        <= 0.1 * change.abs(),
+                    && (change - (refined[which][i][j] - printed)).abs() <= 0.1 * change.abs(),
                 "{what}: the half step fails to confirm the change {change:e}"
             );
             let explains = format!("{what}, from the printed values");
-            hold(&explains, printed[which][i][j], raw, floor, rtol);
+            hold(&explains, printed, raw, floor, rtol);
             let what = format!("{what}, adjusted");
-            hold(&what, ours[which][i][j], adjusted, floor, rtol);
+            hold(&what, here, adjusted, floor, rtol);
             assert!(
-                error(off[which][i][j], adjusted, floor) > rtol,
+                error(off.ours[which][i][j], adjusted, floor) > rtol,
                 "{what}: a perturbed candidate meets it"
             );
             exceptions.push((point, entry));

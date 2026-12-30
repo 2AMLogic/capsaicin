@@ -1044,7 +1044,7 @@ parameters! {
     pub dwjc: f64 = 0.0,
     /// `rshg`, `rsh`: sheet resistances, recorded.
     pub rsh: f64 = 0.0,
-    pub rshg: f64 = 0.0,
+    pub rshg: f64 = 0.1,
     /// `rgatemod`: the gate-resistance model. Only the two elements of 3 are
     /// evaluated (`Dc::gate_network`); none carries direct current.
     pub rgatemod: i32 = 0,

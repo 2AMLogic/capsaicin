@@ -1154,7 +1154,15 @@ ngspice-47 gives the two on a synthetic card to better than `1e-8`
 (`bsim4/dc.rs`, `the_gate_network_of_rgatemod_3_is_the_oracles`, which
 records the deck): the electrode length takes `xl`, and `Ids` is the current
 *before* the source-end velocity limit `vtl`, which the sky130 RF cards set.
-`W ueff Coxeff` is taken at the bias. The overlap and fringing capacitances
+`W ueff Coxeff` is taken at the bias. At zero drain bias `Ids / Vdseff` is
+its limit, the conductance of the channel, not the derivative of `Ids` with
+respect to the drain voltage, which the slope of `Vdseff` makes smaller. An
+omitted `rshg` is 0.1. An electrode with no positive resistance (`rshg = 0`,
+a negative value) takes a conductance of 1000 S in each of the `m` devices,
+as the oracle resets it. `ngcon` below one aborts the oracle's setup at every
+`rgatemod` and `paramchk`, and is refused; other counts, 1.5 included, enter
+the formula as written although the oracle warns that it resets them.
+The overlap and fringing capacitances
 sit at the middle node; the intrinsic capacitances, the channel and leakage
 conductances' gate control and the gate dependence of the external resistance
 sit at the intrinsic gate. No direct current crosses the network. Other

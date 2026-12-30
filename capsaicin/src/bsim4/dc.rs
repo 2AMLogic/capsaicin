@@ -856,6 +856,10 @@ impl Dc {
         if !inst.m.is_finite() || inst.m <= 0.0 {
             return Err(Unsupported("a non-positive or non-finite multiplier m"));
         }
+        // The oracle aborts setup here at every `rgatemod` and `paramchk`.
+        if p.ngcon.is_nan() || p.ngcon < 1.0 {
+            return Err(Unsupported("a gate contact count ngcon below one"));
+        }
         let le = inst.l + p.xl;
         let we = inst.w / inst.nf + p.xw;
 
@@ -2462,17 +2466,17 @@ impl Dc {
         let op = dc.core_n::<true>(inst, Tangent::new(d, 1.0), g.into(), b.into(), None)?;
         let p = &dc.params;
         let size = dc.size(inst)?;
-        let electrode = p.rshg * (p.xgw + size.weffcj / (3.0 * p.ngcon))
-            / (p.ngcon * (inst.l + p.xl - p.xgl) * inst.nf * inst.m);
-        // `Ids / Vdseff`, and its limit at zero drain bias, where the
-        // velocity limit leaves the current alone.
-        let channel = if op.vdseff > 0.0 {
-            op.ids / op.vdseff
-        } else {
-            op.id_slope
-        };
+        let length = inst.l + p.xl - p.xgl;
+        if length.is_nan() || length <= 0.0 {
+            return Err(Unsupported("a non-positive gate electrode length"));
+        }
+        let finger =
+            p.rshg * (p.xgw + size.weffcj / (3.0 * p.ngcon)) / (p.ngcon * length * inst.nf);
+        // The oracle resets an electrode with no positive resistance to a
+        // conductance of 1000 S in each of the `m` devices.
+        let electrode = if finger <= 0.0 { 1e-3 } else { finger } / inst.m;
         let diffusion = inst.nf * op.ueff * op.charge_width * dc.vt() / op.leff;
-        let intrinsic = inst.m * p.xrcrg1 * (channel + p.xrcrg2 * diffusion);
+        let intrinsic = inst.m * p.xrcrg1 * (op.channel_conductance + p.xrcrg2 * diffusion);
         if !(electrode > 0.0 && electrode.is_finite() && intrinsic > 0.0 && intrinsic.is_finite()) {
             return Err(Unsupported("a non-positive or non-finite gate resistance"));
         }
@@ -2982,6 +2986,14 @@ impl Dc {
             Tangent::from(0.0)
         };
         let ids = ids_before_scbe * (1.0 + scbe);
+        // `ids / vdseff` as the product of its factors, which holds at zero
+        // drain bias too.
+        let channel_conductance = inst.nf
+            * finger_conductance.value
+            * (1.0 + clm.value)
+            * (1.0 + (over / vadibl).value)
+            * (1.0 + (over * inverse_vadits).value)
+            * (1.0 + scbe.value);
 
         // (5.9.4)–(5.9.7): the source-end velocity limit acts on channel
         // current after impact ionisation. The oracle uses a sixth power
@@ -3044,7 +3056,7 @@ impl Dc {
             vdseff: vdseff.value,
             rds: rds.value,
             id: id.value,
-            ids: ids.value,
+            channel_conductance,
             id_slope: id.slope,
             isub: isub.value,
             isub_slope: isub.slope,
@@ -3178,9 +3190,9 @@ struct Core {
     vdseff: f64,
     rds: f64,
     id: f64,
-    /// The channel current before the source-end velocity limit, which the
-    /// channel-reflected gate resistance reads.
-    ids: f64,
+    /// The channel current before the source-end velocity limit over
+    /// `Vdseff`, which the channel-reflected gate resistance reads.
+    channel_conductance: f64,
     /// The current derivative along the seeded bias in the operating frame.
     id_slope: f64,
     isub: f64,
@@ -3358,6 +3370,46 @@ mod tests {
             assert!((got.electrode / electrode - 1.0).abs() < 1e-8, "{got:?}");
             assert!((got.intrinsic / conductance - 1.0).abs() < 1e-8, "{got:?}");
         }
+        // At zero drain bias `Ids / Vdseff` is a limit, continuous with
+        // the values beside it.
+        let dc = Dc::new(p.clone(), Polarity::Nmos, 27.0);
+        for (vds, conductance) in [
+            (0.0, 0.026_202_789_158_633_66),
+            (1e-9, 0.026_202_789_129_925_62),
+        ] {
+            let got = dc.gate_network(&inst, vds, 1.949, 0.0).unwrap().unwrap();
+            assert!((got.intrinsic / conductance - 1.0).abs() < 1e-8, "{got:?}");
+        }
+        // An omitted `rshg` is 0.1. With no positive electrode resistance
+        // each of the `m` devices takes 1000 S.
+        let electrode = |p: &Params| {
+            let dc = Dc::new(p.clone(), Polarity::Nmos, 27.0);
+            let got = dc.gate_network(&inst, 0.846, 1.949, 0.0);
+            got.unwrap().unwrap().electrode
+        };
+        let mut omitted = p.clone();
+        omitted.rshg = Params::default().rshg;
+        assert!((electrode(&omitted) / 0.031_272_401_433_755 - 1.0).abs() < 1e-8);
+        for (name, value) in [("rshg", 0.0), ("rshg", -5.0), ("xgw", -1e-4)] {
+            let mut reset = p.clone();
+            assert!(reset.set(name, value), "{name}");
+            assert_eq!(electrode(&reset), 1e-3 / inst.m, "{name} = {value}");
+        }
+        // Fewer than one gate contact aborts setup at every `rgatemod`;
+        // other counts are taken as written.
+        for rgatemod in [0.0, 1.0, 3.0] {
+            let mut p = p.clone();
+            assert!(p.set("rgatemod", rgatemod) && p.set("ngcon", 0.5));
+            let dc = Dc::new(p, Polarity::Nmos, 27.0);
+            let refused = Unsupported("a gate contact count ngcon below one");
+            let got = dc.gate_network(&inst, 0.846, 1.949, 0.0);
+            assert_eq!(got, Err(refused.clone()));
+            let got = dc.evaluate(&inst, 0.846, 1.949, 0.0);
+            assert_eq!(got.err(), Some(refused));
+        }
+        let mut between = p.clone();
+        assert!(between.set("ngcon", 1.5));
+        assert!((electrode(&between) / 436.48 - 1.0).abs() < 1e-3);
         assert!(p.set("rgatemod", 0.0));
         let dc = Dc::new(p, Polarity::Nmos, 27.0);
         assert_eq!(dc.gate_network(&inst, 0.846, 1.949, 0.0), Ok(None));
