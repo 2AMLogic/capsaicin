@@ -459,7 +459,10 @@ operation. The gate and body conductances use central differences in
 the applied voltages with a 10 µV step. Where this disagrees with a
 10 nV step beyond the roundoff of the current, as near the pole of
 `1 + prwg Vgsteff` in `derivative_branches.sp`, the core takes the
-10 nV step. A stencil that still straddles a jump returns `Unsupported`.
+10 nV step. Near a stationary point the test halves the wider step. A
+stable centred slope and a one-sided slope difference that halves with
+the step identify smooth curvature. A stencil that still straddles a
+jump returns `Unsupported`.
 For a body conductance of a few
 pS or less on a drain current of several mA, the 10 µV step can lose
 digits to subtraction. When the estimated roundoff exceeds one part in
@@ -821,10 +824,8 @@ The decks:
 
 Not covered yet, and left to further increments of #121:
 
-- The sky130 RF paths, the other wrappers with a terminal resistance, and
-  the other catalogued devices, corners and temperatures in AC.
-- The wrapper-port matrices over the catalogue grid. The intrinsic grid
-  comparison below covers the four MOSFET charges and their derivatives.
+- The sky130 16 V and 20 V wrapper-port grids and the separate RF paths.
+  The catalogue tables below give the intrinsic and port inventories.
 - `capmod` 0 and 1 are refused. Values outside 0 to 2 reset to 2 on both
   release lines, through either `Params::set` or the public field.
   `Params::set` reports `cvchargemod` as unknown. No pinned card writes it.
@@ -902,9 +903,9 @@ body −20 V, and the `pfet_20v0` points whose internal drain diode conducts.
 The independent circuit solve for these wrappers is tracked in
 [#607](https://github.com/2AMLogic/capsaicin/issues/607). The intrinsic
 results use the internal biases ngspice obtained at those same points.
-Four-port comparisons are counted separately in the conducting, geometry
-and resistive suites below. The catalogue port grid and sky130 RF paths
-remain open on [#121](https://github.com/2AMLogic/capsaicin/issues/121).
+The following section counts the catalogue port comparisons separately.
+The conducting, geometry and resistive suites also exercise selected
+points outside that grid.
 
 To regenerate the tables or print the exact deck containing a given point, run from
 the repository root with the pinned corpus libraries.
@@ -928,6 +929,99 @@ replacing a reference.
 The test checks the exact column inventory, every tuple in order and the
 set of reference files even when the PDKs are absent. The PDK-required run
 also resolves and evaluates each device.
+
+#### Four-port capacitance on the catalogue grid
+
+The port tables cover all 11 gf180mcu catalogue devices and 12 sky130
+devices at the same geometry, 195 biases and three temperatures as the
+intrinsic tables. Each reported tuple contains all 16 signed entries in
+physical D/G/S/B order, including points where the intrinsic operating
+drain and source exchange places.
+
+| PDK | Device/corner pairs compared | Port tuples compared | Raw AC entries matched | Adjusted BSIM4.5 entries |
+|---|---:|---:|---:|---:|
+| gf180mcu | 55 | 32,175 | 511,800 | 3,000 |
+| sky130 | 60 | 35,100 | 551,052 | 10,548 |
+| Total | 115 | 67,275 | 1,062,852 | 13,548 |
+
+Every tuple on those 23 devices has a comparison. Of the 12,870 sky130
+port tuples still to be compared, 2,925 each belong to
+`nfet_g5v0d16v0`, `pfet_g5v0d16v0` and `nfet_20v0`, 1,755 to
+`nfet_20v0_nvt` and 2,340 to `pfet_20v0`.
+Their port matrices and the separate sky130 RF paths, including the
+`rgatemod = 3` gate network on `rf_nfet_01v8`, remain open on
+[#121](https://github.com/2AMLogic/capsaicin/issues/121). The intrinsic
+table above includes all five devices.
+
+The AC deck uses four copies of each wrapper at the requested DC bias.
+It drives one physical port of each copy with a 1 V signal at 1 MHz and
+grounds the other three for AC. For response port `i` and driven port
+`j`, the recorded capacitance is `−Im(I_source_i) / (2π × 10⁶ Hz)`,
+since the positive SPICE source current flows out of the wrapper. The
+test independently solves the biased circuit and checks its MOSFET
+terminal voltages against the oracle. It includes gate overlap and
+fringing, depletion at each junction node, the sky130 substrate
+resistances and the resistors and block diodes of the gf180mcu
+`_dss` wrappers. The small-signal network uses the channel and leakage
+conductances and `Dc::substrate_conductances`, the local derivatives
+of signed impact-ionisation current with respect to intrinsic drain,
+gate and body voltage.
+
+At D = S = B = 0 the AC response can depend on the sign of roundoff
+in the DC solution. The `_dss` deck starts the internal resistor nodes
+at zero with `.nodeset`. The sky130 AC deck uses source stepping from
+zero. The generator checks the resulting equilibrium voltages exactly.
+For example, on `esd_nfet_01v8` at `tt`, −40 °C and all ports at 0 V,
+an intrinsic body bias of −5.06e−51 V gives a source junction
+capacitance of 1.28646 fF. At zero the oracle gives 1.08822 fF.
+
+Each port entry uses the capacitance metric above, including the
+`1e-18 F` floor. The test first compares with raw ngspice AC. For a
+4.5-line miss it reads the oracle's printed intrinsic terms and the
+derivatives of its own charges from the matching intrinsic table.
+The four `half_c*b` columns repeat the body derivative measurement in
+the operating D/G/S/B frame at half the voltage step. A printed body term must differ from the charge
+derivative by more than eight times its change on refinement, allowing
+for roundoff. Substituting the refined derivatives through the same
+network must reproduce the propagated change at that port to within 10 %.
+The printed response must explain the raw AC value, and the candidate
+must match raw AC plus the propagated change, both at `1e-3`.
+Raising every candidate intrinsic capacitance by 5 % must leave the
+printed and adjusted references identical.
+
+For example, point 61 of gf180mcu `nfet_06v0_dss` at `ss` and
+125 °C has (Vd, Vg, Vb) = (6, 4, 0) V. The oracle prints an intrinsic
+`Cgb` of −8.43232 aF. Its gate charge gives −8.58448 aF at both body
+steps. At the wrapper ports the raw `Cgb` is +3.06954 aF. The printed
+intrinsic matrix reproduces it within 4.88e−28 F. Substituting the
+charge derivatives changes the port response by −0.152066 aF, giving
++2.91748 aF. The candidate gives +2.91748 aF.
+
+The per-entry record gives the device/corner table, temperature and
+one-based bias index, followed by the port entry, raw AC, response from
+printed terms, its signed residual against raw AC, propagated change,
+adjusted reference and candidate, all in farads. The same key retrieves
+the printed and charge-derived intrinsic entries in the two measurement
+tables. The test checks the exact list of entries requiring adjustment.
+Of these entries, 9,435 drive the body and 4,113 drive the operating
+source (4,010 at physical S and 103 at physical D). The largest relative
+error for the printed response against raw AC is 4.01e−10. For the
+candidate against the adjusted reference it is 1.38e−5.
+[Port tables](../capsaicin/tests/bsim4_decks/charge_grid/ports) and
+[per-entry record](../capsaicin/tests/bsim4_decks/charge_grid/ports/adjustments.txt).
+
+With both pinned corpus libraries set as above, these commands regenerate
+the tables, show the two measurement decks for a point, or print the
+per-entry evidence during the comparison.
+
+```sh
+grid=capsaicin/tests/bsim4_decks/charge_grid/record.py
+python3 -I "$grid" --ports --jobs 4
+python3 -I "$grid" --ports --deck gf180mcu_nfet_06v0_dss ss 125 61
+python3 -I "$grid" --ports --half-step --deck gf180mcu_nfet_06v0_dss ss 125 61
+CAPSAICIN_BSIM4_REQUIRE_PDK=1 CAPSAICIN_BSIM4_PORT_REPORT=1 \
+  cargo test --release -p capsaicin --test bsim4_oracle catalogue_charges_and_capacitances -- --nocapture
+```
 
 #### Conducting wrappers at their ports
 

@@ -513,7 +513,7 @@ fn between(y: &mut Admittance, a: usize, b: usize, value: f64) {
     y[b][a] -= value;
 }
 
-struct Network {
+pub(super) struct Network {
     /// The card without its network: the intrinsic device.
     intrinsic: Dc,
     inst: Instance,
@@ -601,32 +601,6 @@ impl Network {
         }
     }
 
-    /// The current into the physical drain from the channel.
-    fn channel(&self, vds: f64, vgs: f64, vbs: f64) -> (f64, f64) {
-        let point = self.intrinsic.evaluate(&self.inst, vds, vgs, vbs).unwrap();
-        (point.id, point.isub)
-    }
-
-    /// The current leaving each node into the device, apart from the
-    /// junctions: the channel, and the substrate current, which enters at the
-    /// operating drain and leaves at the body.
-    fn currents(&self, [vds, vgs, vbs]: [f64; 3]) -> [f64; 4] {
-        let (id, isub) = self.channel(vds, vgs, vbs);
-        let point = self.intrinsic.evaluate(&self.inst, vds, vgs, vbs).unwrap();
-        let drain = if self.sign * vds >= 0.0 { D } else { S };
-        let mut into = [0.0; 4];
-        into[D] += id;
-        into[S] -= id;
-        into[drain] += self.sign * isub;
-        into[B] -= self.sign * isub;
-        // The leakage stays with its physical terminal.
-        for (terminal, leakage) in [(D, point.igidl), (S, point.igisl)] {
-            into[terminal] += self.sign * leakage;
-            into[B] -= self.sign * leakage;
-        }
-        into
-    }
-
     /// The junction current from the body side into its terminal, and its
     /// conductance: side 0 is the source junction, 1 the drain junction.
     fn junction(&self, side: usize, voltage: f64) -> (f64, f64) {
@@ -656,7 +630,11 @@ impl Network {
             let mut residual =
                 [BI, SB, DB].map(|i| (0..NODES).map(|j| y[i][j] * self.v[j]).sum::<f64>());
             let at = [self.v[D], self.v[G], self.v[BI]];
-            residual[0] += self.currents(at)[B];
+            let op = self
+                .intrinsic
+                .evaluate(&self.inst, at[0], at[1], at[2])
+                .unwrap();
+            residual[0] -= self.sign * (op.isub + op.igidl + op.igisl);
             let mut jacobian = [BI, SB, DB].map(|i| [y[i][BI], y[i][SB], y[i][DB]]);
             for (side, node, terminal) in [(0, SB, S), (1, DB, D)] {
                 let (current, conductance) = self.junction(side, self.v[node] - self.v[terminal]);
@@ -704,19 +682,27 @@ impl Network {
             between(&mut g, DB, B, rbdb);
             between(&mut g, DB, BI, rbpd);
         }
-        // The conductances of the channel, the substrate current and the
-        // leakage, by central differences in the three controlling voltages.
-        let h = 1e-6;
+        // The core supplies the small-signal conductances in physical D/G/B voltages.
+        let op = self.intrinsic.evaluate(&self.inst, vds, vgs, vbs).unwrap();
+        let operating_drain = if self.sign * vds >= 0.0 { di } else { si };
+        let substrate = self
+            .intrinsic
+            .substrate_conductances(&self.inst, vds, vgs, vbs)
+            .unwrap();
         for (k, control) in [di, G, bi].into_iter().enumerate() {
-            let mut up = [vds, vgs, vbs];
-            let mut down = up;
-            up[k] += h;
-            down[k] -= h;
-            let (up, down) = (self.currents(up), self.currents(down));
-            for (terminal, row) in [di, G, si, bi].into_iter().enumerate() {
-                let slope = (up[terminal] - down[terminal]) / (2.0 * h);
-                g[row][control] += slope;
-                g[row][si] -= slope;
+            let channel = [op.gds, op.gm, op.gmb][k];
+            let drain = [op.gidl.gds, op.gidl.gm, op.gidl.gmb][k];
+            let source = [op.gisl.gds, op.gisl.gm, op.gisl.gmb][k];
+            for (from, to, slope) in [
+                (di, si, channel),
+                (di, bi, drain),
+                (si, bi, source),
+                (operating_drain, bi, substrate[k]),
+            ] {
+                g[from][control] += slope;
+                g[from][si] -= slope;
+                g[to][control] -= slope;
+                g[to][si] += slope;
             }
         }
         let overlap = self
@@ -788,26 +774,26 @@ impl Network {
 /// over: as it prints it, and with the body column replaced by the derivative
 /// of its own charges. The source column closes each row of either. Both are
 /// made of the charge reference alone.
-struct Intrinsic {
+pub(super) struct Intrinsic {
     printed: Matrix,
-    derivative: Matrix,
+    pub(super) derivative: Matrix,
 }
 
 impl Intrinsic {
     /// `printed` is `@m[c<i><j>]` of the operating frame and `derivative[i]`
     /// that of `@m[q<i>]` over the intrinsic body, `i` in `dgsb` order.
-    fn new(printed: impl Fn(u8, u8) -> f64, derivative: [f64; 4], reverse: bool) -> Self {
+    pub(super) fn new(printed: [[f64; 3]; 4], derivative: [f64; 4], reverse: bool) -> Self {
         // Below zero drain bias `d` and `s` exchange.
         let physical = |t: u8| operating_to_physical(t, reverse);
         let mut matrices = [[[0.0; 4]; 4]; 2];
         for (row, i) in (*b"dgsb").into_iter().enumerate() {
             for (which, matrix) in matrices.iter_mut().enumerate() {
                 let body = if which == 0 {
-                    printed(i, b'b')
+                    printed[row][2]
                 } else {
                     derivative[row]
                 };
-                let [d, g] = [printed(i, b'd'), printed(i, b'g')];
+                let [d, g, _] = printed[row];
                 for (j, value) in [(b'd', d), (b'g', g), (b'b', body), (b's', -d - g - body)] {
                     matrix[physical(i)][physical(j)] = value;
                 }
@@ -838,6 +824,8 @@ struct Judged {
     ours: Matrix,
     /// The response of the oracle's printed intrinsic terms.
     printed: Matrix,
+    /// The port response with oracle-derived charges minus that with printed terms.
+    change: Matrix,
     /// The raw AC response plus the change the derivatives of the oracle's
     /// charges make in place of its printed terms.
     adjusted: Matrix,
@@ -849,15 +837,13 @@ struct Judged {
 fn judge(network: &Network, candidate: Matrix, raw: Matrix, oracle: &Intrinsic) -> Judged {
     let printed = network.capacitance(oracle.printed, 1e6);
     let derivative = network.capacitance(oracle.derivative, 1e6);
-    let mut adjusted = raw;
-    for i in 0..4 {
-        for j in 0..4 {
-            adjusted[i][j] += derivative[i][j] - printed[i][j];
-        }
-    }
+    let change: Matrix =
+        std::array::from_fn(|i| std::array::from_fn(|j| derivative[i][j] - printed[i][j]));
+    let adjusted = std::array::from_fn(|i| std::array::from_fn(|j| raw[i][j] + change[i][j]));
     Judged {
         ours: network.capacitance(candidate, 1e6),
         printed,
+        change,
         adjusted,
     }
 }
@@ -1013,7 +999,9 @@ fn a_conducting_pinned_wrapper_matches_the_oracle_at_its_ports() {
                 hold(&what, got, closed, floor, rtol);
             }
             let oracle = Intrinsic::new(
-                |i, j| charge(&middle, &format!("c{}{}", i as char, j as char)),
+                (*b"dgsb").map(|i| {
+                    (*b"dgb").map(|j| charge(&middle, &format!("c{}{}", i as char, j as char)))
+                }),
                 derivative,
                 reverse,
             );
@@ -1133,5 +1121,137 @@ fn a_conducting_pinned_wrapper_matches_the_oracle_at_its_ports() {
         assert_eq!(network_needed, corpus.network_needed, "{name}");
         assert_eq!(resistors_needed, corpus.resistors_needed, "{name}");
         assert_eq!(diodes_needed, corpus.diodes_needed, "{name}");
+    }
+}
+
+/// One port entry that needs the 4.5 adjustment. All quantities are in
+/// farads and the row and column refer to physical ports.
+pub(super) struct Adjustment {
+    pub entry: String,
+    pub raw: f64,
+    pub printed: f64,
+    pub change: f64,
+    pub adjusted: f64,
+    pub candidate: f64,
+}
+
+impl Network {
+    pub(super) fn for_grid(
+        fet: &Resolved,
+        checked: &HashMap<String, [f64; 3]>,
+        cell: &str,
+        bias: [f64; 3],
+    ) -> Self {
+        let ohms = |k: usize| {
+            fet.series[k]
+                .as_ref()
+                .map_or(0.0, |r| r.ohms_at(fet.instance.temp, &|_| 0.0).unwrap())
+        };
+        assert_eq!((ohms(G), ohms(B)), (0.0, 0.0));
+        let mut network = Network::new(fet, checked, bias, (ohms(D), ohms(S)));
+        network.diodes = block_diodes(cell, network.sign, network.ports, fet.instance.temp);
+        network
+    }
+
+    /// Use raw AC first for every entry. Any miss needs the discrepancy
+    /// measured at this point, its propagation through this network, and
+    /// agreement with the resulting reference.
+    pub(super) fn compare_grid(
+        &self,
+        release: Release,
+        observation: &bsim4_grid::Observation,
+        raw: Matrix,
+        half_body: [f64; 4],
+        what: &str,
+    ) -> Vec<Adjustment> {
+        const RTOL: f64 = 1e-3;
+        let at = self.biases();
+        for (got, want) in at.into_iter().zip(observation.bias) {
+            assert!(
+                (got - want).abs() <= 1e-8 * want.abs().max(1.0),
+                "{what}: internal bias {got:e}, oracle {want:e}"
+            );
+        }
+        let candidate = self
+            .intrinsic
+            .terminal_charges(&self.inst, at[0], at[1], at[2])
+            .unwrap_or_else(|e| panic!("{what}: {e}"))
+            .capacitance;
+        let response = self.capacitance(candidate, 1e6);
+        let mut misses = Vec::new();
+        for (i, row) in response.iter().enumerate() {
+            for (j, &value) in row.iter().enumerate() {
+                assert!(value.is_finite(), "{what}: nonfinite port entry [{i}][{j}]");
+                if error(value, raw[i][j], CAPACITANCE_FLOOR) > RTOL {
+                    misses.push((i, j));
+                }
+            }
+        }
+        if misses.is_empty() {
+            return Vec::new();
+        }
+
+        let oracle = &observation.intrinsic;
+        let judged = judge(self, candidate, raw, oracle);
+        let perturbed = judge(
+            self,
+            candidate.map(|row| row.map(|v| 1.05 * v)),
+            raw,
+            oracle,
+        );
+        let bits = |matrix: Matrix| matrix.map(|row| row.map(f64::to_bits));
+        assert_eq!(bits(perturbed.printed), bits(judged.printed), "{what}");
+        assert_eq!(bits(perturbed.adjusted), bits(judged.adjusted), "{what}");
+        assert_ne!(perturbed.ours, judged.ours, "{what}: 5% perturbation");
+
+        // Confirm the measured difference at half the body-voltage step.
+        // In particular, sub-attofarad intrinsic terms can contribute to
+        // a port entry above the floor when larger terms cancel.
+        let fine = Intrinsic::new(observation.printed, half_body, observation.reverse);
+        let reproduced = (0..4).any(|i| {
+            let body = oracle.derivative[i][B];
+            (body - oracle.printed[i][B]).abs()
+                > 8.0 * (body - fine.derivative[i][B]).abs() + 16.0 * f64::EPSILON * body.abs()
+        });
+        let refined = self.capacitance(fine.derivative, 1e6);
+        let mut adjustments = Vec::new();
+        for (i, j) in misses {
+            let entry = format!("c{}{}", b"dgsb"[i] as char, b"dgsb"[j] as char);
+            let raw = raw[i][j];
+            let printed = judged.printed[i][j];
+            let adjusted = judged.adjusted[i][j];
+            let change = judged.change[i][j];
+            let label = format!("{what} {entry}");
+            assert_eq!(release, Release::Bsim45, "{label}: raw AC required");
+            assert!(
+                reproduced
+                    && change != 0.0
+                    && (change - (refined[i][j] - printed)).abs() <= 0.1 * change.abs(),
+                "{label}: the half-step fails to confirm the propagated change {change:e}"
+            );
+            hold(
+                &format!("{label} from printed terms"),
+                printed,
+                raw,
+                CAPACITANCE_FLOOR,
+                RTOL,
+            );
+            hold(
+                &format!("{label} adjusted"),
+                response[i][j],
+                adjusted,
+                CAPACITANCE_FLOOR,
+                RTOL,
+            );
+            adjustments.push(Adjustment {
+                entry,
+                raw,
+                printed,
+                change,
+                adjusted,
+                candidate: response[i][j],
+            });
+        }
+        adjustments
     }
 }

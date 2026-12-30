@@ -27,6 +27,10 @@ changed, and why it matters. The format is set out in
 - `Dc::charges_at_intrinsic_bias` evaluates BSIM4 charge at known internal
   terminal voltages. The four charges and all 16 capacitances are checked
   against ngspice-47 across the sky130 and gf180mcu catalogue grid (#627).
+- The four-port BSIM4 capacitance matrix is checked against ngspice-47 at
+  67,275 catalogue bias points across all 11 gf180mcu devices and 12 sky130
+  devices. `Dc::substrate_conductances` supplies the impact-ionisation
+  slopes used by the small-signal wrapper comparison (#629).
 - The BSIM4 intrinsic and four-port capacitances are compared with ngspice-47
   on conducting sky130 and gf180mcu wrappers at further widths, lengths and
   finger counts, forward and reverse (#121).

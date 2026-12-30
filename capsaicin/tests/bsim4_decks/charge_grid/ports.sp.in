@@ -1,0 +1,14 @@
+Four-port AC grid of {device}, {corner}, {temp} C
+{library}
+.temp {temp}
+.options {solver}
+{instances}
+.control
+set numdgt=17
+op
+{biases}
+ac lin 1 1e6 1e6
+{currents}
+quit
+.endc
+.end
