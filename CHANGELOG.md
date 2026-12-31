@@ -206,7 +206,7 @@ changed, and why it matters. The format is set out in
 ### Removed
 
 - The Verilog-A model API dropped its name lookup for instance multiplier
-  aliases. Callers can check the names in `Model::mfactor_aliases` (#660).
+  aliases. Callers can check the names in `Model::mfactor_aliases` (#664).
 
 ### Fixed
 
