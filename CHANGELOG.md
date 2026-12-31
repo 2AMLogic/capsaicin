@@ -8,6 +8,10 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- `capsaicin_modelcard::Library::resolve_psp` binds IHP SG13G2's nominal LV
+  and HV MOSFET wrappers to the inputs of a PSP device, checked against
+  ngspice-47 by `tools/oracle/sg13-mos`. The reader now evaluates `.if`
+  blocks inside subcircuits (#660).
 - `capsaicin::bsim4::MosfetBlock` solves DC operating points of circuits
   with BSIM4 devices, with internal nodes for the drain and source
   resistances, and matches ngspice-47 on committed circuit decks. It has no

@@ -61,6 +61,7 @@ pub mod error;
 pub mod expr;
 pub mod library;
 pub mod pdk;
+pub mod psp;
 pub mod resolve;
 
 mod ast;
@@ -69,6 +70,7 @@ mod text;
 pub use error::{Error, Location};
 pub use library::{Bin, Library, LibraryBuilder, LoadStats, MosDevice, Subckt, Warning};
 pub use pdk::{Pdk, Pdks};
+pub use psp::{PspArguments, PspDevice};
 pub use resolve::{
     BinRule, Binding, Instance, Resistance, ResolveKind, ResolvedInstance, SeriesResistance,
     SeriesResistor, BIN_EDGE_TOLERANCE,

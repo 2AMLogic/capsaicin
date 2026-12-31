@@ -307,6 +307,24 @@ that holds a MOSFET, directly or through other subcircuits, and each
 model family a top-level `M` line can name, with the family's bins and
 their bounds.
 
+## PSP wrappers
+
+IHP SG13G2's MOSFETs are subcircuits around an `N` element on a `psp103va`
+card, chosen by `.if` blocks. The reader evaluates `.if`, `.elseif` and
+`.else` inside a subcircuit for each instance. A `.param`, `.model` or
+`.subckt` inside such a block loads, and resolving that subcircuit is an
+error. An `.if` outside every subcircuit is not evaluated and leaves a
+warning.
+
+`Library::resolve_psp` returns the card and the `N` line's effective
+values, the polarity, the port each terminal is wired to, the multiplier
+and the instance parameters nothing on the exercised branch reads.
+`PspDevice::arguments` pairs the values with the parameter names a compiled
+model declares, and lists those it does not declare. A card of the
+non-quasi-static model, as `rfmode=1` selects, is an error. What is checked
+against ngspice is in
+[the oracle's README](../tools/oracle/README.md#sg13g2-mosfet-wrappers).
+
 ## Bin selection
 
 ngspice picks a bin two ways, depending on its parsing mode, and

@@ -63,7 +63,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use capsaicin_netlist::expr::normalize_param_name;
 
-use crate::ast::{Element, Param, ParamValue};
+use crate::ast::{Arm, Element, Param, ParamValue};
 use crate::error::{Error, Location};
 use crate::expr::{Expr, Scope as ExprScope, Value};
 use crate::library::{Family, Library, Resolved, ScopeData, ScopeId, SharedCard};
@@ -476,11 +476,13 @@ impl ResolvedInstance {
         if self.calls.is_empty() && self.mos.is_empty() {
             return top.to_owned();
         }
-        let mut name = String::from("m.");
-        name.push_str(top);
+        // The device's type letter: `m`, or `n` for a compiled model.
+        let letter = self.mos.chars().next().unwrap_or('m');
+        let mut name = format!("{letter}.{top}");
         for (index, call) in self.calls.iter().enumerate() {
             if self.local_calls.get(index) == Some(&true) {
-                name.push_str(".m");
+                name.push('.');
+                name.push(letter);
             }
             name.push('.');
             name.push_str(call);
@@ -730,6 +732,13 @@ impl<'a> Walk<'a> {
                 .at(header()));
             }
         }
+        if let Some(location) = &scope.conditional_definition {
+            return Err(Error::new(format!(
+                "subcircuit `{}` defines a parameter, model or subcircuit inside `.if`, which is not supported",
+                scope.name
+            ))
+            .at(location.clone()));
+        }
         let multiplier = declares(scope, "m")
             .then(|| self.multiplier.take())
             .flatten();
@@ -768,7 +777,11 @@ impl<'a> Walk<'a> {
         self.scopes.push((id, bindings));
         let mut found = Vec::new();
         for element in &scope.elements {
+            if !active(element, self.bindings())? {
+                continue;
+            }
             match element.kind() {
+                'n' if lib.is_psp(id, element) => found.push(self.mosfet(id, element, passed)?),
                 'm' => found.push(self.mosfet(id, element, passed)?),
                 'x' => found.extend(self.call(id, element)?),
                 _ => self
@@ -811,7 +824,11 @@ impl<'a> Walk<'a> {
             return Ok(None);
         };
         let scope = self.lib.scope(callee);
-        if element.nodes.len() != scope.ports.len() || carries(element, "m") {
+        // A conditional body is not followed as a link.
+        if scope.elements.iter().any(|e| !e.guard.is_empty())
+            || element.nodes.len() != scope.ports.len()
+            || carries(element, "m")
+        {
             return Ok(None);
         }
         let port = |node: &str| {
@@ -963,6 +980,7 @@ impl<'a> Walk<'a> {
         let scope = self.lib.scope(id);
         scope.elements.iter().all(|element| match element.kind() {
             'm' => false,
+            'n' => !self.lib.is_psp(id, element),
             'x' => element
                 .target
                 .as_deref()
@@ -1130,6 +1148,12 @@ impl<'a> Walk<'a> {
         at_terminal: bool,
     ) -> Result<Option<PortPath>, Error> {
         let scope = self.lib.scope(id);
+        let mut elements = Vec::with_capacity(scope.elements.len());
+        for element in &scope.elements {
+            if active(element, bindings)? {
+                elements.push(element);
+            }
+        }
         let mut resistors: Vec<SeriesResistor> = Vec::new();
         let mut current = node;
         let mut from = start;
@@ -1147,7 +1171,7 @@ impl<'a> Walk<'a> {
                 .filter(|n| n.eq_ignore_ascii_case(current))
                 .count()
                 > 1;
-            let mut neighbors = scope.elements.iter().filter_map(|element| {
+            let mut neighbors = elements.iter().copied().filter_map(|element| {
                 if std::ptr::eq(element, from)
                     || element.kind() == 'c'
                     || self.is_open_diode(id, element)
@@ -1269,6 +1293,33 @@ impl<'a> Walk<'a> {
             paths,
         })
     }
+}
+
+/// Whether the `.if` blocks around an element read it for this call: a
+/// condition is true when it is not zero.
+fn active(element: &Element, bindings: &Bindings<'_>) -> Result<bool, Error> {
+    let holds = |condition: &crate::ast::Condition| -> Result<bool, Error> {
+        let value = Expr::parse(&condition.text)
+            .and_then(|e| e.eval_pair(bindings, NOMINAL_TEMPERATURE))
+            .map_err(|e| {
+                Error::new(format!("{} (`.if {}`)", e.message(), condition.text))
+                    .at(condition.location.clone())
+            })?;
+        Ok(value.0 != 0.0)
+    };
+    for Arm { earlier, when } in &element.guard {
+        for condition in earlier {
+            if holds(condition)? {
+                return Ok(false);
+            }
+        }
+        if let Some(condition) = when {
+            if !holds(condition)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// The value of a resistor line with its effective multiplier divided out: the
