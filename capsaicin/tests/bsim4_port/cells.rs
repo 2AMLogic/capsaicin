@@ -747,6 +747,11 @@ fn point_of(wired: &Wired, volts: [f64; 4]) -> Point {
     )
 }
 
+/// `v` to ten significant digits, as the generator writes a source.
+pub(super) fn ten_digits(v: f64) -> f64 {
+    format!("{v:.9e}").parse().expect("a formatted number")
+}
+
 /// The lines of the five copies of wrapper call `number` of a charge deck, the
 /// body stepped about `bias` (`vd`, `vg`, `vb` against the source).
 pub(super) fn charge_copies(
@@ -767,8 +772,7 @@ pub(super) fn charge_copies(
         let call = format!("x{node} d{node} g{node} s{node} b{node} {subckt} {params}");
         lines.push(call.trim_end().to_string());
         for (i, v) in ROLES.into_iter().zip([vd, vg, 0.0, vb + sign * step]) {
-            // Ten digits, as the generator writes them.
-            let v = (v * 1e10).round() / 1e10;
+            let v = ten_digits(v);
             lines.push(format!("v{i}{node} {i}{node} 0 {v}"));
         }
     }

@@ -4,18 +4,20 @@
 //! DC deck of the cells gives the voltages at each wrapper's terminals, and the
 //! wrapper called on its own at those voltages gives the charges.
 
-use super::cells::{charge_copies, subcircuits, INTERNAL_NODES, POINTS};
+use super::cells::{charge_copies, subcircuits, ten_digits, INTERNAL_NODES, POINTS};
 use super::rf::{charge_keys, intrinsic_oracle};
 use super::*;
 use std::collections::BTreeMap;
 
-/// The subcircuits of `INTERNAL_NODES` the oracle refuses, in the order of
-/// `REFUSED` of `update_rf_cells.py`, which holds each to its message.
-const REFUSED: [&str; 3] = [
-    "rf_aura_blocking",
-    "rf_aura_drc_flag_check",
-    "rf_aura_lvs_drc",
+/// The subcircuits of `INTERNAL_NODES` the oracle refuses, each with its
+/// message, in the order of `REFUSED` of `update_rf_cells.py`, which holds
+/// each to it.
+const REFUSED: [(&str, &str); 3] = [
+    ("rf_aura_blocking", TOO_MANY_PARAMETERS),
+    ("rf_aura_drc_flag_check", TOO_MANY_PARAMETERS),
+    ("rf_aura_lvs_drc", TOO_MANY_PARAMETERS),
 ];
+const TOO_MANY_PARAMETERS: &str = "Too many parameters for subcircuit type";
 /// The deck of each group of compared cells, whether it holds the `aF` cells,
 /// which the oracle bins under HSPICE compatibility, and its wrapper instances
 /// over both points.
@@ -28,7 +30,7 @@ const GROUPS: [(&str, bool, usize); 2] = [
 fn compared() -> Vec<String> {
     let mut names: Vec<String> = INTERNAL_NODES
         .iter()
-        .filter(|c| !REFUSED.contains(c))
+        .filter(|c| REFUSED.iter().all(|(refused, _)| refused != *c))
         .map(|c| format!("sky130_fd_pr__{c}"))
         .collect();
     assert_eq!(names.len() + REFUSED.len(), INTERNAL_NODES.len());
@@ -227,9 +229,9 @@ fn a_pinned_sky130_rf_cell_with_a_node_inside_matches_the_oracle_charges() {
     let refused: Vec<String> = expected_text(&path)
         .lines()
         .filter(|line| !line.starts_with('#'))
-        .map(|line| line.split_once(": ").expect("a message").0.to_string())
+        .map(str::to_string)
         .collect();
-    let listed = REFUSED.map(|c| format!("sky130_fd_pr__{c}"));
+    let listed = REFUSED.map(|(c, message)| format!("sky130_fd_pr__{c}: {message}"));
     assert_eq!(refused, listed, "{}", path.display());
     for (name, af, wrappers) in GROUPS {
         compare_group(name, af, wrappers);
@@ -279,11 +281,12 @@ fn compare_group(name: &str, af: bool, wrappers: usize) {
     for wrapper in &inside {
         let device = format!("x{}", wrapper.label);
         let [vd, vg, vs, vb] = ["vd", "vg", "vs", "vb"].map(|k| at(&device, k));
-        let nanovolts = [vd, vg, vb].map(|v| ((v - vs) * 1e9).round() as i64);
-        let call = (wrapper.subckt.clone(), wrapper.params.clone(), nanovolts);
+        // Keyed on the values the sources are written with.
+        let bias = [vd, vg, vb].map(|v| ten_digits(v - vs));
+        let bits = bias.map(f64::to_bits);
+        let call = (wrapper.subckt.clone(), wrapper.params.clone(), bits);
         let next = numbers.len() + 1;
         let number = *numbers.entry(call).or_insert_with(|| {
-            let bias = nanovolts.map(|v| v as f64 / 1e9);
             let call = (wrapper.subckt.as_str(), wrapper.params.as_str());
             standalone.extend(charge_copies(next, call, bias, wrapper.sign));
             next
@@ -318,6 +321,15 @@ fn compare_group(name: &str, af: bool, wrappers: usize) {
                 (own - held).abs() <= 1e-6,
                 "{what}: {v} is {own:e} alone and {held:e} in the cell"
             );
+            // A tiny `vds` passes the tolerance with either sign, and the
+            // sign picks which diffusion operates as the drain.
+            if v == "vds" {
+                assert_eq!(
+                    own < 0.0,
+                    held < 0.0,
+                    "{what}: the operating direction is {own:e} alone and {held:e} in the cell"
+                );
+            }
             wrapper.sign * own
         });
         intrinsic_oracle(

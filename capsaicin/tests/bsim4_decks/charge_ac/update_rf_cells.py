@@ -312,7 +312,9 @@ def inner(deck, cells, hsa):
     seen = {}
     for label, _, _, sub, params, sign in found:
         vd, vg, vs, vb = (at[label, f"v{i}"] for i in "dgsb")
-        bias = tuple(round(v - vs, 9) + 0.0 for v in (vd, vg, vb))
+        # Ten significant digits, as the copies' sources are written: rounding
+        # to decimal places would turn a tiny reverse `vds` into zero.
+        bias = tuple(float(f"{v - vs:.10g}") for v in (vd, vg, vb))
         seen.setdefault((sub, params, bias), sign)
     print(len(found), "wrappers in the cells,", len(seen), "distinct points")
     charge_copies(deck + "_charge", seen,
