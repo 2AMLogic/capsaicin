@@ -51,6 +51,7 @@ on:
       - capsaicin/tests/bjt_oracle.rs
       - capsaicin/tests/bjt_support/**
       - capsaicin/tests/bjt_decks/**
+      - capsaicin/tests/tran_plot/**
       - capsaicin-modelcard/**
       - capsaicin-netlist/**
       - Cargo.toml
@@ -77,6 +78,7 @@ on:
       - capsaicin/tests/bjt_oracle.rs
       - capsaicin/tests/bjt_support/**
       - capsaicin/tests/bjt_decks/**
+      - capsaicin/tests/tran_plot/**
       - capsaicin-modelcard/**
       - capsaicin-netlist/**
       - Cargo.toml

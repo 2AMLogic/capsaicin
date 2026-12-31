@@ -37,13 +37,15 @@ use capsaicin::mna::Circuit;
 use capsaicin::newton::{Block, Charges, DelayedGain, Linearized, OperatingPoint, Options};
 use capsaicin::transient::{Method, Sources, Tran, TranResult, TransientAnalysis};
 use capsaicin_diff::compare::{compare, CompareOptions, Tolerance};
-use capsaicin_diff::raw::{self, Data, Plot, Variable};
+use capsaicin_diff::raw::{self, Plot};
 
 mod bjt_support;
 use bjt_support::{decks_dir, read, Deck};
 
 mod rederive;
 use rederive::rederive;
+mod tran_plot;
+use tran_plot::plot;
 
 const RTOL: f64 = 1e-6;
 const AC_RTOL: f64 = 1e-5;
@@ -215,31 +217,6 @@ fn run(deck: &Deck, method: Method) -> TranResult {
         .unwrap()
         .run()
         .unwrap()
-}
-
-/// The result as a plot of the form the oracle writes.
-fn plot(result: &TranResult) -> Plot {
-    let variable = |name: &str| Variable {
-        name: name.to_owned(),
-        kind: String::new(),
-        extra: Vec::new(),
-    };
-    let mut variables = vec![variable("time")];
-    let mut columns = vec![result.times().to_vec()];
-    for name in result.names() {
-        variables.push(variable(name));
-        columns.push(result.signal(name).unwrap());
-    }
-    Plot {
-        title: String::new(),
-        date: None,
-        command: None,
-        plot_name: None,
-        flags: vec!["real".to_owned()],
-        n_points: result.times().len(),
-        variables,
-        data: Data::Real(columns),
-    }
 }
 
 /// An `npn` and a `pnp` inverter driven into saturation and out again.
