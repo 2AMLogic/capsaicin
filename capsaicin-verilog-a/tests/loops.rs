@@ -10,6 +10,7 @@ mod common;
 
 use capsaicin_verilog_a::graph::{Inputs, NodeId, NodeKind, Value, MAX_LOOP_ITERATIONS};
 use capsaicin_verilog_a::{EvalError, FlowSplitError, JacobianError, Lowerer, Model, Type};
+use common::model::conserved;
 
 /// The disciplines of the smoke models, as `disciplines.va` declares them.
 const ELECTRICAL: &str = "\
@@ -555,20 +556,6 @@ fn a_voltage_dependent_carried_value_keeps_its_slope() {
     assert!((flow - 1.0).abs() <= 1e-15 && slope == 0.0625);
     let (flow, slope) = at(7.0);
     assert!((flow - 0.9375).abs() <= 1e-15 && slope == 0.0625);
-}
-
-/// Every column of the matrix sums to zero over the nets, and every row.
-fn conserved(matrix: &[Vec<f64>]) {
-    let largest = matrix.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
-    let limit = 1e-12 * largest;
-    for column in 0..matrix[0].len() {
-        let sum: f64 = matrix.iter().map(|row| row[column]).sum();
-        assert!(sum.abs() <= limit, "column {column} sums to {sum}");
-    }
-    for (row, entries) in matrix.iter().enumerate() {
-        let sum: f64 = entries.iter().sum();
-        assert!(sum.abs() <= limit, "row {row} sums to {sum}");
-    }
 }
 
 /// A loop that reads a `ddt` has no split, as any other use of one outside

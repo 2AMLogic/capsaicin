@@ -444,6 +444,13 @@ decks check DC source currents, complex admittance, capacitance and a
 Gear-2 voltage ramp in each direction. Both blocks also undergo a bitwise comparison of a
 mixed multi-instance evaluation with its singleton evaluations.
 
+The same command resolves the complete `sg13_hv_svaricap` at two geometries
+and checks its wiring, effective parameters and well resistance against
+ngspice. It compares DC leakage, complex gate admittance, and the loaded
+gate voltage and current during a ramp. With `--keep`, each `probe_*`
+directory contains both expansions and the measured resistance.
+[Wrapper decks, tolerances and omission checks](../../docs/verilog-a.md#the-complete-sg13g2-varactor).
+
 | Measurement on 2026-12-29 | Host | Simulation threads | ngspice | openvaf-r |
 |---|---|---:|---:|---|
 | `tools/oracle/sg13-passives` | Intel Core Ultra 7 155H, Linux x86-64 | 1 | 47 | v24.0.2mob |

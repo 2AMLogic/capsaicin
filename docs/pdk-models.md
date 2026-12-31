@@ -435,8 +435,9 @@ the original sources. The `rsil`, `rhigh` and `rppd` decks use the
 equations at the same geometry. The 27 °C self-heated `rhigh` at 0.1 V
 with three copies rises 0.232 K. The varactor deck uses the MOSVAR
 card from `sg13g2_svaricaphv_mod.lib` with typical process multipliers,
-and places a single compact device. The wrapper also contains passives
-and a diode outside this comparison.
+and places a single compact device. The same command checks the complete
+`sg13_hv_svaricap` against ngspice with both MOSVARs, the diode and the
+surrounding passives. [Wrapper wiring, geometries and measured port response](verilog-a.md#the-complete-sg13g2-varactor).
 
 On an Intel Core Ultra 7 155H, Linux x86-64, one simulation thread,
 ngspice 47 and openvaf-r v24.0.2mob, the maximum errors were

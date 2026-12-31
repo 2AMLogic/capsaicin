@@ -112,6 +112,9 @@ changed, and why it matters. The format is set out in
 - `tools/oracle/sg13-passives` checks the generated SG13G2 resistor and
   MOS varactor blocks against pinned ngspice, including resistor
   self-heating, varactor admittance and ramp current (#588).
+- `tools/oracle/sg13-passives` compares the complete SG13G2 varactor with
+  ngspice, including its terminal wiring, leakage, gate admittance and loaded
+  ramp response (#677).
 - `tools/oracle/psp-matrix` records terminal currents, conductances and
   capacitances at 480 PSP operating points. `tools/oracle/psp-device`
   compares the generated block with those measurements (#576).
@@ -207,6 +210,11 @@ changed, and why it matters. The format is set out in
   singular circuit. Transient startup can initialize the node from its
   charge balance. `Block` has a new method, `gmin_only_while_stepping`, false
   by default (#594).
+
+### Removed
+
+- The Verilog-A model API dropped its name lookup for instance multiplier
+  aliases. Callers can check the names in `Model::mfactor_aliases` (#664).
 
 ### Fixed
 
