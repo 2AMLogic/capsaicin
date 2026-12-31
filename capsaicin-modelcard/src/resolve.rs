@@ -58,6 +58,9 @@
 //! in the deck give a subcircuit a multiplier; the reader is given one
 //! instance, so it looks below that instance alone.
 
+mod sg13_hbt;
+pub use sg13_hbt::Sg13Hbt;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -163,6 +166,17 @@ impl Instance {
         self.params.retain(|(n, _)| normalize_param_name(n) != name);
         self.params.push((name, value));
         self
+    }
+
+    fn passed(&self) -> Vec<Passed> {
+        self.params
+            .iter()
+            .map(|(n, v)| Passed {
+                name: normalize_param_name(n).into_boxed_str(),
+                value: (*v, None),
+                literal: true,
+            })
+            .collect()
     }
 
     pub fn l(self, l: f64) -> Self {
@@ -538,15 +552,7 @@ fn resolve_instances(
     open_diodes: &[(ScopeId, &str)],
 ) -> Result<Vec<ResolvedInstance>, Error> {
     let name = instance.name.to_ascii_lowercase();
-    let passed: Vec<Passed> = instance
-        .params
-        .iter()
-        .map(|(n, v)| Passed {
-            name: normalize_param_name(n).into_boxed_str(),
-            value: (*v, None),
-            literal: true,
-        })
-        .collect();
+    let passed = instance.passed();
     let nowhere = Location::default();
     let wants_subckt = matches!(instance.kind, ResolveKind::Auto | ResolveKind::Subckt);
     let wants_mos = matches!(instance.kind, ResolveKind::Auto | ResolveKind::Mos);
@@ -1452,6 +1458,16 @@ impl<'a> Bindings<'a> {
         passed: &[Passed],
         multiplier: Option<Resolved>,
     ) -> Result<Self, Error> {
+        self.enter_at_temperature(scope, passed, multiplier, NOMINAL_TEMPERATURE)
+    }
+
+    fn enter_at_temperature(
+        &self,
+        scope: &'a ScopeData,
+        passed: &[Passed],
+        multiplier: Option<Resolved>,
+        celsius: f64,
+    ) -> Result<Self, Error> {
         let mut bindings = self.clone();
         let mut last: Vec<&'a Param> = Vec::new();
         for param in scope.params.iter().rev() {
@@ -1492,7 +1508,10 @@ impl<'a> Bindings<'a> {
             let mut waiting = Vec::new();
             for param in pending {
                 bindings.current = Some(&param.name);
-                match param.value.eval_pair(&bindings, &param.location) {
+                match param
+                    .value
+                    .eval_pair_at(&bindings, &param.location, celsius)
+                {
                     Ok(value) => {
                         bindings.bind(&param.name, value, Some(param));
                         bindings.pending.remove(&*param.name);
@@ -1587,10 +1606,19 @@ impl<'a> Bindings<'a> {
 
 impl ParamValue {
     fn eval_pair(&self, scope: &dyn ExprScope, at: &Location) -> Result<Resolved, Error> {
+        self.eval_pair_at(scope, at, NOMINAL_TEMPERATURE)
+    }
+
+    fn eval_pair_at(
+        &self,
+        scope: &dyn ExprScope,
+        at: &Location,
+        celsius: f64,
+    ) -> Result<Resolved, Error> {
         let out = match self {
             ParamValue::Num(n) => (*n, None),
             ParamValue::Expr(text) => Expr::parse(text)
-                .and_then(|e| e.eval_pair(scope, NOMINAL_TEMPERATURE))
+                .and_then(|e| e.eval_pair(scope, celsius))
                 .map_err(|e| Error::new(format!("{} (`{text}`)", e.message())).at(at.clone()))?,
         };
         if !out.0.is_finite() {

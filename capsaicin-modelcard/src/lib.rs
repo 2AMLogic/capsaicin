@@ -71,5 +71,5 @@ pub use library::{Bin, Library, LibraryBuilder, LoadStats, MosDevice, Subckt, Wa
 pub use pdk::{Pdk, Pdks};
 pub use resolve::{
     BinRule, Binding, Instance, Resistance, ResolveKind, ResolvedInstance, SeriesResistance,
-    SeriesResistor, BIN_EDGE_TOLERANCE,
+    SeriesResistor, Sg13Hbt, BIN_EDGE_TOLERANCE,
 };

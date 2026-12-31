@@ -81,6 +81,9 @@ changed, and why it matters. The format is set out in
   `$simparam` reads with explicitly supplied initial values.
   `-D__VAMS_COMPACT_MODELING__` selects compact-model source variants
   such as VBIC 1.3 (#601).
+- `capsaicin-modelcard` binds all six SG13G2 NPN HBT wrappers for DC.
+  `tools/oracle/sg13-hbt` checks their electrical and thermal behavior
+  against both VBIC 1.3 and the PDK's native level-9 wrappers (#678).
 - `tools/oracle/sg13-hbt` generates the pinned SG13G2 VBIC 1.3 block and
   compares its npn and pnp DC terminal currents with ngspice running the
   OpenVAF build of the same source (#601).

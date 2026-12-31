@@ -1,22 +1,21 @@
 #!/usr/bin/env python3
-"""Compare the generated SG13G2 VBIC 1.3 block with its OpenVAF build.
+"""Compare the synthetic and PDK SG13G2 HBTs with pinned ngspice.
 
-Both builds read the same pinned source with the same macros, those openvaf-r
-predefines, and one model card written here. The card is not the PDK's: it
-gives nonzero values to the DC effects the comparison is meant to reach.
-The comparison is DC at 27 C, with self-heating off. The generated Rust is
-derived from the source and is written outside the repository.
+Compile VBIC 1.3 with OpenVAF and capsaicin outside the checkout. Check the
+four-port synthetic grid and the six PDK wrappers, with separate references
+for the same-source OSDI model and the shipped level-9 model.
 """
 
 import argparse
 import importlib.machinery
 import importlib.util
 import itertools
+import math
 import os
+import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -81,24 +80,41 @@ def generate(work, source, repo, rev):
     crate = work / "block"
     src = crate / "src"
     src.mkdir(parents=True)
-    deps = ("capsaicin", "capsaicin-verilog-a-devices")
+    deps = ("capsaicin", "capsaicin-verilog-a-devices", "capsaicin-modelcard")
     (crate / "Cargo.toml").write_text(
         '[workspace]\n[package]\nname="sg13-hbt"\nversion="0.0.0"\nedition="2021"\n'
-        "publish=false\n[dependencies]\n"
+        'publish=false\n[[bin]]\nname="sg13-hbt-pdk"\npath="src/pdk.rs"\n[dependencies]\n'
         + "".join(f'{d} = {{ path = "{ROOT / d}" }}\n' for d in deps)
     )
     shutil.copyfile(ROOT / "Cargo.lock", crate / "Cargo.lock")
     shutil.copyfile(COMPARE, src / "main.rs")
+    shutil.copyfile(COMPARE.with_name("pdk.rs"), src / "pdk.rs")
     (crate / "rustfmt.toml").touch()
+    shutil.copytree(include, source / "include")
+    for module, flags in [(MODULE, []), ("vbic13_5t", ["-DfiveTerminal"])]:
+        compile_module(work, source, repo, rev, compiler, crate, module, flags)
+
     subprocess.run(
-        [compiler, "--target_cpu", "generic", "-I", include, "-o",
-         work / (MODULE + ".osdi"), SOURCE],
+        ["cargo", "build", "-q", "--manifest-path", crate / "Cargo.toml"],
+        check=True,
+        env={
+            **os.environ,
+            "CARGO_PROFILE_DEV_DEBUG": "0",
+            "CARGO_TARGET_DIR": str(crate / "target"),
+        },
+    )
+    return crate / "target/debug/sg13-hbt"
+
+
+def compile_module(work, source, repo, rev, compiler, crate, module, flags):
+    subprocess.run(
+        [compiler, "--target_cpu", "generic", *flags, "-I", "include", "-o",
+         work / (module + ".osdi"), SOURCE],
         cwd=source,
         check=True,
     )  # fmt: skip
-    dest = src / (MODULE + ".rs")
+    dest = crate / "src" / (module + ".rs")
     # The include path is relative, so the header names no run's directory.
-    shutil.copytree(include, source / "include")
     initial = []
     for name, value in INITIAL_SIMPARAMS.items():
         initial.extend(("--initial-simparam", f"{name}={value}"))
@@ -106,10 +122,10 @@ def generate(work, source, repo, rev):
         emit = subprocess.run(
             ["cargo", "run", "-q", "--manifest-path", ROOT / "Cargo.toml",
              "-p", "capsaicin-verilog-a", "--example", "emit", "--",
-             *("-D" + m for m in MACROS), "-Iinclude", *initial,
+             *("-D" + m for m in MACROS), *flags, "-Iinclude", *initial,
              "--repository", repo, "--revision", rev,
              "--command", "tools/oracle/sg13-hbt",
-             "--notice", LICENSE, "--module", MODULE, SOURCE],
+             "--notice", LICENSE, "--module", module, SOURCE],
             cwd=source,
             stdout=rust,
             stderr=subprocess.PIPE,
@@ -126,22 +142,17 @@ def generate(work, source, repo, rev):
     for notice in (rev, repo, "Educational Community License", "Accellera Systems Initiative"):
         if notice not in header:
             raise ValueError(f"missing notice or provenance: {notice}")
-    subprocess.run(
-        ["cargo", "build", "-q", "--manifest-path", crate / "Cargo.toml"],
-        check=True,
-        env={
-            **os.environ,
-            "CARGO_PROFILE_DEV_DEBUG": "0",
-            "CARGO_TARGET_DIR": str(crate / "target"),
-        },
-    )
-    return crate / "target/debug/sg13-hbt"
 
 
 def measure(work, args):
     source, repo, rev = passives.pin(work, args.pdk, INPUTS)
     exe = generate(work, source, repo, rev)
     ngspice = output(HERE / "ngspice", "--path")
+    synthetic(work, exe, ngspice)
+    wrappers(work, exe.with_name("sg13-hbt-pdk"), ngspice, args.corpus_home)
+
+
+def synthetic(work, exe, ngspice):
     (work / "card.params").write_text("".join(f"{k} {v}\n" for k, v in CARD.items()))
     model = " ".join(f"{k}={v}" for k, v in CARD.items())
     gmin = INITIAL_SIMPARAMS["gmin"]
@@ -179,10 +190,279 @@ def measure(work, args):
         raise ValueError("a perturbed collector current passed")
 
 
+# Geometry is expressed at the wrapper (le in metres); Q itself has m=1.
+CASES = [
+    ("npn13g2", "hbt_typ", {}),
+    *(
+        ("npn13g2_5t", corner, {"nx": 3})
+        for corner in ("hbt_typ", "hbt_bcs", "hbt_wcs")
+    ),
+    ("npn13g2_5t", "hbt_typ", {"nx": 3, "ny": 2, "we": 2e-7, "selft": 0}),
+    ("npn13g2l", "hbt_typ", {"nx": 2, "le": 1.5e-6}),
+    ("npn13g2l_5t", "hbt_typ", {"nx": 4, "le": 2e-6}),
+    ("npn13g2v", "hbt_typ", {"nx": 2, "le": 4e-6}),
+    ("npn13g2v_5t", "hbt_typ", {"nx": 3, "le": 3e-6, "dtemp": 4}),
+]
+# (analysis, collector supply, base supply, substrate bias), volts.
+POINTS = (
+    *(("bias", 1.0, vb, 0) for vb in (0.65, 0.75, 0.82)),
+    *(("bias", vc, 0.80, 0) for vc in (0.4, 0.8, 1.4)),
+    ("bias", 0.4, 0.80, 0.65),
+    ("amplifier", 1.3, 0.85, 0),
+)
+SAME_SOURCE = dict(
+    TOL,
+    dT=(1e-10, 1e-9),
+    Vb=(1e-11, 1e-9),
+    Vc=(1e-11, 1e-9),
+    Pout=(1e-15, 1e-9),
+    Pheat=(1e-15, 1e-9),
+)
+# Independently measured differences between the two ngspice device models.
+# Pout is the net flux into a +5 K clamp. The 0.3% generated-power check
+# also applies where conduction nearly cancels generation (see docs/verilog-a.md).
+LEVEL9 = {
+    "Ic": (1e-15, 6e-3),
+    "Ib": (1e-15, 4e-3),
+    "Ie": (1e-15, 6e-3),
+    "Is": (1e-13, 6e-3),
+    "Pout": (1e-15, 3e-2),
+    "Pheat": (1e-15, 3e-3),
+    "dT": (1e-10, 5e-3),
+    "Vb": (1e-10, 3e-5),
+    "Vc": (1e-10, 3e-3),
+}
+
+
+def card_library(work, corpus_home):
+    # Share the corpus's checkout recipe and tree digest. An explicitly
+    # supplied corpus is verified offline, so an edited install fails.
+    home = corpus_home.resolve() if corpus_home else work / "corpus"
+    subprocess.run(
+        [
+            "cargo",
+            "run",
+            "-q",
+            "--manifest-path",
+            ROOT / "Cargo.toml",
+            "-p",
+            "capsaicin-corpus",
+            "--",
+            "verify" if corpus_home else "fetch",
+            "--manifest",
+            ROOT / "corpus/manifest.toml",
+            "--source",
+            "ihp_open_pdk",
+            "--home",
+            home,
+        ],
+        check=True,
+    )
+    return home / "source/ihp_open_pdk" / passives.MODELS / "cornerHBT.lib"
+
+
+def expanded_card(run, wrapper):
+    """Independent inputs: ngspice's expanded local card and measured passives."""
+    base = wrapper.removesuffix("_5t")
+    listing = (run / "expanded.txt").read_text()
+    [line] = re.findall(rf" : \.model xq:{base}_nx_vbic npn (.+)", listing)
+    fields = dict(field.split("=") for field in re.sub(r"=\s+", "=", line).split())
+    params = {k: float(v) for k, v in fields.items()}
+    if params.pop("level") != 9:
+        raise ValueError(f"{wrapper} is not VBIC level 9")
+    for soa in ("vbe_max", "vbc_max", "vce_max"):
+        del params[soa]
+    # ngspice removes the expression containing temper from the expanded
+    # listing. Read its effective tf after op. It also floors cth at 1e-12 J/K.
+    [[_, tf, cth, xrbx, xrcx, rsub, csub, rt]] = passives.table(run, "effective.txt", 8)
+    del params["xrb"], params["xrc"]
+    [dtemp] = re.findall(rf" : q\.xq\.q{base} .+?dtemp=\s*(\S+)", listing)
+    return dict(
+        params,
+        tf=tf,
+        cth=cth,
+        xrbx=xrbx,
+        xrcx=xrcx,
+        trise=float(dtemp),
+        sw_et=int(params["rth"] > 0),
+        rsub=rsub,
+        csub=csub,
+        rt=rt,
+    )
+
+
+def capture(wrapper):
+    qmodel = "@xq:" + wrapper.removesuffix("_5t") + "_nx_vbic"
+    vectors = [f"{qmodel}[{key}]" for key in ("tf", "cth", "xrbx", "xrcx")]
+    vectors += [
+        "@r.xq.rsub[resistance]",
+        "@c.xq.csub[capacitance]",
+        "@r.xq.rt[resistance]",
+    ]
+    return "listing expand > expanded.txt\nwrdata effective.txt " + " ".join(vectors)
+
+
+def osdi_device(card, thermal):
+    model = " ".join(
+        f"{k}={v}"
+        for k, v in card.items()
+        if k not in ("trise", "sw_et", "rsub", "csub", "rt")
+    )
+    core_thermal = thermal if card["sw_et"] else "0"
+    return (
+        f"Nq c b e inner {core_thermal} dut trise={card['trise']} sw_et={card['sw_et']}\n"
+        f".model dut vbic13_5t {model}\n"
+        f"Rsub inner bulk {card['rsub']}\nCsub inner bulk {card['csub']}\n"
+        f"Rshunt {thermal} 0 {card['rt']}"
+    )
+
+
+def oracle_point(run, ngspice, temp, point, external, **device):
+    mode, vc, vb, vs = point
+    loaded = mode == "amplifier"
+    signals = list(CURRENTS)
+    extra = []
+    if external:
+        signals.append("dT")
+        extra.append("v(heat)")
+    if mode == "clamp":
+        signals.append("Pout")
+        extra.append("i(vsink)")
+    if loaded:
+        signals.extend(["Vb", "Vc"])
+        extra.extend(["v(b)", "v(c)"])
+    sink = (
+        "Vsink heat 0 5"
+        if mode == "clamp"
+        else ("Rsink heat 0 5000" if external else "")
+    )
+    passives.deck(
+        run,
+        "sg13-hbt-pdk",
+        dict(
+            TEMP=temp,
+            **device,
+            SINK=sink,
+            VC=vc,
+            VB=vb,
+            VS=vs,
+            SUPPLY="supply" if loaded else "c",
+            INPUT="input" if loaded else "b",
+            LOAD="Rc supply c 1000\nRb input b 20000" if loaded else "",
+            EXTRA=" ".join(extra),
+        ),
+        ngspice,
+    )
+    [[_, *row]] = passives.table(run, "dc.txt", len(signals) + 1)
+    return dict(zip(signals, [-i for i in row[:4]] + row[4:], strict=True))
+
+
+def block_values(command, *args):
+    return {
+        k: float(v)
+        for k, v in (
+            line.split() for line in output(*command, *map(str, args)).splitlines()
+        )
+    }
+
+
+def check_card(label, card, bound):
+    if bound.keys() != card.keys():
+        raise ValueError(
+            f"{label} parameter names differ: {bound.keys() ^ card.keys()}"
+        )
+    for key, value in card.items():
+        # ngspice writes the deferred tf to six significant digits.
+        tolerance = 5e-6 if key == "tf" else 2e-14
+        if not math.isclose(bound[key], value, rel_tol=tolerance):
+            raise ValueError(f"{label} {key}: bound {bound[key]} vs ngspice {value}")
+
+
+def add_generated_heat(values, card):
+    """At a fixed temperature, add back conduction to get generated heat."""
+    if "Pout" in values:
+        conductance = 1 / card["rt"]
+        if card["sw_et"]:
+            conductance += 1 / card["rth"]
+        values["Pheat"] = values["Pout"] + values["dT"] * conductance
+
+
+def wrappers(work, exe, ngspice, corpus_home):
+    lib = card_library(work, corpus_home)
+    # Retain the original notice alongside any derived numerical card in a
+    # kept deck. The corpus checkout also carries the full upstream LICENSE.
+    with lib.with_name("sg13g2_hbt_mod.lib").open(encoding="latin-1") as lines:
+        notice = "".join(
+            itertools.takewhile(lambda line: line.startswith("*"), lines)
+        ).rstrip()
+    native, osdi, block = {}, {}, {}
+    for wrapper, corner, geom in CASES:
+        external = wrapper.endswith("_5t")
+        ports = "c b e bulk" + (" heat" if external else "")
+        overrides = [f"{k}={v}" for k, v in geom.items()]
+        points = (*POINTS, ("clamp", 1.0, 0.80, 0)) if external else POINTS
+        for temp in (27, 75):
+            cmd = [exe, lib, corner, wrapper, str(temp)]
+            for index, point in enumerate(points):
+                label = "-".join([wrapper, corner, *overrides, str(temp), str(index)])
+                run = work / ("level9-" + label)
+                reference = oracle_point(
+                    run,
+                    ngspice,
+                    temp,
+                    point,
+                    external,
+                    LIBRARY=f'.lib "{lib}" {corner}',
+                    PRELOAD="",
+                    CAPTURE=capture(wrapper) if index == 0 else "",
+                    DEVICE=" ".join([f"Xq {ports} {wrapper}", *overrides]),
+                )
+                if index == 0:
+                    card = expanded_card(run, wrapper)
+                    bound = block_values(cmd, "card", 0, 0, 0, *overrides)
+                    check_card(label, card, bound)
+                    device = osdi_device(card, "heat" if external else "private_t")
+                same = oracle_point(
+                    work / ("osdi-" + label),
+                    ngspice,
+                    temp,
+                    point,
+                    external,
+                    LIBRARY=notice,
+                    PRELOAD="pre_osdi ../vbic13_5t.osdi",
+                    CAPTURE="",
+                    DEVICE=device,
+                )
+                result = block_values(cmd, *point, *overrides)
+                for values, parameters, table in [
+                    (reference, card, native),
+                    (same, card, osdi),
+                    (result, bound, block),
+                ]:
+                    add_generated_heat(values, parameters)
+                    table.update(
+                        ((label, signal), value) for signal, value in values.items()
+                    )
+
+    print(
+        f"{len(CASES)} wrapper/corner settings, {len(block)} DC observables per reference."
+    )
+    passives.compare(osdi, block, "VBIC 1.3 OpenVAF vs generated block", SAME_SOURCE)
+    passives.compare(native, osdi, "ngspice level 9 vs ngspice VBIC 1.3", LEVEL9)
+    passives.compare(
+        native, block, "shipped level-9 wrappers vs generated block", LEVEL9
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--pdk", type=Path, help="use an existing checkout at the pinned revision"
+    )
+    parser.add_argument(
+        "--corpus-home",
+        type=Path,
+        help="use an existing verified SG13G2 corpus install",
     )
     parser.add_argument(
         "--keep",

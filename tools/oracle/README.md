@@ -454,18 +454,25 @@ components and capacitance. [Measured errors and tolerances](../../docs/verilog-
 
 ## SG13G2 HBT block
 
-Run `tools/oracle/sg13-hbt` from the repository root, with the same
-requirements as `sg13-passives`, whose source pinning it reuses. It builds
-VBIC 1.3 with openvaf-r and with capsaicin's own compiler, under the same
-macros, and compares collector, base, emitter and substrate currents of an
-npn and a pnp on a DC grid at 27 °C, within 1e-15 A plus 1e-9 relative.
-Both circuits use the same `gmin`. The generated block initializes the
-model's `$simparam("gmin")` to that value and uses the VBIC fallbacks for
-`scale`, `shrink` and `pnjmaxi`.
-The model card is in the script; it is not the PDK's. `--keep` and
-`--pdk PATH` are as above. There is no committed table of values: each run
-compares with a live ngspice. The x86-64 `models` job runs it.
-[Grid, coverage and measured errors](../../docs/verilog-a.md#vbic-13).
+Run `tools/oracle/sg13-hbt` from the repository root with the same
+requirements as `sg13-passives`. It builds the four- and five-terminal
+VBIC 1.3 models with openvaf-r and capsaicin using the same macros,
+`gmin=1e-12`, and the model's analysis-start fallbacks for `scale`,
+`shrink` and `pnjmaxi`.
+
+The four-terminal synthetic NPN/PNP check compares 280 DC currents at
+27 °C. The SG13G2 check binds all six PDK wrappers and compares 792 DC
+observables per reference at 27 and 75 °C. It reports agreement with
+ngspice running OpenVAF and, separately, with ngspice running the shipped
+level-9 wrappers. The x86-64 `models` job runs both checks.
+[Binding, grid, tolerances and measured differences](../../docs/verilog-a.md#sg13g2-hbt-wrappers-in-dc).
+
+- `--pdk PATH` reuses a checkout at the Verilog-A revision in `osdi.lock`.
+- `--corpus-home PATH` verifies and reuses a corpus installed with
+  `capsaicin-corpus fetch --source ihp_open_pdk`. By default the check
+  fetches the cards at the corpus pin in its own work directory.
+- `--keep` prints the external directory containing the compiled devices,
+  decks, expanded native cards and measurements for each reference.
 
 ## Licence
 

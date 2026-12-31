@@ -1,0 +1,21 @@
+SG13G2 HBT wrapper at a DC sweep point or a loaded amplifier operating point
+@LIBRARY@
+@DEVICE@
+Vc @SUPPLY@ 0 @VC@
+Vb @INPUT@ 0 @VB@
+@LOAD@
+Ve e 0 0
+Vs bulk 0 @VS@
+@SINK@
+.temp @TEMP@
+.options reltol=1e-11 abstol=1e-16 vntol=1e-12 gmin=1e-12
+.control
+@PRELOAD@
+set numdgt=16
+set wr_singlescale
+op
+wrdata dc.txt i(vc) i(vb) i(ve) i(vs) @EXTRA@
+@CAPTURE@
+quit
+.endc
+.end
