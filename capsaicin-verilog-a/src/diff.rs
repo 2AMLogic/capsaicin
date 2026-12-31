@@ -259,13 +259,14 @@ impl Slope {
 pub(crate) fn slope_node<'a, 's>(
     graph: &Graph,
     own: &Value,
-    value: impl Fn(NodeId) -> &'a Value,
+    peek: impl Fn(NodeId) -> Option<&'a Value>,
     exact: impl Fn(NodeId) -> &'s Slope,
     direction: &[f64],
     inputs: &Inputs<'_>,
     id: NodeId,
 ) -> Result<Slope, EvalError> {
     let node = graph.node(id);
+    let value = |id| peek(id).expect("evaluated operand");
     let constants = &inputs.constants;
     match &node.kind {
         NodeKind::Input(Input::Voltage(index)) => {
@@ -286,7 +287,7 @@ pub(crate) fn slope_node<'a, 's>(
         // A supplied simulation parameter is what the call reads, and it
         // does not vary with the voltages; otherwise the fallback does.
         NodeKind::Simparam { name, fallback } => {
-            return Ok(match (supplied(graph, id, name, inputs), fallback) {
+            return Ok(match (supplied(name, inputs), fallback) {
                 (true, _) | (false, None) => Slope::default(),
                 (false, Some(fallback)) => exact(*fallback).clone(),
             });
@@ -296,6 +297,29 @@ pub(crate) fn slope_node<'a, 's>(
         | NodeKind::Real(_)
         | NodeKind::SimparamAbsent { .. } => return Ok(Slope::default()),
         _ => {}
+    }
+    if let NodeKind::Binary(BinaryOp::Multiply, a, b) = node.kind {
+        if (value(a).is_zero() || value(b).is_zero())
+            && removable_power_product(graph, a, b)
+                .is_some_and(|(base, factor)| value(base).is_zero() && value(factor).is_zero())
+        {
+            return Ok(Slope::default());
+        }
+    }
+    if let Some((a, b)) = graph.power_operands(id) {
+        let (x, y) = (value(a).to_real(), value(b).to_real());
+        let (base, exponent) = (exact(a), exact(b));
+        let at_origin = x == 0.0 && y == 0.0;
+        if at_origin || !exponent.value().is_finite() {
+            let active = exponent_varies(graph, b, peek, direction, inputs);
+            if at_origin {
+                return Ok(if active { f64::NAN } else { 0.0 }.into());
+            }
+            if !active {
+                return Ok(power(x, y, own.to_real(), base, &Slope::default()));
+            }
+        }
+        return Ok(power(x, y, own.to_real(), base, exponent));
     }
     // The derivative of an operand, rounded: what a nonlinear rule reads.
     let slope = |operand: NodeId| exact(operand).value();
@@ -439,7 +463,7 @@ pub(crate) fn slope_node<'a, 's>(
                 }
             }
         }
-        NodeKind::Binary(BinaryOp::Power, a, b) => power(*a, *b, real(*a), real(*b), own, &exact),
+        NodeKind::Binary(BinaryOp::Power, ..) => unreachable!("real powers handled above"),
         NodeKind::Binary(..) => Slope::default(),
         NodeKind::Call(function, args) => {
             let x = real(args[0]);
@@ -455,7 +479,7 @@ pub(crate) fn slope_node<'a, 's>(
                 Function::Sqrt => over(args[0], 2.0 * own),
                 Function::Floor | Function::Ceil => Slope::default(),
                 Function::Abs | Function::Min | Function::Max => unreachable!("a linear rule"),
-                Function::Pow => power(args[0], args[1], x, y, own, &exact),
+                Function::Pow => unreachable!("powers handled above"),
                 Function::Sin => term(args[0], x.cos()),
                 Function::Cos => term(args[0], -x.sin()),
                 Function::Tan => term(args[0], 1.0 + own * own),
@@ -499,15 +523,8 @@ pub(crate) fn slope_node<'a, 's>(
     Ok(derivative)
 }
 
-/// Whether the simulation parameter the [`Simparam`](NodeKind::Simparam) node
-/// `id` names is among `inputs`; a string parameter that is not one names
-/// nothing. Evaluation reports that case.
-pub(crate) fn supplied(
-    graph: &Graph,
-    id: NodeId,
-    name: &SimparamName,
-    inputs: &Inputs<'_>,
-) -> bool {
+/// Whether the simulator supplies the named parameter.
+fn supplied(name: &SimparamName, inputs: &Inputs<'_>) -> bool {
     let name = match name {
         SimparamName::Literal(name) => Some(name.as_str()),
         SimparamName::Parameter(index) => match inputs.parameters.get(*index) {
@@ -515,25 +532,51 @@ pub(crate) fn supplied(
             _ => None,
         },
     };
-    let _ = graph;
-    let _ = id;
     name.is_some_and(|name| inputs.simparams.iter().any(|found| found.name == name))
 }
 
-/// The derivative of the power `own = x ** y`, whose operands are the nodes
-/// `a` and `b`: the partials of [`power_slope`] applied to every component,
+/// At the singularity, decide voltage dependence from the bound expression
+/// before inspecting a possibly stationary or singular numerical tangent.
+fn exponent_varies<'a>(
+    graph: &Graph,
+    y: NodeId,
+    peek: impl Fn(NodeId) -> Option<&'a Value>,
+    direction: &[f64],
+    inputs: &Inputs<'_>,
+) -> bool {
+    use crate::activity::{Activity, Bit, Test};
+    let (plan, active) = Activity::exponent(graph, y, |input| {
+        let index = match input {
+            Input::Voltage(index) => index,
+            Input::Flow(index) => inputs.voltages.len() + index,
+            _ => return false,
+        };
+        direction.get(index).is_some_and(|v| *v != 0.0)
+    });
+    let mut values = Vec::with_capacity(plan.tests.len());
+    // Unread values belong to an unselected arm. Its predicate is
+    // immaterial to the enclosing Select.
+    let nonzero = |id| peek(id).is_some_and(|v| !v.is_zero());
+    for test in plan.tests {
+        let bit = |b: Bit| b.resolve(&values, |v| v);
+        let result = match test {
+            Test::Differs(id, value) => peek(id).is_some_and(|x| x.to_real() != f64::from(value)),
+            Test::And(a, b) => bit(a) && bit(b),
+            Test::Or(a, b) => bit(a) || bit(b),
+            Test::Select(c, a, b) => bit(if nonzero(c) { a } else { b }),
+            Test::SimparamAbsent(name) => !supplied(&name, inputs),
+        };
+        values.push(result);
+    }
+    active.resolve(&values, |v| v)
+}
+
+/// The derivative of the power `own = x ** y`, from its operand slopes:
+/// the partials of [`power_slope`] applied to every component,
 /// or `power_slope` itself when a partial or a product leaves the normal
 /// range. A partial that is zero by the function, not by underflow, drops
 /// its term and leaves the components of the other.
-fn power<'s>(
-    a: NodeId,
-    b: NodeId,
-    x: f64,
-    y: f64,
-    own: f64,
-    exact: &impl Fn(NodeId) -> &'s Slope,
-) -> Slope {
-    let (base, exponent) = (exact(a), exact(b));
+fn power(x: f64, y: f64, own: f64, base: &Slope, exponent: &Slope) -> Slope {
     let part = |slope: &Slope, zero: bool, partial: &dyn Fn() -> f64| {
         if slope.value() == 0.0 || zero {
             return Some(Slope::default());
@@ -716,8 +759,8 @@ fn zero_power_partials(x: f64, y: f64) -> (bool, bool) {
 /// base and `x ** y * ln(x)` in the exponent, which is zero at `x = 0`,
 /// where the power is zero for every positive exponent. `x ** 0` is one for
 /// every `x`, so it has derivative zero in the base. At `x = 0` and `y = 0`
-/// a varying exponent meets a jump, from one to zero, and the result is
-/// NaN, as it is for a negative base with a varying exponent.
+/// a nonzero exponent tangent crosses a jump and gives NaN. At a zero
+/// tangent the caller must determine whether the exponent is fixed.
 pub fn power_slope(x: f64, y: f64, own: f64, dx: f64, dy: f64) -> f64 {
     let (zero_in_base, zero_in_exponent) = zero_power_partials(x, y);
     let in_base = if dx == 0.0 || zero_in_base {
@@ -1234,11 +1277,36 @@ fn fixed_ratio(
     )
 }
 
+/// For a fixed zero base the entire product `v * base^(v*v)` is
+/// zero on both sides of the jump in the power. At v == 0 its derivative
+/// is zero. Keep ordinary value evaluation (including signed zero and
+/// underflow), and the product rule at every other point.
+pub(crate) fn removable_power_product(
+    graph: &Graph,
+    a: NodeId,
+    b: NodeId,
+) -> Option<(NodeId, NodeId)> {
+    [(a, b), (b, a)].into_iter().find_map(|(factor, power)| {
+        let (base, exponent) = graph.power_operands(power)?;
+        if !graph.node(base).constant {
+            return None;
+        }
+        let same = |v| same_expression(graph, factor, v);
+        let square = match graph.node(exponent).kind {
+            NodeKind::Binary(BinaryOp::Multiply, x, y) => same(x) && same(y),
+            _ => graph
+                .power_operands(exponent)
+                .is_some_and(|(x, n)| graph.numeric_literal(n) == Some(2.0) && same(x)),
+        };
+        square.then_some((base, factor))
+    })
+}
+
 /// Two sites can build the same expression, e.g. `2.0*z` in each arm of
 /// a conditional. Compare the operations and their ordered operands,
 /// including the identity of each input, independently of the node IDs.
 /// Walk shared subgraphs once per pair and keep deep chains off the stack.
-fn same_expression(graph: &Graph, a: NodeId, b: NodeId) -> bool {
+pub(crate) fn same_expression(graph: &Graph, a: NodeId, b: NodeId) -> bool {
     if a == b {
         return true;
     }

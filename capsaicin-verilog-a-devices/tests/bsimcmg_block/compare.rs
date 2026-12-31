@@ -146,8 +146,7 @@ fn ports(block: &Bsimcmg, vd: f64, vg: f64, abstol: f64, dc_only: bool) -> Resul
         }
         circuit.nonlinear("dut", NODES);
         let assembly = circuit.assemble()?;
-        // Start di and si at their ports' biases. The model's default DITS
-        // exponent is zero, for which pow(|Vdi-Vsi|, 0) needs nonzero Vds.
+        // Initialize the access nodes at their external DC biases.
         let mut guess = vec![0.0; assembly.dimension()];
         for (node, volts) in [("d", vd), ("di", vd), ("g", vg)] {
             guess[assembly.node_unknown(node).unwrap() as usize] = volts;
@@ -280,25 +279,8 @@ fn inverter(args: &[String]) -> Result<(), Error> {
     }
 }
 
-// The starting guess of both analyses, at the logic state of a low input: the
-// output and the n-channel internal drain at the supply. The p-channel
-// internal drain starts 1 mV below it. The cards leave DVTP1 at zero, and the
-// block refuses pow(0, 0) (LRM Table 4-14), which it meets at Vds = 0.
-fn low_input_state(vdd: f64, vin: f64) -> [(&'static str, f64); 7] {
-    [
-        ("vdd", vdd),
-        ("in", vin),
-        ("out", vdd),
-        ("mn_di", vdd),
-        ("mn_si", 0.0),
-        ("mp_di", vdd - 1e-3),
-        ("mp_si", vdd),
-    ]
-}
-
-// Continuation in the order given. The first point starts from the low-input
-// state, every later one from the solution before it, as ngspice's dc sweep
-// does.
+// Continue each DC point from the preceding solution. At the tighter DC
+// tolerances Newton needs a low-input starting guess at the first point.
 fn inverter_dc(block: &Bsimcmg, vdd: f64, sweep: &[String]) -> Result<(), Error> {
     let options = Options {
         gmin: 0.0,
@@ -307,7 +289,14 @@ fn inverter_dc(block: &Bsimcmg, vdd: f64, sweep: &[String]) -> Result<(), Error>
         abstol: 1e-12,
         ..Options::default()
     };
-    let mut volts = low_input_state(vdd, 0.0);
+    let mut volts = [
+        ("vdd", vdd),
+        ("out", vdd),
+        ("mn_di", vdd),
+        ("mn_si", 0.0),
+        ("mp_di", vdd),
+        ("mp_si", vdd),
+    ];
     for vin in sweep {
         let vin: f64 = vin.parse()?;
         let assembly = inverter_circuit(vdd, vin).assemble()?;
@@ -352,12 +341,11 @@ fn inverter_tran(
         abstol: 1e-12,
         ..Tran::new(step, stop)
     };
-    let result = TransientAnalysis::with_blocks_and_nodeset(
+    let result = TransientAnalysis::with_blocks(
         &assembly,
         tran,
         &Sources::new([("vin", Waveform::pwl(pwl)?)]),
         &InitialConditions::default(),
-        &low_input_state(vdd, first),
         &[(block, &at)],
     )?
     .run()?;

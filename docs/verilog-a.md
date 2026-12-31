@@ -933,8 +933,12 @@ value:
 - Real modulus subtracts the product of the divisor and the quotient
   rounded toward zero (4.2.4). A zero real modulus divisor and an argument
   outside the domain of a function or of `**` (4.3) are `EvalError::Domain`.
-  The function
-  `pow(0.0, y)` requires a positive exponent (Table 4-14).
+  Verilog-AMS LRM 2.4.0, Table 4-14 requires a positive exponent for
+  `pow(0.0, y)`. The graph and generated blocks extend that domain at
+  `y = 0` and return 1, as the real `**` operator does. In ngspice 47
+  with openvaf-r v24.0.2mob, a test current `pow(V(p,n), e)` with
+  parameter `e = 0` measures 1 A at zero volts and 0 S in a DC transfer
+  analysis. A negative exponent at a zero base remains a domain error.
 
 #### The constructs of the quasi-static PSP
 
@@ -2073,12 +2077,27 @@ below is the crate's own except where it cites the LRM.
   `EvalError::NonFiniteDerivative` at the part of the flow, so no entry that
   is not a number is returned; `Graph::tangents` returns it as it is, for
   inspection. `pow(x, y)` is differentiated as `y * x ** (y - 1)` in `x`
-  and `x ** y * ln(x)` in `y`, the latter zero at `x = 0`, where the power
-  is zero for every `y > 0` (Table 4-14); `pow(0, 2.0)` has derivative zero
-  and `pow(0, 1.0)` derivative one at zero. `x ** 0` is one for every `x`,
-  so `V ** 0.0` has derivative zero at zero too, while `0 ** V` jumps from
-  one to zero at `V = 0` and its derivative there is
-  `EvalError::NonFiniteDerivative`. The product and quotient rules,
+  and `x ** y * ln(x)` in `y`. At a zero base and a positive exponent the
+  exponent partial is zero, since the value stays zero. The base partial
+  is 0 for `pow(0, 2.0)` and 1 for `pow(0, 1.0)`.
+  At `(0, 0)` both `pow` and real `**` have base partial zero because
+  a fixed zero exponent gives 1 for every base. The exponent partial is
+  undefined. In separate one-device probes with ngspice 47 and
+  openvaf-r v24.0.2mob, `pow(b, V(p,n))` with real parameter `b = 0`
+  gives 1 A at 0 V and 0 A at 1 nV. Literal `pow(0.0, V(p,n))`
+  gives 0 A at both biases. Both probes give 0 S at 0 V.
+  Capsaicin uses the same power value for either spelling. If the
+  exponent varies with the probe, the value jumps at zero and the
+  Jacobian reports `NonFiniteDerivative`, even for the stationary
+  exponent `v*v`, where `v = V(p,n)`. The dependence check follows
+  the selected expression and treats a loop that reads the probe
+  conservatively. A zero parameter multiplying the exponent makes it
+  fixed for that instance. For example, `pow(b, k*sqrt(abs(v)))` with
+  `b = k = 0` gives 1 A and 0 S, including at 0 V. The complete
+  product `v * pow(0.0, v*v)` has a removable singularity. At zero
+  bias its current and conductance are both zero, as in the literal-base
+  oracle deck.
+  The product and quotient rules,
   `atan`, `atan2` and `hypot` use a common binary scale for sums of products
   and recover the rounding error of one product with a fused multiply-add.
   `atan(x)` uses the same derivative as `atan2(x, 1.0)`, so the two slopes
@@ -2151,14 +2170,15 @@ below is the crate's own except where it cites the LRM.
   under a `sqrt`, as the forward mode keeps none. `abs`, `min` and `max`
   are a `Select` on the comparison of 4.3.1. `pow(x, y)` is
   `y * x ** (y - 1)` in `x` and `x ** y * ln(x)` in `y`, each under a
-  `Select` that gives zero where the term vanishes by Table 4-14, at
-  `x ** 0` and at `x == 0` with `y > 0`. `ddt(x)` has the derivative
-  `ddt(dx/da)`: `ddx(ddt(q), V(a))` is a flow whose charge is `dq/dV(a)`,
-  and the forward mode refuses it as it refuses any `ddt`. The real
-  remainder has no derivative here: a `%` over reals under a `ddx` is
-  `unsupported_operation` at the remainder. A `Select` in the expression
+  `Select` that gives zero where the term vanishes. The base term is
+  zero at `y == 0`. At `x == 0`, the exponent term is zero for `y > 0`
+  or when the bound exponent is independent of the probe.
+  `ddt(x)` has derivative `ddt(dx/da)`, so `ddx(ddt(q), V(a))` is a flow
+  whose charge is `dq/dV(a)`. The forward mode refuses it as it refuses
+  any `ddt`. The real remainder has no derivative here. A `%` over reals
+  under a `ddx` is `unsupported_operation` at the remainder. A `Select`
   keeps its condition and takes the derivative of each arm, so a `ddx`
-  inside an `if` is the derivative of the arm selected. A completed loop
+  inside an `if` is the derivative of the selected arm. A completed loop
   can supply a coefficient held fixed with respect to the probe. This
   requires the loop's entry values, test, updates and checks to be
   independent of that probe. When the derivative would need a live
@@ -3149,9 +3169,8 @@ Source and bulk stay at 0 V. Both devices have one fin, one finger, length
 50 Ω sheet resistance at each end. The cards enable GEOMOD, BULKMOD,
 IGCMOD, IGBMOD and GIDLMOD at 1. They set IIMOD, RDSMOD, RGEOMOD, COREMOD,
 CGEOMOD and CAPMOD to 0, and NSEG to 5. All other parameters take the
-model defaults. Newton starts the internal nodes at the corresponding port
-biases. This gives the model's default DITS power expression a nonzero
-drain-source voltage on its first evaluation.
+model defaults. Newton starts the internal nodes at their external port
+biases.
 
 **Observables.** Each terminal has its own grounded voltage source. Current
 into the device is the negative of its source branch current. For every
@@ -3216,9 +3235,9 @@ each terminal is the negative of its bias source's branch current.
 [Four-terminal DC deck](../tools/oracle/decks/asap7-dc.sp.in)
 
 Each signed current must be finite and agree within
-`absolute floor + 1e-7 × |ngspice current|`. The bulk floor resolves the
-small bulk currents with `IGBMOD=0`. The table gives the absolute differences
-from the command above, in amperes.
+`absolute floor + 1e-7 × |ngspice current|`. The table gives the absolute
+floors and the measured differences with drain and gate both driven, in
+amperes. The bulk floor resolves the small bulk currents at that bias.
 
 | Terminal | Absolute floor (A) | TT nmos_rvt difference (A) | TT pmos_rvt difference (A) |
 |---|---:|---:|---:|
@@ -3226,6 +3245,15 @@ from the command above, in amperes.
 | Gate | 1e-24 | 0 | 1.01e-28 |
 | Source | 1e-17 | 6.78e-20 | 1.36e-20 |
 | Bulk | 1e-100 | 3.49e-105 | 2.79e-104 |
+
+The DC check also grounds the drain on both cards, first with the gate
+driven as above and then with the gate grounded. These points exercise
+`pow(vdsx, DVTP1)` with the card default `DVTP1 = 0` and the smoothed
+intrinsic drain-source bias rounded to zero. At zero drain-source bias,
+ngspice measures gate currents of +2.228296216e-12 A (n-channel, +0.7 V
+gate) and −5.292802891e-13 A (p-channel, −0.7 V gate). All four terminal
+currents pass the same tolerances as the driven-drain case. With all ports
+grounded, both solvers give exactly zero on every terminal of both cards.
 
 ##### The 24-pair grid
 
@@ -3331,20 +3359,14 @@ are lanes of one generated block, each with its own `di` and `si`.
 | Supply | 0.7 V | the same example |
 | Temperature | 25 °C | the cards' `tnom` |
 
-**Starting state.** Both analyses start from the logic state of a low input:
-`out` and the n-channel internal drain at 0.7 V, and the p-channel internal
-drain at 0.699 V. ngspice gets `.nodeset` on `vdd` and `out`. The DC sweep
-continues from each solution to the next point on both sides, and the
-transient starts from its own operating point
-(`TransientAnalysis::with_blocks_and_nodeset`).
-
-A starting state is required on the Rust side. The cards leave `DVTP1 = 0`,
-so the model evaluates `pow(vdsx, 0)`, and `vdsx` rounds to exactly zero
-when the intrinsic |Vds| is below about 1 nV. `pow(0.0, y)` requires a
-positive exponent (LRM Table 4-14), so the generated block returns NaN there,
-as at the all-zero start of a solve. ngspice's compiled model returns finite
-currents at that point. An operating point that needs a solution with
-|Vds| = 0 therefore fails in the engine on these cards.
+**Starting state.** At the DC tolerances below, Newton reaches its
+iteration limit from an all-zero guess at the first input point. The Rust
+DC sweep therefore starts from the low-input state, with `vdd`, `out`,
+both internal drains and the p-channel internal source at 0.7 V.
+The p-channel device starts at exactly zero intrinsic drain-source bias.
+Later DC points continue from the preceding solution. The Rust transient
+converges from the default all-zero guess. Both ngspice analyses run
+without a `.nodeset`.
 
 **DC.** `Vin` runs from 0 to 0.7 V in 12.5 mV steps, 57 points, with
 `reltol = 1e-9`, `abstol = 1e-12` A and `vntol = 1e-10` V on both sides
@@ -3366,9 +3388,9 @@ source's branch current. The rule is
 
 | Analysis | Signal | Absolute | Relative | Largest absolute difference |
 |---|---|---:|---:|---:|
-| DC | `V(out)` | 2e-8 V | 1e-7 | 2.49e-9 V |
-| DC | `I(vdd)` | 2e-12 A | 1e-6 | 5.39e-13 A |
-| Transient | `V(in)` | 1e-10 V | 0 | 2.22e-16 V |
+| DC | `V(out)` | 2e-8 V | 1e-7 | 2.51e-9 V |
+| DC | `I(vdd)` | 2e-12 A | 1e-6 | 3.90e-13 A |
+| Transient | `V(in)` | 1e-10 V | 0 | 1.11e-16 V |
 | Transient | `V(out)` | 2e-5 V | 2e-5 | 6.41e-6 V |
 | Transient | `I(vin)` | 3e-9 A | 1e-4 | 5.86e-10 A |
 | Transient | `I(vdd)` | 3e-9 A | 1e-4 | 6.53e-10 A |
@@ -3413,10 +3435,8 @@ capacitance. At 27 °C the gate starts at 0 V, rises linearly to 0.7 V over
 20–60 ps, holds through 100 ps, falls to 0 V over 100–140 ps and stays
 there through 180 ps. Both solvers start from the operating point and use
 Gear-2 with a 0.25 ps step ceiling, `reltol = 1e-5`, `vntol = 1e-8` V and
-`abstol = 1e-13` A. The switching card sets `DVTP1 = 2` so the first Newton
-evaluation has a defined power derivative at zero drain-source voltage.
-Its coefficient `DVTP0` is zero. The instance and remaining model settings
-come from the n-channel port deck. [Switching deck](../tools/oracle/decks/bsimcmg-switch.sp.in)
+`abstol = 1e-13` A. The instance and model settings come from the n-channel
+port deck, including the model defaults `DVTP0 = DVTP1 = 0`. [Switching deck](../tools/oracle/decks/bsimcmg-switch.sp.in)
 
 The driver compares gate voltage, solved drain voltage and current into
 the gate (`−i(vg)`) at 36 common times from 2.5 through 177.5 ps, spaced

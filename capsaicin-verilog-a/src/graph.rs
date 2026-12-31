@@ -370,7 +370,7 @@ pub enum Domain {
     OpenUnit,
     /// Arguments at least 1 for acosh.
     AtLeastOne,
-    /// Base and exponent pairs accepted by pow.
+    /// Base and exponent pairs accepted by real powers, including `(0, 0)`.
     Power,
 }
 
@@ -798,6 +798,31 @@ impl Graph {
         &self.nodes[id.0]
     }
 
+    /// The value of a node that is a literal, through a conversion of an
+    /// integer literal.
+    pub(crate) fn numeric_literal(&self, id: NodeId) -> Option<f64> {
+        match &self.node(id).kind {
+            NodeKind::Real(x) => Some(*x),
+            NodeKind::Integer(i) => Some(f64::from(*i)),
+            NodeKind::ToReal(a) => match &self.node(*a).kind {
+                NodeKind::Integer(i) => Some(f64::from(*i)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The base and exponent of either spelling of a real power.
+    pub(crate) fn power_operands(&self, id: NodeId) -> Option<(NodeId, NodeId)> {
+        match &self.node(id).kind {
+            NodeKind::Binary(BinaryOp::Power, x, y) if self.node(id).ty == Type::Real => {
+                Some((*x, *y))
+            }
+            NodeKind::Call(Function::Pow, args) => Some((args[0], args[1])),
+            _ => None,
+        }
+    }
+
     /// Every node, in order.
     pub fn nodes(&self) -> &[Node] {
         &self.nodes
@@ -1097,7 +1122,7 @@ impl Graph {
                     }
                 }),
                 _ => match op {
-                    BinaryOp::Power if real(*b) != 0.0 && !in_power_domain(real(*a), real(*b)) => {
+                    BinaryOp::Power if !in_power_domain(real(*a), real(*b)) => {
                         return Err(EvalError::Domain(id));
                     }
                     BinaryOp::Modulo if real(*b) == 0.0 => {
@@ -1233,12 +1258,11 @@ fn decided_logical_value(op: BinaryOp, left: &Value) -> Option<bool> {
     }
 }
 
-/// Whether `x` to the power `y` is defined (LRM Table 4-14): any `y` for a
-/// positive `x`, a positive `y` for zero and an integer `y` for a negative
-/// `x`. The exponentiation operator separately defines `x ** 0` as one.
+/// LRM Table 4-14, extended to accept `pow(0, 0) = 1` as in the ngspice
+/// oracle. Both real power operations use this domain.
 fn in_power_domain(x: f64, y: f64) -> bool {
     if x == 0.0 {
-        y > 0.0
+        y >= 0.0
     } else {
         x > 0.0 || y.fract() == 0.0 || x.is_nan()
     }
@@ -1349,8 +1373,15 @@ impl Evaluation<'_> {
             let value = self.graph.evaluate_node(node, get, inputs, id)?;
             if let Some(direction) = &self.direction {
                 let slope = |id: NodeId| &self.slopes[id.0];
-                let slope =
-                    crate::diff::slope_node(self.graph, &value, get, slope, direction, inputs, id)?;
+                let slope = crate::diff::slope_node(
+                    self.graph,
+                    &value,
+                    |id| self.values[id.0].as_ref(),
+                    slope,
+                    direction,
+                    inputs,
+                    id,
+                )?;
                 self.slopes[id.0] = slope;
             }
             self.values[id.0] = Some(value);

@@ -12,9 +12,8 @@ changed, and why it matters. The format is set out in
   generated block and the real TT cards, and compares its DC transfer curve
   and switching transient with ngspice (#686).
 - `TransientAnalysis::with_blocks_and_nodeset` starts the startup operating
-  point of a circuit with blocks from given node voltages, as `.nodeset`.
-  The ASAP7 cards need it: their generated block cannot be evaluated at zero
-  drain-source voltage (#686).
+  point of a circuit with blocks from given node voltages, as `.nodeset`
+  (#686).
 - SG13G2's non-quasi-static PSP path: `Library::resolve_psp` now binds the
   `pspnqs103va` cards that `rfmode=1` selects, and `tools/oracle/sg13-nqs`
   compares the four MOSFET wrappers and both ESD clamps with ngspice-47 in DC
@@ -251,6 +250,9 @@ changed, and why it matters. The format is set out in
 
 ### Fixed
 
+- Verilog-A `pow(0, 0)` returns 1, with zero slope for a fixed exponent.
+  Generated BSIM-CMG blocks now solve the pinned ASAP7 TT RVT cards at zero
+  drain-source bias (#691).
 - `AcAnalysis::refined` adds one step of iterative refinement to each AC
   solve, off by default. With the non-quasi-static PSP model, small parts of a
   solution, such as the real part of a gate admittance, lose digits without

@@ -2163,9 +2163,100 @@ fn a_nonfinite_ddx_value_or_jacobian_is_an_error() {
     near(jacobian.flows[0].as_ref().unwrap().resistive[0], 4.0 / 9.0);
 }
 
+#[test]
+fn ddx_of_power_uses_the_bound_exponent_slope_at_zero_base() {
+    for expression in ["pow(0.0, k * V(p,n))", "0.0 ** (k * V(p,n))"] {
+        let mut model = module(&format!(
+            "parameter real k = 0.0; analog I(p,n) <+ ddx({expression}, V(p));"
+        ));
+        for voltage in [0.0, 1e-9] {
+            let jacobian = jacobian_at(&mut model, &[voltage], 300.0);
+            assert_eq!(jacobian.point.flows[0], Some(Value::Real(0.0)));
+            assert_eq!(jacobian.flows[0].as_ref().unwrap().resistive, [0.0]);
+        }
+        let parameters = model
+            .parameter_values(300.0, &[Some(Value::Real(1.0))])
+            .unwrap();
+        assert!(matches!(
+            model.operating_point(&Inputs::new(&[0.0], &parameters, 300.0)),
+            Err(EvalError::Domain(_))
+        ));
+        let jacobian = model
+            .jacobian(&Inputs::new(&[1e-9], &parameters, 300.0))
+            .unwrap();
+        assert_eq!(jacobian.point.flows[0], Some(Value::Real(0.0)));
+        assert_eq!(jacobian.flows[0].as_ref().unwrap().resistive, [0.0]);
+    }
+}
+
+#[test]
+fn a_bound_zero_gain_drops_the_singular_exponent_derivative() {
+    for (expression, current) in [
+        ("pow(b, k * sqrt(abs(V(p,n))))", 1.0),
+        ("ddx(pow(b, k * sqrt(abs(V(p,n)))), V(p))", 0.0),
+    ] {
+        let mut model = module(&format!(
+            "parameter real b = 0, k = 0; analog I(p,n) <+ {expression};"
+        ));
+        for voltage in [-1e-9, 0.0, 1e-9] {
+            let jacobian = jacobian_at(&mut model, &[voltage], 300.0);
+            assert_eq!(jacobian.point.flows[0], Some(Value::Real(current)));
+            assert_eq!(jacobian.flows[0].as_ref().unwrap().resistive, [0.0]);
+        }
+    }
+}
+
+#[test]
+fn a_zero_base_power_of_a_square_carries_no_current_through_its_zero() {
+    for expression in [
+        "v * pow(0.0, v*v)",
+        "ddx(v * pow(0.0, v*v), V(p))",
+        "(0.0 ** pow(v, 2)) * v",
+        "ddx((0.0 ** (v ** 2)) * v, V(p))",
+    ] {
+        let mut model = module(&format!(
+            "real v; analog begin v = V(p,n); I(p,n) <+ {expression}; end"
+        ));
+        for voltage in [-1e-9, 0.0, 1e-9] {
+            let jacobian = jacobian_at(&mut model, &[voltage], 300.0);
+            assert_eq!(jacobian.point.flows[0], Some(Value::Real(0.0)));
+            assert_eq!(jacobian.flows[0].as_ref().unwrap().resistive, [0.0]);
+        }
+    }
+}
+
+#[test]
+fn a_nonzero_bound_base_keeps_the_product_rule_at_zero() {
+    let mut model = module(
+        "parameter real b = 2; real v; analog begin v = V(p,n); I(p,n) <+ v * pow(b,v*v); end",
+    );
+    let j = jacobian_at(&mut model, &[0.0], 300.0);
+    assert_eq!(j.point.flows[0], Some(Value::Real(0.0)));
+    assert_eq!(j.flows[0].as_ref().unwrap().resistive, [1.0]);
+}
+
+#[test]
+fn ddx_of_power_keeps_the_curvature_of_a_stationary_exponent() {
+    let mut model = module("analog I(p,n) <+ ddx(pow(2.0, V(p,n) * V(p,n)), V(p));");
+    let jacobian = jacobian_at(&mut model, &[0.0], 300.0);
+    assert_eq!(jacobian.point.flows[0], Some(Value::Real(0.0)));
+    near(
+        jacobian.flows[0].as_ref().unwrap().resistive[0],
+        2.0 * std::f64::consts::LN_2,
+    );
+}
+
+#[test]
+fn a_zero_coefficient_on_another_net_keeps_the_mixed_derivative() {
+    let mut model = four_nets("analog I(a,c) <+ ddx(pow(2.0, V(p,n) * V(a,c)), V(p));");
+    let j = jacobian_at(&mut model, &[0.0, 0.0], 300.0);
+    let a = model.net("a").unwrap();
+    near(j.conductance[a][a], std::f64::consts::LN_2);
+}
+
 /// The conventions of the forward mode at a singular point hold for the
 /// symbolic derivative: a subexpression that reads no voltage input has
-/// derivative zero, `pow` follows LRM Table 4-14, and `abs`, `min` and
+/// derivative zero, `pow` follows the real power operator, and `abs`, `min` and
 /// `max` take the arm the value takes. Tolerance: exact.
 #[test]
 fn a_ddx_keeps_the_conventions_of_the_forward_mode() {
@@ -2184,6 +2275,7 @@ fn a_ddx_keeps_the_conventions_of_the_forward_mode() {
         ("pow(V(p,n), 1.0)", 1.0, 0.0),
         ("V(p,n) ** 0.0", 0.0, 0.0),
         ("V(p,n) ** e", 0.0, 0.0),
+        ("pow(V(p,n), e)", 0.0, 0.0),
     ] {
         let mut model = module(&format!(
             "parameter real e = 0.0; analog I(p,n) <+ ddx({expression}, V(p));"

@@ -54,6 +54,9 @@ pub mod parallel;
 pub mod eager_check;
 pub mod local_check;
 pub mod powerlaw;
+pub mod power_at_origin;
+pub mod zero_power;
+pub mod zero_power_ddx;
 pub mod predicate_check;
 pub mod product;
 pub mod radial;
@@ -382,6 +385,108 @@ fn gmin_stamps_can_cancel_across_branches() {
     block.evaluate(&[0.0, -1e16, 1e16, -1.0], 1.0, &mut out);
     // One ampere from the model; the three shunts contribute +1e16, -1e16 and +1.
     assert_eq!(out.current(0, 0), 2.0);
+}
+
+#[test]
+fn zero_to_zero_has_a_value_and_only_the_fixed_exponent_has_a_slope() {
+    use zero_power::{ZeroPower, ZeroPowerInstance};
+
+    let lanes: [&[f64]; 2] = [&[0.0, 0.0], &[0.0, 0.0]];
+    let mut reference = model("zero_power");
+    let instances = [0, 1].map(|vary: i32| {
+        ZeroPowerInstance::bind(300.0, &[("vary_exponent", vary.into())]).unwrap()
+    });
+    let block = ZeroPower::from_instances(&instances).unwrap();
+    let parameters = [0, 1].map(|vary| {
+        reference
+            .parameter_values(300.0, &[None, Some(Value::Integer(vary))])
+            .unwrap()
+    });
+    for values in &parameters {
+        let point = reference
+            .operating_point(&Inputs::new(&[0.0], values, 300.0))
+            .unwrap();
+        assert_eq!(point.flows, [Some(Value::Real(1.0))]);
+    }
+    compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+    let mut out = Linearized::new(2, 2);
+    block.evaluate(&layout(&lanes), 0.0, &mut out);
+    assert!(out.is_finite(0));
+    assert_eq!(out.current(0, 0), 1.0);
+    assert_eq!(out.conductance(0, 0, 0), 0.0);
+    assert_eq!(out.current(0, 1), 1.0);
+    assert!(out.conductance(0, 0, 1).is_nan());
+    assert!(!out.is_finite(1));
+}
+
+#[test]
+fn zero_base_ddx_uses_bound_exponent_slopes() {
+    use zero_power_ddx::{ZeroPowerDdx, ZeroPowerDdxInstance};
+
+    let lanes: [&[f64]; 4] = [&[0.0, 0.0], &[1e-9, 0.0], &[0.0, 0.0], &[1e-9, 0.0]];
+    let gains = [0.0, 0.0, 1.0, 1.0];
+    let instances =
+        gains.map(|k: f64| ZeroPowerDdxInstance::bind(300.0, &[("k", k.into())]).unwrap());
+    let block = ZeroPowerDdx::from_instances(&instances).unwrap();
+    let mut reference = model("zero_power_ddx");
+    let parameters = gains.map(|k| {
+        reference
+            .parameter_values(300.0, &[Some(Value::Real(k))])
+            .unwrap()
+    });
+    compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+
+    let mut out = Linearized::new(2, lanes.len());
+    block.evaluate(&layout(&lanes), 0.0, &mut out);
+    for lane in [0, 1, 3] {
+        assert!(out.is_finite(lane));
+        assert_eq!(out.current(0, lane), 0.0);
+        assert_eq!(out.conductance(0, 0, lane), 0.0);
+    }
+    assert!(!out.is_finite(2));
+}
+
+#[test]
+fn bound_and_stationary_exponents_give_distinct_device_stamps() {
+    use power_at_origin::{PowerAtOrigin, PowerAtOriginInstance};
+    let mut reference = model("power_at_origin");
+    // At zero bias the bare square exponent varies even though its tangent
+    // vanishes. In the product the zero multiplier removes that jump.
+    let cases = [
+        (0, 0.0, 0.0, Some(1.0)),
+        (1, 0.0, 0.0, Some(0.0)),
+        (0, 1.0, 0.0, None),
+        (1, 1.0, 0.0, None),
+        (2, 0.0, -1e-9, Some(0.0)),
+        (2, 0.0, 0.0, Some(0.0)),
+        (2, 0.0, 1e-9, Some(0.0)),
+        (3, 0.0, 0.0, Some(0.0)),
+        (4, 0.0, 0.0, None),
+        (5, 0.0, 0.0, None),
+        (6, 0.0, 0.0, None),
+        (6, 0.0, 1e-9, Some(0.0)),
+    ];
+    let volts = cases.map(|(_, _, v, _)| [v, 0.0]);
+    let lanes = volts.each_ref().map(|v| v.as_slice());
+    let instances = cases.map(|(mode, k, _, _)| {
+        PowerAtOriginInstance::bind(300.0, &[("mode", mode.into()), ("k", k.into())]).unwrap()
+    });
+    let parameters = cases.map(|(mode, k, _, _)| {
+        reference
+            .parameter_values(300.0, &[None, Some(Value::Real(k)), Some(Value::Integer(mode))])
+            .unwrap()
+    });
+    let block = PowerAtOrigin::from_instances(&instances).unwrap();
+    compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+    let mut out = Linearized::new(2, lanes.len());
+    block.evaluate(&layout(&lanes), 0.0, &mut out);
+    for (lane, (_, _, _, expected)) in cases.into_iter().enumerate() {
+        assert_eq!(out.is_finite(lane), expected.is_some(), "lane {lane}");
+        if let Some(current) = expected {
+            assert_eq!(out.current(0, lane), current);
+            assert_eq!(out.conductance(0, 0, lane), 0.0);
+        }
+    }
 }
 
 #[test]

@@ -1189,7 +1189,6 @@ fn arguments_outside_a_domain_are_errors() {
         "acosh(0.5)",
         "atanh(1.0)",
         "pow(-8.0, 0.5)",
-        "pow(0.0, 0.0)",
         "pow(0.0, -1.0)",
         "0.0 ** (-1.0)",
     ] {
@@ -1205,12 +1204,18 @@ fn arguments_outside_a_domain_are_errors() {
 }
 
 #[test]
-fn zero_base_pow_accepts_positive_exponents_and_power_accepts_zero() {
-    let model = module("analog I(p,n) <+ pow(0.0, 0.5) + (0.0 ** 0.0);");
-    let point = model
-        .operating_point(&Inputs::new(&[], &[], 300.0))
-        .unwrap();
-    assert_eq!(point.flows, [Some(Value::Real(1.0))]);
+fn zero_base_accepts_positive_and_zero_exponents() {
+    for (expression, expected) in [
+        ("pow(0.0, 0.5)", 0.0),
+        ("pow(0.0, 0.0)", 1.0),
+        ("0.0 ** 0.0", 1.0),
+    ] {
+        let model = module(&format!("analog I(p,n) <+ {expression};"));
+        let point = model
+            .operating_point(&Inputs::new(&[], &[], 300.0))
+            .unwrap();
+        assert_eq!(point.flows, [Some(Value::Real(expected))], "{expression}");
+    }
 }
 
 #[test]
