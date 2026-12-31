@@ -401,7 +401,8 @@ and [charge, AC and switching measurements](../../docs/verilog-a.md#bsim-cmg-cha
 ### ASAP7 r1p7 model cards
 
 With `--asap7` the same command verifies the original and adapted TT, FF and
-SS files, binds all 24 cards and compares both TT RVT devices with ngspice.
+SS files, binds all 24 cards and compares both TT RVT devices with ngspice
+at driven and zero drain-source bias, including the all-grounded point.
 It then compares all 24 card and corner pairs over 864 declared cases: DC
 currents and conductances, admittances and charges, with
 [`decks/asap7-ports.sp.in`](decks/asap7-ports.sp.in) and the grid in

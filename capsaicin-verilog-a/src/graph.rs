@@ -370,7 +370,7 @@ pub enum Domain {
     OpenUnit,
     /// Arguments at least 1 for acosh.
     AtLeastOne,
-    /// Base and exponent pairs accepted by pow.
+    /// Base and exponent pairs accepted by real powers, including `(0, 0)`.
     Power,
 }
 
@@ -1097,7 +1097,7 @@ impl Graph {
                     }
                 }),
                 _ => match op {
-                    BinaryOp::Power if real(*b) != 0.0 && !in_power_domain(real(*a), real(*b)) => {
+                    BinaryOp::Power if !in_power_domain(real(*a), real(*b)) => {
                         return Err(EvalError::Domain(id));
                     }
                     BinaryOp::Modulo if real(*b) == 0.0 => {
@@ -1233,12 +1233,11 @@ fn decided_logical_value(op: BinaryOp, left: &Value) -> Option<bool> {
     }
 }
 
-/// Whether `x` to the power `y` is defined (LRM Table 4-14): any `y` for a
-/// positive `x`, a positive `y` for zero and an integer `y` for a negative
-/// `x`. The exponentiation operator separately defines `x ** 0` as one.
+/// LRM Table 4-14, extended to accept `pow(0, 0) = 1` as in the ngspice
+/// oracle. Both real power operations use this domain.
 fn in_power_domain(x: f64, y: f64) -> bool {
     if x == 0.0 {
-        y > 0.0
+        y >= 0.0
     } else {
         x > 0.0 || y.fract() == 0.0 || x.is_nan()
     }

@@ -156,6 +156,18 @@ module powerlaw(p, n);
   analog I(p, n) <+ ddt(1p * pow(exp(-40.0 * V(p, n)), -0.01));
 endmodule
 
+// At zero volts the fixed operand decides whether the slope exists.
+module zero_power(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real fixed = 0.0;
+  parameter integer vary_exponent = 0;
+  analog begin
+    if (vary_exponent) I(p,n) <+ pow(fixed, V(p,n));
+    else I(p,n) <+ pow(V(p,n), fixed);
+  end
+endmodule
+
 module logarithm(p, n);
   inout p, n;
   electrical p, n;

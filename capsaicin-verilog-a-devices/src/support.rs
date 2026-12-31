@@ -5,12 +5,13 @@
 //! marking of a lane whose current or charge is not a number.
 //!
 //! The Verilog-AMS language reference manual, version 2.4.0, is the source
-//! of every convention here ([`docs/sources.md`]): clause 3.4 for the
+//! for these operations ([`docs/sources.md`]): clause 3.4 for the
 //! parameters and their ranges, 4.2.1 for the conversions, 4.3 and its
 //! Tables 4-14 and 4-15 for the functions and their domains, 4.3.1 for the
 //! equivalences of `min`, `max` and `abs` at a discontinuity, 9.15 for `$vt`
-//! and `$simparam`, 9.18 for `$mfactor` and Annex D.2 for its constants. The derivative terms are those of
-//! `capsaicin-verilog-a`'s derivative stage, in plain `f64` arithmetic.
+//! and `$simparam`, 9.18 for `$mfactor` and Annex D.2 for its constants.
+//! The power domain also accepts `pow(0, 0) = 1` as in ngspice. The derivative
+//! terms are those of `capsaicin-verilog-a`'s derivative stage, in `f64` arithmetic.
 //!
 //! [`docs/sources.md`]: https://github.com/2AMLogic/capsaicin/blob/main/docs/sources.md
 

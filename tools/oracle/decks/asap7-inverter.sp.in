@@ -9,8 +9,6 @@ vin in 0 @DRIVE@
 Nmn out in 0 0 nmos_rvt l=@L@ nfin=@NFIN@
 Nmp out in vdd vdd pmos_rvt l=@L@ nfin=@NFIN@
 @LOAD@
-* The starting state of a low input, as on the Rust side.
-.nodeset v(vdd)=@VDD@ v(out)=@VDD@
 .temp @TEMP@
 .options @OPTIONS@
 .control

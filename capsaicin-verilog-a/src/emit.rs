@@ -1825,12 +1825,17 @@ impl Emitter<'_> {
                         return Err(self.ddt_decides_an_error(&node.site));
                     }
                     let x = args[0];
-                    let y = args.get(1).map(|arg| format!("f64::from({arg})")).unwrap_or_else(|| "0.0".into());
-                    errors.push(format!("support::Domain::{domain:?}.excludes(f64::from({x}), {y})"));
+                    let y = args
+                        .get(1)
+                        .map(|arg| format!("f64::from({arg})"))
+                        .unwrap_or_else(|| "0.0".into());
+                    errors.push(format!(
+                        "support::Domain::{domain:?}.excludes(f64::from({x}), {y})"
+                    ));
                 }
             }
             NodeKind::Binary(BinaryOp::Power, x, y) => errors.push(format!(
-                "f64::from({y}) != 0.0 && support::Domain::Power.excludes(f64::from({x}), f64::from({y}))"
+                "support::Domain::Power.excludes(f64::from({x}), f64::from({y}))"
             )),
             NodeKind::ToInteger(x) if matches!(context, Context::Bind(_)) => errors.push(format!(
                 "!(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&{x}.round())"

@@ -718,35 +718,36 @@ def compare_asap7(work, exe, keep):
             subprocess.run(args, check=True)
             continue
         bias = "0.7" if kind == "nmos" else "-0.7"
-        run = work / f"{corner}_{model}"
-        point = f"ASAP7 {corner} {model}"
-        deck = template
-        for key, value in {
-            "CARDS": adapted / f"7nm_{corner}.pm",
-            "MODEL": model,
-            "VD": bias,
-            "VG": bias,
-            "L": length,
-            "NFIN": fins,
-            "TEMP": temp,
-        }.items():
-            deck = deck.replace(f"@{key}@", str(value))
-        log = oracle(ngspice, run, deck, point)
-        asap7.check_diagnostics(log, model)
-        rows = oracle_table(run, "currents.txt", ["scale", *PORTS])
-        if len(rows) != 1:
-            raise ValueError(f"{point}: expected one DC result, got {len(rows)}")
-        got = block_values(point, output(*args, bias, bias))
-        if set(got) != {f"I{port}" for port in PORTS}:
-            raise ValueError(f"{point}: expected Id Ig Is Ib, got {sorted(got)}")
-        deltas = []
-        for port, branch, floor in zip(
-            PORTS, rows[0][1:], [1e-17, 1e-24, 1e-17, 1e-100]
-        ):
-            # The source branches point out of the device.
-            delta = residual(f"{point} I{port}", got[f"I{port}"], -branch, floor, 1e-7)
-            deltas.append(f"I{port} {delta:.3g}")
-        print(f"{point} |delta| (A): {', '.join(deltas)}")
+        for vd, vg in [(bias, bias), ("0", bias), ("0", "0")]:
+            run = work / f"{corner}_{model}_{vd}_{vg}"
+            point = f"ASAP7 {corner} {model} Vd={vd} Vg={vg}"
+            deck = template
+            for key, value in {
+                "CARDS": adapted / f"7nm_{corner}.pm",
+                "MODEL": model,
+                "VD": vd,
+                "VG": vg,
+                "L": length,
+                "NFIN": fins,
+                "TEMP": temp,
+            }.items():
+                deck = deck.replace(f"@{key}@", str(value))
+            log = oracle(ngspice, run, deck, point)
+            asap7.check_diagnostics(log, model)
+            rows = oracle_table(run, "currents.txt", ["scale", *PORTS])
+            if len(rows) != 1:
+                raise ValueError(f"{point}: expected one DC result, got {len(rows)}")
+            got = block_values(point, output(*args, vd, vg))
+            if set(got) != {f"I{port}" for port in PORTS}:
+                raise ValueError(f"{point}: expected Id Ig Is Ib, got {sorted(got)}")
+            deltas = []
+            for port, branch, floor in zip(
+                PORTS, rows[0][1:], [1e-17, 1e-24, 1e-17, 1e-100]
+            ):
+                # The source branches point out of the device.
+                delta = residual(f"{point} I{port}", got[f"I{port}"], -branch, floor, 1e-7)
+                deltas.append(f"I{port} {delta:.3g}")
+            print(f"{point} |delta| (A): {', '.join(deltas)}")
     if len(set(bound)) != 24:
         raise ValueError(f"expected 24 distinct ASAP7 corner/card pairs, ran {bound}")
     for corner, models in itertools.groupby(bound, key=lambda pair: pair[0]):

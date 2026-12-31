@@ -54,6 +54,7 @@ pub mod parallel;
 pub mod eager_check;
 pub mod local_check;
 pub mod powerlaw;
+pub mod zero_power;
 pub mod predicate_check;
 pub mod product;
 pub mod radial;
@@ -382,6 +383,38 @@ fn gmin_stamps_can_cancel_across_branches() {
     block.evaluate(&[0.0, -1e16, 1e16, -1.0], 1.0, &mut out);
     // One ampere from the model; the three shunts contribute +1e16, -1e16 and +1.
     assert_eq!(out.current(0, 0), 2.0);
+}
+
+#[test]
+fn zero_to_zero_has_a_value_and_only_the_fixed_exponent_has_a_slope() {
+    use zero_power::{ZeroPower, ZeroPowerInstance};
+
+    let lanes: [&[f64]; 2] = [&[0.0, 0.0], &[0.0, 0.0]];
+    let mut reference = model("zero_power");
+    let instances = [0, 1].map(|vary: i32| {
+        ZeroPowerInstance::bind(300.0, &[("vary_exponent", vary.into())]).unwrap()
+    });
+    let block = ZeroPower::from_instances(&instances).unwrap();
+    let parameters = [0, 1].map(|vary| {
+        reference
+            .parameter_values(300.0, &[None, Some(Value::Integer(vary))])
+            .unwrap()
+    });
+    for values in &parameters {
+        let point = reference
+            .operating_point(&Inputs::new(&[0.0], values, 300.0))
+            .unwrap();
+        assert_eq!(point.flows, [Some(Value::Real(1.0))]);
+    }
+    compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+    let mut out = Linearized::new(2, 2);
+    block.evaluate(&layout(&lanes), 0.0, &mut out);
+    assert!(out.is_finite(0));
+    assert_eq!(out.current(0, 0), 1.0);
+    assert_eq!(out.conductance(0, 0, 0), 0.0);
+    assert_eq!(out.current(0, 1), 1.0);
+    assert!(out.conductance(0, 0, 1).is_nan());
+    assert!(!out.is_finite(1));
 }
 
 #[test]

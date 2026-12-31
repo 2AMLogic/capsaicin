@@ -131,6 +131,7 @@ fn execute_freshly_emitted_devices() {
         ("normalized", "normalized"),
         ("product", "product"),
         ("powerlaw", "powerlaw"),
+        ("zero_power", "zero_power"),
         ("logarithm", "logarithm"),
         ("bypass", "bypass"),
         ("switch_back", "switch_back"),

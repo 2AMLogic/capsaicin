@@ -2165,7 +2165,7 @@ fn a_nonfinite_ddx_value_or_jacobian_is_an_error() {
 
 /// The conventions of the forward mode at a singular point hold for the
 /// symbolic derivative: a subexpression that reads no voltage input has
-/// derivative zero, `pow` follows LRM Table 4-14, and `abs`, `min` and
+/// derivative zero, `pow` follows the real power operator, and `abs`, `min` and
 /// `max` take the arm the value takes. Tolerance: exact.
 #[test]
 fn a_ddx_keeps_the_conventions_of_the_forward_mode() {
@@ -2184,6 +2184,7 @@ fn a_ddx_keeps_the_conventions_of_the_forward_mode() {
         ("pow(V(p,n), 1.0)", 1.0, 0.0),
         ("V(p,n) ** 0.0", 0.0, 0.0),
         ("V(p,n) ** e", 0.0, 0.0),
+        ("pow(V(p,n), e)", 0.0, 0.0),
     ] {
         let mut model = module(&format!(
             "parameter real e = 0.0; analog I(p,n) <+ ddx({expression}, V(p));"
