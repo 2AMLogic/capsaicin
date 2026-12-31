@@ -109,7 +109,7 @@ changed, and why it matters. The format is set out in
   self-heating, varactor admittance and ramp current (#588).
 - `tools/oracle/sg13-passives` compares the complete SG13G2 varactor with
   ngspice, including its terminal wiring, leakage, gate admittance and loaded
-  ramp response (#669).
+  ramp response (#677).
 - `tools/oracle/psp-matrix` records terminal currents, conductances and
   capacitances at 480 PSP operating points. `tools/oracle/psp-device`
   compares the generated block with those measurements (#576).
