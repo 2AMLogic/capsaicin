@@ -10,7 +10,7 @@ changed, and why it matters. The format is set out in
 
 - `tools/oracle/sg13-hbt` checks the nominal SG13G2 HBT's forward storage
   and charge derivatives, and compares its current gain, fT and switching
-  waveform with both ngspice VBIC references at 27 and 75 °C (#667).
+  waveform with both ngspice VBIC references at 27 and 75 °C (#685).
 - `tools/oracle/sg13-psp` compares SG13G2's quasi-static PSP library devices
   (the four MOSFETs, both ESD clamps and both MOS capacitors) with ngspice-47
   in terminal currents, conductances and capacitances, and an LV inverter in
