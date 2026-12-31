@@ -2075,27 +2075,50 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         if self.solved.is_empty() {
             return Ok(());
         }
-        let values = self.matrix.values();
-        let rhs = self.matrix.rhs_values();
-        // Check before factorization so a NaN cannot look singular.
-        check_finite(values, time)?;
-        check_finite(rhs, time)?;
-        let symbolic = &self.symbolic;
-        let factors = match &mut self.numeric {
-            Some(factors) => {
-                if S::refactor(symbolic, factors, values).is_err() || S::needs_new_pivots(factors) {
-                    if let Err(error) = S::repivot(symbolic, factors, values) {
-                        self.numeric = None;
-                        return Err(factor_error(error, time));
-                    }
-                }
-                factors
-            }
-            empty => empty.insert(S::factor(symbolic, values).map_err(|e| factor_error(e, time))?),
-        };
-        S::solve(factors, rhs, &mut self.solved);
-        check_finite(&self.solved, time)
+        solve_sparse::<S>(
+            &self.symbolic,
+            &mut self.numeric,
+            self.matrix.values(),
+            self.matrix.rhs_values(),
+            &mut self.solved,
+        )
+        .map_err(|error| match error {
+            SparseSolveError::NotFinite => TranError::NotFinite { time },
+            SparseSolveError::Factor(error) => factor_error(error, time),
+        })
     }
+}
+
+enum SparseSolveError {
+    NotFinite,
+    Factor(FactorizeError),
+}
+
+/// Solves a newly stamped system, reusing its factors while the pivots hold.
+fn solve_sparse<S: SparseLu<Value = f64>>(
+    symbolic: &S::Symbolic,
+    numeric: &mut Option<S::Numeric>,
+    values: &[f64],
+    rhs: &[f64],
+    out: &mut [f64],
+) -> Result<(), SparseSolveError> {
+    // Check before factorization so a NaN cannot look singular.
+    check_finite(values, SparseSolveError::NotFinite)?;
+    check_finite(rhs, SparseSolveError::NotFinite)?;
+    let factors = match numeric {
+        Some(factors) => {
+            if S::refactor(symbolic, factors, values).is_err() || S::needs_new_pivots(factors) {
+                if let Err(error) = S::repivot(symbolic, factors, values) {
+                    *numeric = None;
+                    return Err(SparseSolveError::Factor(error));
+                }
+            }
+            factors
+        }
+        empty => empty.insert(S::factor(symbolic, values).map_err(SparseSolveError::Factor)?),
+    };
+    S::solve(factors, rhs, out);
+    check_finite(out, SparseSolveError::NotFinite)
 }
 
 fn factor_error(error: FactorizeError, time: f64) -> TranError {
@@ -2105,11 +2128,11 @@ fn factor_error(error: FactorizeError, time: f64) -> TranError {
     }
 }
 
-fn check_finite(values: &[f64], time: f64) -> Result<(), TranError> {
+fn check_finite<E>(values: &[f64], error: E) -> Result<(), E> {
     if values.iter().all(|v| v.is_finite()) {
         Ok(())
     } else {
-        Err(TranError::NotFinite { time })
+        Err(error)
     }
 }
 
@@ -2162,7 +2185,7 @@ impl<S: SparseLu<Value = f64>> Clamped<S> {
         let numeric = if dimension == 0 {
             None
         } else {
-            check_finite(&values, time)?;
+            check_finite(&values, TranError::NotFinite { time })?;
             Some(S::factor(&symbolic, &values).map_err(|e| factor_error(e, time))?)
         };
         let mut clamped = Self {
@@ -2181,9 +2204,9 @@ impl<S: SparseLu<Value = f64>> Clamped<S> {
         let Some(factors) = &mut self.numeric else {
             return Ok(());
         };
-        check_finite(&self.rhs, time)?;
+        check_finite(&self.rhs, TranError::NotFinite { time })?;
         S::solve(factors, &self.rhs, &mut self.out);
-        check_finite(&self.out, time)
+        check_finite(&self.out, TranError::NotFinite { time })
     }
 }
 
