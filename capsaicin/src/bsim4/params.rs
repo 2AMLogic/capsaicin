@@ -281,9 +281,6 @@ macro_rules! geometry_scaled {
         }
 
         impl Geometry {
-            /// The parameters whose geometry scaling is not supported.
-            pub const UNHELD: [&'static str; 0] = [];
-
             /// The `[l, w, p]` terms of the parameter the card spells
             /// `name`, matched case-insensitively.
             pub fn term(&self, name: &str) -> Option<[f64; 3]> {
@@ -293,14 +290,6 @@ macro_rules! geometry_scaled {
                     }
                 )*
                 None
-            }
-
-            /// The first unheld parameter with a nonzero term, as the card
-            /// spells it.
-            pub fn unheld(&self) -> Option<&'static str> {
-                Self::UNHELD
-                    .into_iter()
-                    .find(|name| self.term(name).is_some_and(|terms| terms != [0.0; 3]))
             }
         }
 
@@ -1587,9 +1576,6 @@ mod tests {
         assert_eq!(p.geometry.term("AT"), Some([0.0, 0.0, 3.0]));
         assert_eq!(p.geometry.term("at_"), None);
         assert_eq!(p.geometry.term("toxe"), None);
-        let no_unheld_terms: &[&str] = &[];
-        assert_eq!(Geometry::UNHELD.as_slice(), no_unheld_terms);
-        assert_eq!(p.geometry.unheld(), None);
     }
 
     #[test]
