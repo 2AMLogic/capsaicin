@@ -8,6 +8,10 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- `capsaicin_modelcard::Library::resolve_psp` binds IHP SG13G2's nominal LV
+  and HV MOSFET wrappers to the inputs of a PSP device, checked against
+  ngspice-47 by `tools/oracle/sg13-mos`. The reader now evaluates `.if`
+  blocks inside subcircuits (#660).
 - The BSIM-CMG oracle check now compares terminal currents, DC conductances
   and AC admittances with ngspice across 864 operating points on all 24
   ASAP7 card/corner pairs. It checks charge conservation and all 36 charge

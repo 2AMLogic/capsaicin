@@ -114,7 +114,8 @@ installs the models on every run because they take under a minute to compile.
 Then it installs the toolchain and runs `tools/oracle/psp-device --check`
 ([below](#the-psp-block)), once the oracle has confirmed the expected file
 the block is held to. The same job runs the [BSIM-CMG comparison](#the-bsim-cmg-block),
-`tools/oracle/mom-device --check` and `tools/oracle/sg13-passives`. `capsaicin/tests/ci_workflow.rs` holds
+`tools/oracle/mom-device --check`, `tools/oracle/sg13-passives` and
+`tools/oracle/sg13-mos`. `capsaicin/tests/ci_workflow.rs` holds
 the job to the order of those steps and to the cache it shares.
 
 [`.github/workflows/netlist.yml`](../../.github/workflows/netlist.yml) and
@@ -471,6 +472,66 @@ The maximum resistor conductance error was 5.56e-17 S (allowance 1e-14 S
 plus 1e-9 relative). The maximum MOSVAR ramp error was 1.64e-10 A
 (1e-12 A plus 5e-4 relative). The full results table includes the AC
 components and capacitance. [Measured errors and tolerances](../../docs/verilog-a.md#r3_cmc-and-mosvar).
+
+## SG13G2 MOSFET wrappers
+
+Run `tools/oracle/sg13-mos` from the repository root, with the same
+requirements as `sg13-passives`, whose source pinning it reuses. It starts
+from the unmodified `mos_tt` sections of `cornerMOSlv.lib` and
+`cornerMOShv.lib` at `PSP_REF`, binds `sg13_lv_nmos`, `sg13_lv_pmos`,
+`sg13_hv_nmos` and `sg13_hv_pmos` through `capsaicin-modelcard`
+(`Library::resolve_psp`) to the PSP block generated from the same revision,
+and compares each with live ngspice running the PSP model `osdi` compiles.
+`--pdk PATH` is as above.
+
+One geometry and one bias per wrapper, at 27 °C and `rfmode=0` (voltages in
+volts, drain, gate, source, bulk):
+
+| Wrapper | Instance | Bias | `mult` |
+|---|---|---|---:|
+| `sg13_lv_nmos` | `w=1u l=0.13u ng=3 m=3` | 1.2, 0.9, 0.1, -0.2 | 3 |
+| `sg13_lv_pmos` | `w=2u l=0.13u ng=2` | 0.1, 0.2, 1.3, 1.5 | 1 |
+| `sg13_hv_nmos` | `w=2u l=0.45u` | 3.0, 1.8, 0.2, -0.3 | 1 |
+| `sg13_hv_pmos` | `w=2u l=0.4u m=2` | 0.3, 1.0, 3.0, 3.3 | 2 |
+
+The `sg13_lv_nmos` case runs a second time with its `mos_tt` section under
+`.option scale=0.5`, which ngspice does not apply to a compiled model's
+dimensions. A run without all four wrappers fails.
+
+A wrapper of the script's own, with no formal `m`, checks `$mfactor` and the
+currents with a multiplier on the call, on the `N` line, and on both: ngspice
+takes only the line's (`m` or `_mfactor`, the one written last). The values
+the generated device holds are what is compared with the queries, and the run
+withholds one argument, `CFRW` of `sg13_lv_nmos`, to see that fail.
+
+More wrappers of the script's own are held to ngspice: an `.if` on a
+`temper` parameter, a W left to the card, and W, L and `type` left to PSP
+must give the same dimensions and currents; an `.if` on `temper` without
+such a parameter, `type` or `vfbo` on the `N` line, and a second `N` line on
+a missing model must be refused by both. capsaicin's list of PSP's instance
+parameters is compared with the model's `devhelp`.
+
+Compared, and the tolerances:
+
+- the selected model's expanded name, its type, its `type` (polarity) and
+  the nodes of the four terminals, exactly;
+- the names of the card's and the `N` line's parameters, exactly (the card's
+  also against a reading of the parameter file that does not use
+  capsaicin), and each effective value by `print` query, within a relative
+  1e-12. `level = 103.6` is an integer parameter of the model, which ngspice
+  reports rounded;
+- the multiplier: the wrappers declare `m` and pass it on as PSP's `mult`,
+  so `$mfactor` is 1 on both sides;
+- the four DC currents into the terminals, within 1e-15 A plus a relative
+  1e-9.
+
+A card or line parameter the model does not declare, and an instance
+parameter the exercised branch does not read, each fail the run. So do a
+missing value, a current moved by 100 tolerances passing the comparison, and
+a `.lib mos_nope` section or `rfmode=1` that is not refused with its
+diagnostic. There is no committed table: each run compares with a live
+ngspice. Wider geometry, bias and temperature coverage, and circuits, are
+not part of this check. The x86-64 `models` job runs it.
 
 ## SG13G2 HBT block
 

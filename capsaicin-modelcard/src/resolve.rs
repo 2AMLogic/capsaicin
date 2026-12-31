@@ -59,11 +59,12 @@
 //! instance, so it looks below that instance alone.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use capsaicin_netlist::expr::normalize_param_name;
 
-use crate::ast::{Element, Param, ParamValue};
+use crate::ast::{Arm, Element, Param, ParamValue};
 use crate::error::{Error, Location};
 use crate::expr::{Expr, Scope as ExprScope, Value};
 use crate::library::{Family, Library, Resolved, ScopeData, ScopeId, SharedCard};
@@ -109,6 +110,13 @@ const NOMINAL_TEMPERATURE: f64 = 27.0;
 const SCALED_BY_LENGTH: [&str; 5] = ["l", "w", "sa", "sb", "sd"];
 const SCALED_BY_AREA: [&str; 2] = ["ad", "as"];
 const SCALED_BY_PERIMETER: [&str; 2] = ["pd", "ps"];
+
+/// PSP103's `L` and `W` when neither the `N` line nor its card gives one, in
+/// metres: what ngspice-47 reports (`tools/oracle/sg13-mos`).
+const PSP_DEFAULT_DIMENSION: f64 = 10e-6;
+
+/// Names of the instance's parameters that a value depends on.
+type Inputs = BTreeSet<Box<str>>;
 
 /// Whether an [`Instance`] names a subcircuit or a model family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -476,11 +484,13 @@ impl ResolvedInstance {
         if self.calls.is_empty() && self.mos.is_empty() {
             return top.to_owned();
         }
-        let mut name = String::from("m.");
-        name.push_str(top);
+        // The device's type letter: `m`, or `n` for a compiled model.
+        let letter = self.mos.chars().next().unwrap_or('m');
+        let mut name = format!("{letter}.{top}");
         for (index, call) in self.calls.iter().enumerate() {
             if self.local_calls.get(index) == Some(&true) {
-                name.push_str(".m");
+                name.push('.');
+                name.push(letter);
             }
             name.push('.');
             name.push_str(call);
@@ -518,6 +528,7 @@ impl ResolvedInstance {
 
 pub(crate) fn resolve(lib: &Library, instance: &Instance) -> Result<ResolvedInstance, Error> {
     resolve_instances(lib, instance, true, &[])?
+        .0
         .into_iter()
         .next()
         .ok_or_else(|| Error::new(format!("subcircuit `{}` holds no MOSFET", instance.name)))
@@ -528,7 +539,18 @@ pub(crate) fn resolve_each(
     instance: &Instance,
     open_diodes: &[(ScopeId, &str)],
 ) -> Result<Vec<ResolvedInstance>, Error> {
-    resolve_instances(lib, instance, false, open_diodes)
+    Ok(resolve_instances(lib, instance, false, open_diodes)?.0)
+}
+
+/// As [`resolve_each`], with the names of the instance's parameters that
+/// were read: by the `.if` conditions evaluated on the way, and by the
+/// lines, cards and bin bounds of the MOSFETs found, through the arguments
+/// and defaults that carry a parameter to them.
+pub(crate) fn resolve_reads(
+    lib: &Library,
+    instance: &Instance,
+) -> Result<(Vec<ResolvedInstance>, BTreeSet<Box<str>>), Error> {
+    resolve_instances(lib, instance, false, &[])
 }
 
 fn resolve_instances(
@@ -536,8 +558,9 @@ fn resolve_instances(
     instance: &Instance,
     first_only: bool,
     open_diodes: &[(ScopeId, &str)],
-) -> Result<Vec<ResolvedInstance>, Error> {
+) -> Result<(Vec<ResolvedInstance>, Inputs), Error> {
     let name = instance.name.to_ascii_lowercase();
+    let mut read = Inputs::new();
     let passed: Vec<Passed> = instance
         .params
         .iter()
@@ -545,6 +568,7 @@ fn resolve_instances(
             name: normalize_param_name(n).into_boxed_str(),
             value: (*v, None),
             literal: true,
+            inputs: Inputs::from([normalize_param_name(n).into_boxed_str()]),
         })
         .collect();
     let nowhere = Location::default();
@@ -569,14 +593,21 @@ fn resolve_instances(
                 multiplier: None,
                 dropped: None,
                 takers: &takers,
+                multiplier_inputs: Inputs::new(),
+                dropped_inputs: Inputs::new(),
+                read: Inputs::new(),
+                drawn: Cell::new(false),
             };
             let found = walk.subckt(id, &passed)?;
             if found.is_empty() {
                 return Err(Error::new(format!("subcircuit `{name}` holds no MOSFET")));
             }
+            read = walk.read;
+            let drawn = walk.drawn.get();
             found
                 .into_iter()
                 .map(|mut found| {
+                    found.instance.statistical |= drawn;
                     found.instance.series = found.paths.map(|path| path.map(|p| p.series));
                     found.instance
                 })
@@ -602,6 +633,7 @@ fn resolve_instances(
                     who: "the MOSFET line",
                     multiplier: None,
                     sizes_literal: true,
+                    compiled: false,
                 },
                 &bindings,
                 &bindings,
@@ -617,7 +649,7 @@ fn resolve_instances(
     for resolved in &mut found {
         resolved.device = name.clone();
     }
-    Ok(found)
+    Ok((found, read))
 }
 
 /// A parameter bound for a subcircuit call: its value, and whether it was
@@ -628,6 +660,7 @@ struct Passed {
     name: Box<str>,
     value: Resolved,
     literal: bool,
+    inputs: Inputs,
 }
 
 /// Wiring to the current scope's port. Sharing a port is harmless as long
@@ -664,6 +697,14 @@ struct Walk<'a> {
     /// The subcircuits that a call below the instance gives a multiplier
     /// ([`multiplier_takers`]).
     takers: &'a HashSet<ScopeId>,
+    /// What `multiplier` and `dropped` depend on.
+    multiplier_inputs: Inputs,
+    dropped_inputs: Inputs,
+    /// The instance's parameters read so far ([`resolve_reads`]).
+    read: Inputs,
+    /// Some `.if` condition evaluated so far reads a statistical draw, so
+    /// the elements selected may differ from one draw to the next.
+    drawn: Cell<bool>,
 }
 
 impl<'a> Walk<'a> {
@@ -688,9 +729,20 @@ impl<'a> Walk<'a> {
             )));
         }
         let declares_m = declares(scope, "m");
+        let passed_m = passed.iter().find(|p| &*p.name == "m").cloned();
         let (call_m, passed) = split_multiplier(passed, declares_m);
         let outer = self.multiplier;
+        let outer_inputs = self.multiplier_inputs.clone();
         if let Some(m) = call_m {
+            // In ngspice's default mode the outer multiplier alone counts.
+            if outer.is_none() {
+                self.multiplier_inputs.clear();
+            }
+            if outer.is_none() || lib.bin_rule() == BinRule::Hspice {
+                if let Some(own) = passed_m {
+                    self.multiplier_inputs.extend(own.inputs);
+                }
+            }
             self.multiplier = Some(match outer {
                 Some(outer) => combine(lib.bin_rule(), outer, m),
                 None => m,
@@ -701,11 +753,13 @@ impl<'a> Walk<'a> {
             // ngspice passes the multiplier in as a parameter `m`.
             self.multiplier = None;
             self.dropped = Some(m);
+            self.dropped_inputs = std::mem::take(&mut self.multiplier_inputs);
         }
         let wrapper_len = self.wrapper.len();
         let found = self.subckt_body(id, &passed);
         self.wrapper.truncate(wrapper_len);
         self.multiplier = outer;
+        self.multiplier_inputs = outer_inputs;
         self.dropped = None;
         found
     }
@@ -730,14 +784,22 @@ impl<'a> Walk<'a> {
                 .at(header()));
             }
         }
+        if let Some(location) = &scope.conditional_definition {
+            return Err(Error::new(format!(
+                "subcircuit `{}` defines a parameter, model or subcircuit inside `.if`, which is not supported",
+                scope.name
+            ))
+            .at(location.clone()));
+        }
         let multiplier = declares(scope, "m")
             .then(|| self.multiplier.take())
-            .flatten();
+            .flatten()
+            .map(|m| (m, self.multiplier_inputs.clone()));
         let mut bindings = self.bindings().enter(scope, passed, multiplier)?;
         // The multiplier a call without `m` does not take is a parameter
         // `m` in the subcircuit it lands in.
         if let Some(m) = self.dropped.take() {
-            bindings.bind("m", m, None);
+            bindings.bind("m", m, None, std::mem::take(&mut self.dropped_inputs));
         }
         // A call without `m` cannot pass this subcircuit's multiplier on
         // to one that declares no parameter: ngspice refuses the deck,
@@ -768,9 +830,28 @@ impl<'a> Walk<'a> {
         self.scopes.push((id, bindings));
         let mut found = Vec::new();
         for element in &scope.elements {
+            let mut read = Inputs::new();
+            let taken = active(element, self.bindings(), &mut read, &self.drawn)?;
+            self.read.extend(read);
+            if !taken {
+                continue;
+            }
             match element.kind() {
-                'm' => found.push(self.mosfet(id, element, passed)?),
+                kind @ ('m' | 'n') if kind == 'm' || lib.is_psp(id, element) => {
+                    let mosfet = self.mosfet(id, element, passed)?;
+                    let read = self.mosfet_reads(element, &mosfet.instance);
+                    self.read.extend(read);
+                    found.push(mosfet);
+                }
                 'x' => found.extend(self.call(id, element)?),
+                'n' if lib.is_undefined_model(id, element) => {
+                    return Err(Error::new(format!(
+                        "`{}`: unable to find definition of model `{}`",
+                        element.name,
+                        element.target.as_deref().unwrap_or_default()
+                    ))
+                    .at(element.location.clone()))
+                }
                 _ => self
                     .wrapper
                     .push(format!("{}:{}", element.kind(), element.name).into()),
@@ -811,7 +892,11 @@ impl<'a> Walk<'a> {
             return Ok(None);
         };
         let scope = self.lib.scope(callee);
-        if element.nodes.len() != scope.ports.len() || carries(element, "m") {
+        // A conditional body is not followed as a link.
+        if scope.elements.iter().any(|e| !e.guard.is_empty())
+            || element.nodes.len() != scope.ports.len()
+            || carries(element, "m")
+        {
             return Ok(None);
         }
         let port = |node: &str| {
@@ -875,6 +960,7 @@ impl<'a> Walk<'a> {
                     name: param.name.clone(),
                     value: param.value.eval_pair(bindings, &param.location)?,
                     literal: matches!(param.value, ParamValue::Num(_)),
+                    inputs: Inputs::new(),
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?;
@@ -887,14 +973,16 @@ impl<'a> Walk<'a> {
         let mut inner = bindings.enter(
             scope,
             &passed,
-            if declared_m { self.multiplier } else { None },
+            self.multiplier
+                .filter(|_| declared_m)
+                .map(|m| (m, Inputs::new())),
         )?;
         let mut call_m = None;
         if !declared_m {
             if taker {
                 call_m = self.multiplier.map(|(nominal, _)| nominal);
             } else if let Some(m) = self.multiplier {
-                inner.bind("m", m, None);
+                inner.bind("m", m, None, Inputs::new());
             }
         }
         let terminal = terminal.map(|_| scope.ports[side].as_ref());
@@ -963,6 +1051,8 @@ impl<'a> Walk<'a> {
         let scope = self.lib.scope(id);
         scope.elements.iter().all(|element| match element.kind() {
             'm' => false,
+            // One whose model is missing is walked, to be reported.
+            'n' => !self.lib.is_psp(id, element) && !self.lib.is_undefined_model(id, element),
             'x' => element
                 .target
                 .as_deref()
@@ -1013,6 +1103,7 @@ impl<'a> Walk<'a> {
                 name: param.name.clone(),
                 value: param.value.eval_pair(self.bindings(), &param.location)?,
                 literal: matches!(param.value, ParamValue::Num(_)),
+                inputs: self.bindings().inputs_of(&param.value),
             });
         }
         self.calls.push(element.name.clone());
@@ -1130,6 +1221,12 @@ impl<'a> Walk<'a> {
         at_terminal: bool,
     ) -> Result<Option<PortPath>, Error> {
         let scope = self.lib.scope(id);
+        let mut elements = Vec::with_capacity(scope.elements.len());
+        for element in &scope.elements {
+            if active(element, bindings, &mut Inputs::new(), &self.drawn)? {
+                elements.push(element);
+            }
+        }
         let mut resistors: Vec<SeriesResistor> = Vec::new();
         let mut current = node;
         let mut from = start;
@@ -1147,7 +1244,7 @@ impl<'a> Walk<'a> {
                 .filter(|n| n.eq_ignore_ascii_case(current))
                 .count()
                 > 1;
-            let mut neighbors = scope.elements.iter().filter_map(|element| {
+            let mut neighbors = elements.iter().copied().filter_map(|element| {
                 if std::ptr::eq(element, from)
                     || element.kind() == 'c'
                     || self.is_open_diode(id, element)
@@ -1213,6 +1310,51 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// The instance's parameters that the MOSFET just resolved from
+    /// `element` reads: through its line, the multiplier of the calls
+    /// around it, its card and the bounds of the bins it was picked from.
+    fn mosfet_reads(&self, element: &Element, mosfet: &ResolvedInstance) -> Inputs {
+        let bindings = self.bindings();
+        let mut read = Inputs::new();
+        let compiled = element.kind() == 'n';
+        let multiplied = self.multiplier.is_some() && !compiled;
+        let last_m = element
+            .params
+            .iter()
+            .rposition(|p| is_multiplier(&p.name, compiled));
+        for (at, param) in element.params.iter().enumerate() {
+            if is_multiplier(&param.name, compiled) && Some(at) != last_m {
+                continue;
+            }
+            // The line's own `m` gives way to the calls' in the default mode.
+            if &*param.name == "m" && multiplied && self.lib.bin_rule() == BinRule::Ngspice {
+                continue;
+            }
+            read.extend(bindings.inputs_of(&param.value));
+        }
+        if multiplied {
+            read.extend(self.multiplier_inputs.iter().cloned());
+        }
+        let Some((owner, model_bindings)) = mosfet.model_scope.and_then(|at| self.scopes.get(at))
+        else {
+            return read;
+        };
+        let scope = self.lib.scope(*owner);
+        for param in &scope.models[mosfet.bin.as_str()].params {
+            read.extend(model_bindings.inputs_of(&param.value));
+        }
+        if let Some(family) = scope.families.get(mosfet.family.as_str()) {
+            for card in family.bins.iter().map(|name| &scope.models[name]) {
+                for bound in ["lmin", "lmax", "wmin", "wmax"] {
+                    if let Some(value) = card.param(bound) {
+                        read.extend(model_bindings.inputs_of(value));
+                    }
+                }
+            }
+        }
+        read
+    }
+
     fn mosfet(
         &'a self,
         id: ScopeId,
@@ -1230,6 +1372,13 @@ impl<'a> Walk<'a> {
             Error::new(format!("`{target}` is not a model family in this library"))
                 .at(element.location.clone())
         })?;
+        if element.kind() == 'm' && self.lib.is_psp_model(id, target) {
+            return Err(Error::new(format!(
+                "`{}` puts an `M` line on a PSP card, an incorrect model type: a compiled model takes an `N` line",
+                element.name
+            ))
+            .at(element.location.clone()));
+        }
         let model_scope = self
             .scopes
             .iter()
@@ -1245,6 +1394,7 @@ impl<'a> Walk<'a> {
                 who: &element.name,
                 multiplier: self.multiplier,
                 sizes_literal: sizes_are_literal(element, passed),
+                compiled: element.kind() == 'n',
             },
             bindings,
             &self.scopes[model_scope].1,
@@ -1269,6 +1419,42 @@ impl<'a> Walk<'a> {
             paths,
         })
     }
+}
+
+/// Whether the `.if` blocks around an element read it for this call: a
+/// condition is true when it is not zero.
+fn active(
+    element: &Element,
+    bindings: &Bindings<'_>,
+    read: &mut Inputs,
+    drawn: &Cell<bool>,
+) -> Result<bool, Error> {
+    let mut holds = |condition: &crate::ast::Condition| -> Result<bool, Error> {
+        read.extend(bindings.inputs_of_condition(&condition.text));
+        let value = Expr::parse(&condition.text)
+            .and_then(|e| e.eval_pair_expanding(bindings))
+            .map_err(|e| {
+                Error::new(format!("{} (`.if {}`)", e.message(), condition.text))
+                    .at(condition.location.clone())
+            })?;
+        // A draw shifted by one may stay on the same side of a threshold
+        // that another value of it crosses, so any draw read counts.
+        drawn.set(drawn.get() || value.1.is_some());
+        Ok(value.0 != 0.0)
+    };
+    for Arm { earlier, when } in &element.guard {
+        for condition in earlier {
+            if holds(condition)? {
+                return Ok(false);
+            }
+        }
+        if let Some(condition) = when {
+            if !holds(condition)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// The value of a resistor line with its effective multiplier divided out: the
@@ -1407,6 +1593,7 @@ struct LocalParameter<'a> {
     name: &'a str,
     value: Resolved,
     definition: Option<&'a Param>,
+    inputs: Inputs,
 }
 
 #[derive(Clone)]
@@ -1421,6 +1608,8 @@ struct Bindings<'a> {
     /// The declaration being evaluated, which may still read an outer
     /// binding of its own name.
     current: Option<&'a str>,
+    /// Some binding depends on a parameter of the instance.
+    tracks: bool,
 }
 
 impl<'a> Bindings<'a> {
@@ -1431,6 +1620,46 @@ impl<'a> Bindings<'a> {
             by_name: BTreeMap::new(),
             pending: BTreeSet::new(),
             current: None,
+            tracks: false,
+        }
+    }
+
+    /// The instance's parameters that a value here depends on.
+    fn inputs_of_text(&self, text: &str) -> Inputs {
+        // In a value `temper` is the circuit temperature: a parameter of
+        // that name is not read.
+        self.inputs_of_names(text, |name| name != "temper")
+    }
+
+    /// The instance's parameters that an `.if` condition here depends on:
+    /// every name in it is a parameter's ([`Expr::eval_pair_expanding`]).
+    fn inputs_of_condition(&self, text: &str) -> Inputs {
+        self.inputs_of_names(text, |_| true)
+    }
+
+    fn inputs_of_names(&self, text: &str, is_parameter: fn(&str) -> bool) -> Inputs {
+        let mut inputs = Inputs::new();
+        if !self.tracks {
+            return inputs;
+        }
+        // An expression that does not parse fails where it is evaluated.
+        if let Ok(expression) = Expr::parse(text) {
+            for name in expression.identifiers() {
+                let name = name.to_ascii_lowercase();
+                if let Some(&at) = self.by_name.get(name.as_str()) {
+                    if is_parameter(&name) {
+                        inputs.extend(self.locals[at].inputs.iter().cloned());
+                    }
+                }
+            }
+        }
+        inputs
+    }
+
+    fn inputs_of(&self, value: &ParamValue) -> Inputs {
+        match value {
+            ParamValue::Num(_) => Inputs::new(),
+            ParamValue::Expr(text) => self.inputs_of_text(text),
         }
     }
 
@@ -1450,7 +1679,7 @@ impl<'a> Bindings<'a> {
         &self,
         scope: &'a ScopeData,
         passed: &[Passed],
-        multiplier: Option<Resolved>,
+        multiplier: Option<(Resolved, Inputs)>,
     ) -> Result<Self, Error> {
         let mut bindings = self.clone();
         let mut last: Vec<&'a Param> = Vec::new();
@@ -1465,19 +1694,24 @@ impl<'a> Bindings<'a> {
             let argument = passed
                 .iter()
                 .find(|p| p.name == param.name)
-                .map(|p| p.value);
+                .map(|p| (p.value, p.inputs.clone()));
             // Bind the effective argument once. Any use of the declared
             // parameter below this point goes through the expression scope.
             let argument = if &*param.name == "m" {
-                match (multiplier, argument) {
-                    (Some(outer), Some(inner)) => Some(combine(self.lib.bin_rule(), outer, inner)),
+                match (multiplier.clone(), argument) {
+                    (Some((outer, mut inputs)), Some((inner, own))) => {
+                        if self.lib.bin_rule() == BinRule::Hspice {
+                            inputs.extend(own);
+                        }
+                        Some((combine(self.lib.bin_rule(), outer, inner), inputs))
+                    }
                     (outer, inner) => outer.or(inner),
                 }
             } else {
                 argument
             };
             match argument {
-                Some(value) => bindings.bind(&param.name, value, None),
+                Some((value, inputs)) => bindings.bind(&param.name, value, None, inputs),
                 None => pending.push(param),
             }
         }
@@ -1494,7 +1728,8 @@ impl<'a> Bindings<'a> {
                 bindings.current = Some(&param.name);
                 match param.value.eval_pair(&bindings, &param.location) {
                     Ok(value) => {
-                        bindings.bind(&param.name, value, Some(param));
+                        let inputs = bindings.inputs_of(&param.value);
+                        bindings.bind(&param.name, value, Some(param), inputs);
                         bindings.pending.remove(&*param.name);
                     }
                     Err(error) => {
@@ -1512,12 +1747,20 @@ impl<'a> Bindings<'a> {
         Ok(bindings)
     }
 
-    fn bind(&mut self, name: &'a str, value: Resolved, definition: Option<&'a Param>) {
+    fn bind(
+        &mut self,
+        name: &'a str,
+        value: Resolved,
+        definition: Option<&'a Param>,
+        inputs: Inputs,
+    ) {
+        self.tracks |= !inputs.is_empty();
         self.by_name.insert(name, self.locals.len());
         self.locals.push(LocalParameter {
             name,
             value,
             definition,
+            inputs,
         });
     }
 
@@ -1647,6 +1890,8 @@ struct MosLine<'a> {
     who: &'a str,
     multiplier: Option<Resolved>,
     sizes_literal: bool,
+    /// An `N` line, on a compiled model.
+    compiled: bool,
 }
 
 /// How the multiplier `outer` of a call meets the one below it, `inner`:
@@ -1669,6 +1914,11 @@ fn combine(rule: BinRule, outer: Resolved, inner: Resolved) -> Resolved {
     }
 }
 
+/// Whether a MOSFET line's parameter is its multiplier.
+fn is_multiplier(name: &str, compiled: bool) -> bool {
+    name == "m" || (compiled && name == "_mfactor")
+}
+
 /// Evaluates a MOSFET line on `family` and selects the bin.
 fn mos(
     lib: &Library,
@@ -1684,13 +1934,16 @@ fn mos(
         who,
         multiplier,
         sizes_literal,
+        compiled,
     } = line;
     let line_location = location.unwrap_or_else(|| first_card(lib, owner, family).location.clone());
     let mut instance_params = BTreeMap::new();
     let mut statistical = false;
     let mut own_m = (1.0, None);
     for param in params {
-        if &*param.name == "m" {
+        // On a compiled model's line `_mfactor` is another spelling of
+        // `m`; the one written last counts.
+        if is_multiplier(&param.name, compiled) {
             own_m = param.value.eval_pair(bindings, &param.location)?;
             continue;
         }
@@ -1704,10 +1957,17 @@ fn mos(
     // `m` is what a call around the line says when one carries an `m` its
     // subcircuit does not declare, and otherwise the line's own, 1 unless
     // written.
-    let (m, shifted_m) = multiplier.map_or(own_m, |outer| combine(lib.bin_rule(), outer, own_m));
+    //
+    // A compiled model's `N` line takes no multiplier from the calls around
+    // it, in either compatibility mode: its own is the device's.
+    // Measured on ngspice-47 by `tools/oracle/sg13-mos`.
+    let outer = multiplier.filter(|_| !compiled);
+    let (m, shifted_m) = outer.map_or(own_m, |outer| combine(lib.bin_rule(), outer, own_m));
     statistical |= shifted_m.is_some_and(|shifted| shifted != m);
     instance_params.insert("m".into(), m);
-    let scale = lib.scale();
+    // ngspice applies `.option scale` to its own MOSFETs, not to the
+    // parameters of a compiled model's `N` line.
+    let scale = if compiled { 1.0 } else { lib.scale() };
     for key in SCALED_BY_LENGTH {
         if let Some(v) = instance_params.get_mut(key) {
             *v *= scale;
@@ -1723,9 +1983,23 @@ fn mos(
             *v *= scale;
         }
     }
-    let (Some(&l), Some(&w)) = (instance_params.get("l"), instance_params.get("w")) else {
-        return Err(Error::new(format!("MOSFET `{who}` names no `l` or `w`")).at(line_location));
+    // A compiled model's `N` line may leave a dimension to its card, and
+    // the card to PSP's default. Which of several bins would give it is not
+    // known before one is picked.
+    let dimension = |name: &str| -> Result<f64, Error> {
+        if let Some(&value) = instance_params.get(name) {
+            return Ok(value);
+        }
+        if let (true, [only]) = (compiled, &family.bins[..]) {
+            let card = &lib.scope(owner).models[only];
+            let Some(param) = card.params.iter().find(|p| &*p.name == name) else {
+                return Ok(PSP_DEFAULT_DIMENSION);
+            };
+            return Ok(model_bindings.eval(&param.value, &param.location)?.number);
+        }
+        Err(Error::new(format!("MOSFET `{who}` names no `l` or `w`")).at(line_location.clone()))
     };
+    let (l, w) = (dimension("l")?, dimension("w")?);
     let nf = instance_params.get("nf").copied().unwrap_or(1.0);
     let (bin, card) = select_bin(
         model_bindings,

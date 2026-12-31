@@ -18,7 +18,9 @@ name: Oracle
 # tools/oracle/mom-device does the same for the SG13G2 MoM capacitors.
 # tools/oracle/sg13-passives also checks the R3_CMC and MOSVAR blocks against
 # live ngspice and recorded values. tools/oracle/sg13-hbt compares the VBIC
-# block with live ngspice.
+# block with live ngspice. tools/oracle/sg13-mos binds the SG13G2 MOSFET
+# wrappers from the PDK's library and compares their arguments and DC
+# currents with live ngspice.
 # See tools/oracle/README.md.
 
 on:
@@ -161,3 +163,6 @@ jobs:
 
       - name: Compare the generated SG13G2 HBT block with ngspice
         run: tools/oracle/sg13-hbt
+
+      - name: Bind the SG13G2 MOSFET wrappers to the PSP block and compare with ngspice
+        run: tools/oracle/sg13-mos
