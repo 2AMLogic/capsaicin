@@ -784,6 +784,14 @@ accepts the literal override and diagnoses a definition reading `temper`.
 The x86-64 `models` job runs these checks.
 [Binding, grid, tolerances and measured differences](../../docs/verilog-a.md#sg13g2-hbt-wrappers-in-dc).
 
+The same command checks the nominal four-port HBT at 27 and 75 °C for
+intrinsic charges, their derivatives and bias-dependent forward transit
+time. It compares complex base and collector currents, a bracketed fT and
+a loaded switching waveform directly with each ngspice model. The default
+collector load is 100 Ω. Use `--switch-load 300` to reproduce the 75 °C
+native saturation case that exceeds the switching tolerance.
+[Dynamic cases and measured limits](../../docs/verilog-a.md#sg13g2-hbt-forward-storage-and-dynamics).
+
 - `--pdk PATH` reuses a checkout at the Verilog-A revision in `osdi.lock`.
 - `--corpus-home PATH` verifies and reuses a corpus installed with
   `capsaicin-corpus fetch --source ihp_open_pdk`. By default the check

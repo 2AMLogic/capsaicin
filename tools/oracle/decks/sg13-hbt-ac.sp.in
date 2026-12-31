@@ -1,0 +1,25 @@
+SG13G2 npn13G2 current gain, common emitter with a 1 V base excitation
+@LIBRARY@
+@DEVICE@
+Vb b 0 0.92 AC 1
+Vc c 0 1
+Ve e 0 0
+Vs bulk 0 0
+.temp @TEMP@
+.options reltol=1e-11 abstol=1e-16 vntol=1e-12 gmin=1e-12
+.control
+@PRELOAD@
+set numdgt=17
+set wr_singlescale
+op
+setscale b
+let ib = -i(vb)
+let ic = -i(vc)
+wrdata bias.txt v(c) ib ic
+ac dec 10 100meg 1t
+let ic = -i(vc)
+let ib = -i(vb)
+wrdata ac.txt ic ib
+quit
+.endc
+.end
