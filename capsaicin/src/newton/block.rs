@@ -738,13 +738,11 @@ pub trait Block {
     ) {
     }
 
-    /// Whether a capacitance of the block can jump as its voltage moves,
-    /// the charge staying continuous.
-    ///
-    /// The current of a voltage source then jumps with it at any step
-    /// length, so the transient step control of a circuit that holds such a
-    /// block does not weigh the currents of voltage sources.
-    fn capacitance_may_jump(&self) -> bool {
+    /// Whether the step from `before` to `after` crosses a discontinuity
+    /// of a capacitance with continuous charge. Both slices hold terminal
+    /// voltages in the same layout as [`Self::evaluate_charge`]. A crossing
+    /// starts new integration history at the corner.
+    fn capacitance_crossing(&self, _before: &[f64], _after: &[f64]) -> bool {
         false
     }
 

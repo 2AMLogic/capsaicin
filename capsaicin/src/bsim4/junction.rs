@@ -358,6 +358,16 @@ impl Dc {
         ])
     }
 
+    /// Only negative components that survive the geometry and temperature
+    /// adjustments enter on just one side of zero bias.
+    pub(super) fn junction_steps(&self, inst: &Instance) -> Result<[bool; 2], Unsupported> {
+        let jumps = |side| {
+            self.depletions(inst, side)
+                .map(|parts| parts.iter().any(|part| part.zero_bias < 0.0))
+        };
+        Ok([jumps(Side::Source)?, jumps(Side::Drain)?])
+    }
+
     /// The bottom, isolation-sidewall and gate-edge capacitances of one
     /// junction at the operating temperature.
     fn depletions(&self, inst: &Instance, side: Side) -> Result<[Depletion; 3], Unsupported> {

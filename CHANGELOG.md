@@ -13,11 +13,14 @@ changed, and why it matters. The format is set out in
   with MOSFETs. An inverter, a ring oscillator and a two-stage op-amp on
   sky130 and gf180mcu match ngspice-47 on committed decks in operating point,
   DC transfer and transient (#124).
-- `capsaicin::newton::Block::capacitance_may_jump` is a new method, false by
-  default. In a transient analysis of a circuit with a block that answers
-  true, as `MosfetBlock` does, the step control does not weigh the currents
-  of voltage sources: a junction capacitance that jumps at zero bias made
-  them jump at any step length and ended the run with `StepTooSmall` (#124).
+- `MosfetBlock` includes the three substrate nodes for `rbodymod` 1 and 2,
+  so the junction charges and currents see the five body resistances in
+  AC and transient as well as DC. Use `MosfetBlock::connections` to wire
+  the extra terminals in a block that contains such a device (#124).
+- `capsaicin::newton::Block::capacitance_crossing` lets a block signal a
+  capacitance step between two sets of terminal voltages. Transient step
+  control can restart at that crossing and still checks the currents of
+  independent branches (#124).
 - `capsaicin_modelcard::Library::resolve_psp` binds IHP SG13G2's nominal LV
   and HV MOSFET wrappers to the inputs of a PSP device, checked against
   ngspice-47 by `tools/oracle/sg13-mos`. The reader now evaluates `.if`

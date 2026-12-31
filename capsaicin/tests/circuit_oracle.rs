@@ -161,7 +161,7 @@ fn read_deck(name: &str) -> Option<Deck> {
                 let range = [number(f[2]), number(f[3]), number(f[4])];
                 deck.dc = Some((f[1].to_owned(), range));
             }
-            ".tran" => deck.tran = std::array::from_fn(|k| number(f[k + 1])),
+            ".tran" => deck.tran = tran_settings(line),
             ".end" => {}
             _ if first.starts_with('r') => {
                 deck.linear.push(Linear::Resistor(ends(), number(f[3])));
@@ -385,6 +385,46 @@ fn reference(deck: &str, kind: &str) -> Plot {
     raw::read_file(decks_dir().join(format!("{deck}.{kind}.raw"))).unwrap()
 }
 
+fn tran_settings(line: &str) -> [f64; 4] {
+    let mut fields = line.split_whitespace().skip(1);
+    std::array::from_fn(|_| number(fields.next().expect("a .tran argument")))
+}
+
+/// The waveform comparator uses the overlap of the two time grids. Check
+/// each endpoint independently before integrating or comparing anything.
+fn check_stop(name: &str, times: &[f64], stop: f64) {
+    let end = *times.last().expect("a transient sample");
+    assert!(
+        (end / stop - 1.0).abs() < 1e-12,
+        "{name}: ends at {end}, expected {stop}"
+    );
+}
+
+#[test]
+#[should_panic(expected = "ends at")]
+fn a_two_sample_inverter_reference_is_incomplete() {
+    let plot = reference("inverter_sky130", "tran");
+    check_stop("inverter_sky130", &real(&plot, "time")[..2], 800e-12);
+}
+
+#[test]
+fn committed_references_cover_each_deck_without_a_pdk() {
+    for limit in &DECKS {
+        let name = limit.deck;
+        let text = fs::read_to_string(decks_dir().join(format!("{name}.sp"))).unwrap();
+        let tran = text
+            .lines()
+            .find(|line| line.starts_with(".tran "))
+            .unwrap();
+        let stop = tran_settings(tran)[1];
+        check_stop(name, &real(&reference(name, "tran"), "time"), stop);
+        assert_eq!(reference(name, "op").n_points, 1, "{name}: operating point");
+        if text.lines().any(|line| line.starts_with(".dc ")) {
+            assert!(reference(name, "dc").n_points > 1, "{name}: DC transfer");
+        }
+    }
+}
+
 fn real(plot: &Plot, name: &str) -> Vec<f64> {
     let signal = plot.signal(name).unwrap_or_else(|| panic!("no {name}"));
     signal.as_real().unwrap().to_vec()
@@ -490,13 +530,10 @@ fn circuits_match_the_oracle() {
         }
 
         let tran = reference(name, "tran");
+        check_stop(name, &real(&tran, "time"), deck.tran[1]);
         let result = transient(&deck, &block);
         let ours = tran_plot::plot(&result);
-        let end = *result.times().last().unwrap();
-        assert!(
-            (end / deck.tran[1] - 1.0).abs() < 1e-12,
-            "{name}: ends at {end}"
-        );
+        check_stop(name, result.times(), deck.tran[1]);
         let (want, got) = (integrated(&tran), integrated(&ours));
         let tolerances = [limit.volts, limit.charge];
         if !check(&format!("{name} tran"), &want, &got, tolerances) {

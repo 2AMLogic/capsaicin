@@ -1,0 +1,16 @@
+Title: * a sky130 inverter driving 5 ff: transfer characteristic and switching
+Command: ngspice-47, Build Wed Dec 16 22:48:42 UTC 2026
+Plotname: Operating Point
+Flags: real
+No. Variables: 4
+No. Points: 1
+Variables:
+	0	v(vdd)	voltage
+	1	v(in)	voltage
+	2	v(out)	voltage
+	3	i(vdd)	current
+Values:
+ 0	1.800000000000000e+00
+	0.000000000000000e+00
+	1.799999994060563e+00
+	-1.925619277746982e-12

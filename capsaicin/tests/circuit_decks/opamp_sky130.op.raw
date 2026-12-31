@@ -1,0 +1,24 @@
+Title: * a two-stage miller op-amp on sky130, connected for unity gain: an n-channel
+Command: ngspice-47, Build Wed Dec 16 22:48:42 UTC 2026
+Plotname: Operating Point
+Flags: real
+No. Variables: 8
+No. Points: 1
+Variables:
+	0	v(vdd)	voltage
+	1	v(in)	voltage
+	2	v(out)	voltage
+	3	v(x1)	voltage
+	4	v(x2)	voltage
+	5	v(tail)	voltage
+	6	v(nbias)	voltage
+	7	i(vdd)	current
+Values:
+ 0	1.800000000000000e+00
+	9.000000000000000e-01
+	8.997498703680322e-01
+	6.689202047039224e-01
+	6.527074179924881e-01
+	1.698074167863822e-01
+	7.825014240021658e-01
+	-9.901373562121829e-05

@@ -2,7 +2,7 @@
 //! ([`Block`]) as a [`newton::Block`](crate::newton::Block).
 
 use super::block::{Block, Sink};
-use super::dc::{Dc, Intrinsic, OperatingPoint, Unsupported};
+use super::dc::{Dc, Intrinsic, OperatingPoint, SubstrateNetwork, Unsupported};
 use super::junction::JUNCTION_GMIN;
 use super::params::Instance;
 use crate::newton::limiting::critical_voltage;
@@ -16,7 +16,11 @@ const BULK: usize = 3;
 /// The internal nodes behind the drain and source resistances.
 const INNER_DRAIN: usize = 4;
 const INNER_SOURCE: usize = 5;
-const TERMINALS: usize = 6;
+/// The intrinsic body and the body sides of the two junctions.
+const BODY: usize = 6;
+const SOURCE_BODY: usize = 7;
+const DRAIN_BODY: usize = 8;
+const TERMINALS: usize = 9;
 
 /// Why a lane of a [`MosfetBlock`] cannot be set up.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,24 +41,24 @@ impl std::error::Error for SetupError {}
 
 /// BSIM4 instances evaluated together in the circuit analyses.
 ///
-/// The block has six terminals: the drain, gate, source and bulk ports and,
+/// The block starts with six terminals: the drain, gate, source and bulk ports and,
 /// after them, the nodes between the drain and source resistances and the
 /// channel. A lane with no resistance at a side (an `rdsmod = 0` card with
 /// no `rsh` squares there) shorts that node to its port;
 /// [`connections`](Self::connections) names the nodes to connect. The
-/// substrate network of `rbodymod` is solved inside the evaluator.
+/// block adds three terminals if any lane has a substrate network: the
+/// intrinsic body and the source and drain junction bodies, in that order.
+/// Lanes without the network short all three to the bulk port.
 ///
 /// The currents are those of [`OperatingPoint`]: the channel, impact
 /// ionisation, gate-induced leakage and junction currents. The gate carries
-/// none. The conductances are their derivatives at the intrinsic bias, so
-/// with a substrate network they approximate those at the ports, which
-/// affects the path of the iteration and not its solution.
+/// none. The circuit solves the substrate resistances along with those
+/// currents and their derivatives at the internal nodes.
 ///
 /// The charges are the intrinsic ones of [`Dc::terminal_charges`], those of
 /// [`Dc::overlap_charges`] and those of [`Dc::junction_charges`], at the
-/// intrinsic bias. With a substrate network the junction charges are taken
-/// between the channel nodes and the bulk port: the network's resistances
-/// are not in series with them. A lane whose charge model is not covered
+/// intrinsic bias. Each junction charge spans its own body node and the
+/// corresponding channel node. A lane whose charge model is not covered
 /// (`capmod` other than 2 or a gate
 /// resistance network) reports NaN charges, so that an AC or transient
 /// analysis of a circuit that holds it fails instead of answering without
@@ -90,8 +94,12 @@ impl std::error::Error for SetupError {}
 #[derive(Clone, Debug)]
 pub struct MosfetBlock {
     devices: Block,
-    /// Whether each lane has a resistance at its drain and at its source.
-    resistive: Vec<[bool; 2]>,
+    /// The common layout, and the terminals each lane shorts to its ports.
+    body_nodes: [usize; 3],
+    shorts: Vec<Vec<(usize, usize)>>,
+    substrate: Vec<Option<SubstrateNetwork>>,
+    /// Which junctions of each lane have a capacitance step at zero bias.
+    junction_steps: Vec<[bool; 2]>,
     limiters: Vec<Limiter>,
 }
 
@@ -109,18 +117,31 @@ impl MosfetBlock {
     ) -> Result<Self, SetupError> {
         let devices: Vec<(Dc, &Instance)> = devices
             .into_iter()
-            .map(|(card, instance)| (card.clone().with_resistances_outside(), instance))
+            .map(|(card, instance)| (card.clone().with_circuit_nodes(), instance))
             .collect();
         let devices = Block::new(devices.iter().map(|(card, instance)| (card, *instance)));
         let lanes = devices.lanes();
-        let mut resistive = Vec::with_capacity(lanes);
+        let mut substrate = Vec::with_capacity(lanes);
+        let mut junction_steps = Vec::with_capacity(lanes);
+        let mut shorts = Vec::with_capacity(lanes);
         let (mut vth, mut sign) = (Vec::new(), Vec::new());
         // The thermal and critical voltages of the source and drain junctions.
         let mut junctions = [(Vec::new(), Vec::new()), (Vec::new(), Vec::new())];
         for lane in 0..lanes {
             let at = |reason| SetupError { lane, reason };
             let (dc, instance) = devices.device(lane).map_err(at)?;
-            resistive.push(dc.resistive_terminals(instance));
+            substrate.push(dc.substrate_network(instance).map_err(at)?);
+            // A card refused for charge alone can still run in DC.
+            junction_steps.push(dc.junction_steps(instance).unwrap_or_default());
+            let [drain, source] = dc.resistive_terminals(instance);
+            let mut tied = Vec::new();
+            if !drain {
+                tied.push((INNER_DRAIN, DRAIN));
+            }
+            if !source {
+                tied.push((INNER_SOURCE, SOURCE));
+            }
+            shorts.push(tied);
             sign.push(dc.sign());
             // A card refused at zero bias limits about zero.
             let threshold = dc
@@ -139,9 +160,19 @@ impl MosfetBlock {
                 });
             }
         }
+        let body_nodes = if substrate.iter().any(Option::is_some) {
+            for (network, tied) in substrate.iter().zip(&mut shorts) {
+                if network.is_none() {
+                    tied.extend([(BODY, BULK), (SOURCE_BODY, BULK), (DRAIN_BODY, BULK)]);
+                }
+            }
+            [BODY, SOURCE_BODY, DRAIN_BODY]
+        } else {
+            [BULK; 3]
+        };
         let [source, drain] = junctions;
-        let junction = |negative, (vt, vcrit)| Limiter::PolarJunction {
-            positive: BULK,
+        let junction = |positive, negative, (vt, vcrit)| Limiter::PolarJunction {
+            positive,
             negative,
             sign: sign.clone(),
             vt,
@@ -152,12 +183,15 @@ impl MosfetBlock {
         let limiters = vec![
             Limiter::fet(GATE, INNER_SOURCE, vth),
             Limiter::fet(INNER_DRAIN, INNER_SOURCE, vec![0.0; lanes]),
-            junction(INNER_SOURCE, source),
-            junction(INNER_DRAIN, drain),
+            junction(body_nodes[1], INNER_SOURCE, source),
+            junction(body_nodes[2], INNER_DRAIN, drain),
         ];
         Ok(Self {
             devices,
-            resistive,
+            body_nodes,
+            shorts,
+            substrate,
+            junction_steps,
             limiters,
         })
     }
@@ -169,26 +203,39 @@ impl MosfetBlock {
 
     /// The node names to connect lane `lane` to, one per terminal of the
     /// block, for the ports `[drain, gate, source, bulk]` of the instance
-    /// `name`. An internal node is `<name>#drain` or `<name>#source`, which
-    /// nothing else connects to, or the port where the lane has no
+    /// `name`. Internal nodes use the suffixes `#drain`, `#source`, `#body`,
+    /// `#source_body` and `#drain_body`, or the port where the lane has no
     /// resistance.
     ///
     /// # Panics
     ///
     /// When the block has no lane `lane`.
     pub fn connections(&self, lane: usize, ports: [&str; 4], name: &str) -> Vec<String> {
-        let [drain, source] = self.resistive[lane];
-        let inner = |resistive: bool, port: &str, side: &str| {
-            if resistive {
-                format!("{name}#{side}")
-            } else {
-                port.to_owned()
-            }
-        };
         let mut nodes: Vec<String> = ports.iter().map(|&node| node.to_owned()).collect();
-        nodes.push(inner(drain, ports[DRAIN], "drain"));
-        nodes.push(inner(source, ports[SOURCE], "source"));
+        let sides = ["drain", "source", "body", "source_body", "drain_body"];
+        for side in &sides[..self.terminal_count() - ports.len()] {
+            nodes.push(format!("{name}#{side}"));
+        }
+        for &(node, port) in &self.shorts[lane] {
+            nodes[node] = ports[port].to_owned();
+        }
         nodes
+    }
+
+    fn terminal_count(&self) -> usize {
+        if self.body_nodes[0] == BULK {
+            BODY
+        } else {
+            TERMINALS
+        }
+    }
+
+    fn voltages(&self, v: &[f64], lanes: usize, lane: usize) -> [f64; TERMINALS] {
+        let mut at = [0.0; TERMINALS];
+        for t in 0..self.terminal_count() {
+            at[t] = v[t * lanes + lane];
+        }
+        at
     }
 }
 
@@ -211,45 +258,61 @@ impl MosfetBlock {
         if dc.params.rgatemod != 0 {
             return Err(Unsupported("the charges behind a gate resistance network"));
         }
+        let [body, source_body, drain_body] = self.body_nodes;
         let source = v[INNER_SOURCE];
         let at = dc.intrinsic_biases(
             instance,
             v[INNER_DRAIN] - source,
             v[GATE] - source,
-            v[BULK] - source,
+            v[body] - source,
         )?;
         let intrinsic = dc.charges_n(instance, at.vds, at.vgs, at.vbs)?;
         let overlap = dc.overlap_n(instance, at.vds, at.vgs, at.vbs)?;
-        let junctions = dc.scaled_junction_charges(instance, at.junctions)?;
+        let junctions = dc.scaled_junction_charges(
+            instance,
+            [
+                dc.sign() * (v[source_body] - v[INNER_SOURCE]),
+                dc.sign() * (v[drain_body] - v[INNER_DRAIN]),
+            ],
+        )?;
 
         // The order of `TerminalCharges`: drain, gate, source, body.
-        const NODES: [usize; 4] = [INNER_DRAIN, GATE, INNER_SOURCE, BULK];
+        let nodes = [INNER_DRAIN, GATE, INNER_SOURCE, body];
         let mut charge = [0.0; TERMINALS];
         let mut capacitance = [[0.0; TERMINALS]; TERMINALS];
         for part in [intrinsic, overlap] {
-            for (i, &row) in NODES.iter().enumerate() {
+            for (i, &row) in nodes.iter().enumerate() {
                 charge[row] += part.charge[i];
-                for (j, &column) in NODES.iter().enumerate() {
+                for (j, &column) in nodes.iter().enumerate() {
                     capacitance[row][column] += part.capacitance[i][j];
                 }
             }
         }
-        for (node, junction) in [INNER_SOURCE, INNER_DRAIN].into_iter().zip(junctions) {
+        for ((node, body), junction) in [(INNER_SOURCE, source_body), (INNER_DRAIN, drain_body)]
+            .into_iter()
+            .zip(junctions)
+        {
             let q = dc.sign() * junction.charge;
-            charge[BULK] += q;
+            charge[body] += q;
             charge[node] -= q;
             for (row, column, sign) in [
-                (BULK, BULK, 1.0),
-                (BULK, node, -1.0),
-                (node, BULK, -1.0),
+                (body, body, 1.0),
+                (body, node, -1.0),
+                (node, body, -1.0),
                 (node, node, 1.0),
             ] {
                 capacitance[row][column] += sign * junction.capacitance;
             }
         }
-        for (row, (q, slopes)) in charge.into_iter().zip(capacitance).enumerate() {
+        let terminals = self.terminal_count();
+        for (row, (q, slopes)) in charge
+            .into_iter()
+            .zip(capacitance)
+            .take(terminals)
+            .enumerate()
+        {
             out.set_charge(row, lane, q);
-            for (column, slope) in slopes.into_iter().enumerate() {
+            for (column, slope) in slopes.into_iter().take(terminals).enumerate() {
                 out.set_capacitance(row, column, lane, slope);
             }
         }
@@ -298,9 +361,10 @@ impl Stamp<'_> {
     ) -> Result<(), Unsupported> {
         let (dc, instance) = self.block.devices.device(lane)?;
         let lanes = self.out.lanes();
-        let v: [f64; TERMINALS] = std::array::from_fn(|t| self.v[t * lanes + lane]);
+        let v = self.block.voltages(self.v, lanes, lane);
         let out = &mut *self.out;
         let sign = dc.sign();
+        let [body, source_body, drain_body] = self.block.body_nodes;
         // The terminal that operates as the drain, where impact ionisation
         // happens.
         let operating_drain = if at.vds < 0.0 {
@@ -308,8 +372,7 @@ impl Stamp<'_> {
         } else {
             INNER_DRAIN
         };
-        // In the gate, the internal drain and the bulk.
-        let channel = |[gm, gds, gmb]: [f64; 3]| [(GATE, gm), (INNER_DRAIN, gds), (BULK, gmb)];
+        let channel = |[gm, gds, gmb]: [f64; 3]| [(GATE, gm), (INNER_DRAIN, gds), (body, gmb)];
 
         flow(
             out,
@@ -324,7 +387,7 @@ impl Stamp<'_> {
             flow(
                 out,
                 lane,
-                [operating_drain, BULK],
+                [operating_drain, body],
                 sign * point.isub,
                 INNER_SOURCE,
                 channel([by_vgs, by_vds, by_vbs]),
@@ -337,7 +400,7 @@ impl Stamp<'_> {
             flow(
                 out,
                 lane,
-                [terminal, BULK],
+                [terminal, body],
                 sign * current,
                 INNER_SOURCE,
                 channel([g.gm, g.gds, g.gmb]),
@@ -346,28 +409,44 @@ impl Stamp<'_> {
         // The junction currents include the oracle's default gmin; the rest
         // of the requested one is added here.
         let extra = instance.m * (self.gmin - JUNCTION_GMIN);
-        for (terminal, current, g) in [
-            (INNER_SOURCE, point.ibs, point.gbs),
-            (INNER_DRAIN, point.ibd, point.gbd),
-        ] {
+        let junctions = [(INNER_SOURCE, source_body), (INNER_DRAIN, drain_body)];
+        let mut diodes = [(point.ibs, point.gbs), (point.ibd, point.gbd)];
+        if let Some(network) = self.block.substrate[lane] {
+            for (a, b, conductance) in [
+                (body, BULK, network.direct),
+                (source_body, BULK, network.source.0),
+                (source_body, body, network.source.1),
+                (drain_body, BULK, network.drain.0),
+                (drain_body, body, network.drain.1),
+            ] {
+                let g = instance.m * conductance;
+                flow(out, lane, [a, b], g * (v[a] - v[b]), b, [(a, g)]);
+            }
+            for (i, diode) in dc.diodes(instance)?.into_iter().enumerate() {
+                let (node, junction_body) = junctions[i];
+                let bias = sign * (v[junction_body] - v[node]);
+                let (current, g) = diode.current(bias);
+                diodes[i] = (instance.m * current, instance.m * g);
+            }
+        }
+        for ((terminal, junction_body), (current, g)) in junctions.into_iter().zip(diodes) {
             flow(
                 out,
                 lane,
-                [BULK, terminal],
-                sign * current + extra * (v[BULK] - v[terminal]),
+                [junction_body, terminal],
+                sign * current + extra * (v[junction_body] - v[terminal]),
                 terminal,
-                [(BULK, g + extra)],
+                [(junction_body, g + extra)],
             );
         }
 
-        let [drain, source] = self.block.resistive[lane];
+        let shorts = &self.block.shorts[lane];
+        let drain = !shorts.contains(&(INNER_DRAIN, DRAIN));
+        let source = !shorts.contains(&(INNER_SOURCE, SOURCE));
         if !(drain || source) {
             return Ok(());
         }
-        // The intrinsic body, which the substrate network may move from the
-        // bulk port.
-        let body = v[INNER_SOURCE] + sign * at.vbs;
-        let inputs = [v[GATE], body, v[INNER_SOURCE], v[INNER_DRAIN]];
+        let inputs = [v[GATE], v[body], v[INNER_SOURCE], v[INNER_DRAIN]];
         let resistances = |[gate, body, source, drain]: [f64; 4]| {
             dc.scaled_series_resistances(instance, gate, body, [source, drain])
         };
@@ -391,7 +470,7 @@ impl Stamp<'_> {
             }
             let conductance = 1.0 / here[side];
             let across = v[port] - v[inner];
-            let columns = [GATE, BULK, INNER_SOURCE, INNER_DRAIN];
+            let columns = [GATE, body, INNER_SOURCE, INNER_DRAIN];
             let mut slopes = [(port, conductance); 6];
             slopes[1] = (inner, -conductance);
             for (k, &column) in columns.iter().enumerate() {
@@ -419,7 +498,7 @@ impl Sink for Stamp<'_> {
             .and_then(|(at, point)| self.stamp(lane, at, &point))
             .is_err()
         {
-            for terminal in 0..TERMINALS {
+            for terminal in 0..self.block.terminal_count() {
                 self.out.set_current(terminal, lane, f64::NAN);
             }
         }
@@ -428,7 +507,7 @@ impl Sink for Stamp<'_> {
 
 impl newton::Block for MosfetBlock {
     fn terminals(&self) -> usize {
-        TERMINALS
+        self.terminal_count()
     }
 
     fn ports(&self) -> usize {
@@ -436,12 +515,7 @@ impl newton::Block for MosfetBlock {
     }
 
     fn shorts(&self, lane: usize) -> &[(usize, usize)] {
-        match self.resistive[lane] {
-            [true, true] => &[],
-            [false, true] => &[(INNER_DRAIN, DRAIN)],
-            [true, false] => &[(INNER_SOURCE, SOURCE)],
-            [false, false] => &[(INNER_DRAIN, DRAIN), (INNER_SOURCE, SOURCE)],
-        }
+        &self.shorts[lane]
     }
 
     fn limiters(&self) -> &[Limiter] {
@@ -456,7 +530,7 @@ impl newton::Block for MosfetBlock {
             column(INNER_DRAIN),
             column(GATE),
             column(INNER_SOURCE),
-            column(BULK),
+            column(self.body_nodes[0]),
         ];
         let mut stamp = Stamp {
             block: self,
@@ -471,19 +545,37 @@ impl newton::Block for MosfetBlock {
         true
     }
 
-    /// The junction capacitance of a card with a negative component jumps at
-    /// zero bias (`docs/bsim4.md`), as sky130's does.
-    fn capacitance_may_jump(&self) -> bool {
-        true
+    /// The intrinsic charge swaps drain and source at zero channel bias.
+    /// Negative junction components enter only on the forward side of zero.
+    fn capacitance_crossing(&self, before: &[f64], after: &[f64]) -> bool {
+        let lanes = self.lanes();
+        self.junction_steps.iter().enumerate().any(|(lane, steps)| {
+            let sign = self.devices.device(lane).unwrap().0.sign();
+            let reverse = |v: &[f64], body, node| {
+                sign * (v[body * lanes + lane] - v[node * lanes + lane]) < 0.0
+            };
+            if reverse(before, INNER_DRAIN, INNER_SOURCE)
+                != reverse(after, INNER_DRAIN, INNER_SOURCE)
+            {
+                return true;
+            }
+            [INNER_SOURCE, INNER_DRAIN]
+                .into_iter()
+                .enumerate()
+                .any(|(side, node)| {
+                    let body = self.body_nodes[side + 1];
+                    steps[side] && reverse(before, body, node) != reverse(after, body, node)
+                })
+        })
     }
 
     fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {
         out.clear();
         let lanes = out.lanes();
         for lane in 0..lanes {
-            let at: [f64; TERMINALS] = std::array::from_fn(|t| v[t * lanes + lane]);
+            let at = self.voltages(v, lanes, lane);
             if self.stamp_charge(lane, at, out).is_err() {
-                for terminal in 0..TERMINALS {
+                for terminal in 0..self.terminal_count() {
                     out.set_charge(terminal, lane, f64::NAN);
                     out.set_capacitance(terminal, terminal, lane, f64::NAN);
                 }

@@ -234,8 +234,7 @@ system of half the length, and subtract the first response from the
 second: the proportional part cancels. In the predictor's history, add
 this change to the current solved at the corner. The published point retains its
 solved value, and the error norm checks every unknown on subsequent
-predicted steps, except the voltage-source currents where a
-[device block](#circuits-with-device-blocks) says its capacitance may jump.
+predicted steps, including voltage-source currents.
 
 With trapezoidal integration, the current of a capacitor directly across a
 source can alternate from step to step. The error estimate then cuts the
@@ -379,18 +378,23 @@ available for a retry. The staging buffers are allocated once per run.
 
 **Error control.** With a predictor, the controller weighs the correction
 of every unknown, including each block node, and separately the first-order
-error of the [excess-phase states](bjt.md#excess-phase). One case leaves
-unknowns out. A block whose capacitance can jump while its charge stays
-continuous (`Block::capacitance_may_jump`, as `MosfetBlock` answers for the
-BSIM4 junction capacitance at zero bias,
-[`bsim4.md`](bsim4.md#the-source-and-drain-junction-capacitances-ngspice-47-2026-12-29))
-makes the currents of voltage sources jump at any step length. In a circuit
-with such a block, the currents of independent and controlled voltage
-sources are not weighed: they are algebraic, with no history of their own,
-and weighing them cuts the step to the floor of the time where a drain
-crosses its supply (`tests/transient_nonlinear.rs`). The states of the
-circuit still bound the step. A source current there keeps the alternation
-the trapezoidal rule leaves in it; its integral does not alternate.
+error of the [excess-phase states](bjt.md#excess-phase). When a branch
+current dominates a failed estimate, a source directly supplying a moving
+terminal charge gets an additional current allowance. For each such terminal
+on either end of the source, sum
+`|dQ_i/dV_j| (vntol + reltol |V_j|) / h` over the terminal voltages.
+The sum converts the voltage tolerance into charge over the step. Other
+branches keep their usual weights.
+
+`Block::capacitance_crossing` checks the accepted and trial voltages for
+a corner. In BSIM4 this includes the drain/source exchange and the
+[junction capacitance step](bsim4.md#the-source-and-drain-junction-capacitances-ngspice-47-2026-12-29).
+The controller shortens a failing step across a corner to at most the
+step ceiling times the square root of `reltol`, subject to time resolution,
+and restarts there. The current on the crossing step spans both sides.
+For prediction, twice the first half-step current less the whole-step
+current on the new side estimates the right-hand limit. The ammeter and
+stepped-capacitance tests in `tests/transient_nonlinear.rs` cover both cases.
 
 At startup and after a restart the controller compares a
 backward Euler step with two half steps. The norm

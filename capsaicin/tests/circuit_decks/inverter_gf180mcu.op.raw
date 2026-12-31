@@ -1,0 +1,16 @@
+Title: * a gf180mcu inverter driving 5 ff: transfer characteristic and switching
+Command: ngspice-47, Build Wed Dec 16 22:48:42 UTC 2026
+Plotname: Operating Point
+Flags: real
+No. Variables: 4
+No. Points: 1
+Variables:
+	0	v(vdd)	voltage
+	1	v(in)	voltage
+	2	v(out)	voltage
+	3	i(vdd)	current
+Values:
+ 0	3.300000000000000e+00
+	0.000000000000000e+00
+	3.299999982419016e+00
+	-3.826039637021272e-12

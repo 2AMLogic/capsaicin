@@ -12,7 +12,9 @@
 //! jumps at a breakpoint, and the allocation of a step.
 
 use std::cell::Cell;
+use std::f64::consts::TAU;
 
+use capsaicin::bsim4::{Dc, Instance, MosfetBlock, Params, Polarity};
 use capsaicin::mna::{Assembly, Circuit};
 use capsaicin::newton::{
     Block, Charges, Linearized, OperatingPoint, Options as NewtonOptions, Reason, SetupError,
@@ -1835,6 +1837,66 @@ fn a_huge_conductance_still_converges_at_an_exact_solution() {
     point.solve().unwrap();
 }
 
+/// An unrelated MOSFET must leave the ammeter's current in the error norm.
+/// The RC output voltage is too small for the voltage tolerance to resolve.
+#[test]
+fn a_grounded_mosfet_preserves_current_error_control() {
+    let mut params = Params::with_polarity(Polarity::Nmos);
+    params.set("toxe", 4e-9);
+    params.set("cjd", -1e-3);
+    let card = Dc::new(params, Polarity::Nmos, 27.0);
+    let block = MosfetBlock::new([(&card, &Instance::default())]).unwrap();
+    let mut circuit = Circuit::new();
+    circuit.nonlinear("m1", block.connections(0, ["0"; 4], "m1"));
+    check_ammeter(circuit, &block, None);
+}
+
+#[test]
+fn a_capacitance_crossing_preserves_an_independent_ammeter() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 0.0)
+        .nonlinear("c2", ["in", "0"]);
+    let ramp = Waveform::pwl(vec![(0.0, 0.0), (100e-9, 2.0)]).unwrap();
+    check_ammeter(circuit, &Stepped, Some(ramp));
+}
+
+fn check_ammeter(mut circuit: Circuit, block: &dyn Block, ramp: Option<Waveform>) {
+    circuit
+        .current_source("i1", "0", "out", 0.0)
+        .capacitor("c1", "out", "0", 1e-9)
+        .resistor("r1", "out", "sense", 1.0)
+        .voltage_source("vsense", "sense", "0", 0.0);
+    let assembly = circuit.assemble().unwrap();
+    let mut tran = Tran::new(10e-12, 100e-9);
+    tran.tmax = Some(2e-9);
+    let sine = Waveform::sin(0.0, 10e-9, Some(1e9), None, None, None, tran.tstop).unwrap();
+    let sources = Sources::new([("i1", sine)].into_iter().chain(ramp.map(|w| ("v1", w))));
+    let result = TransientAnalysis::with_blocks(
+        &assembly,
+        tran,
+        &sources,
+        &Default::default(),
+        &[(block, &[0])],
+    )
+    .unwrap()
+    .run()
+    .unwrap();
+    let (tau, w) = (1e-9, TAU * 1e9);
+    let wt = w * tau;
+    let worst = result
+        .times()
+        .iter()
+        .zip(result.signal("i(vsense)").unwrap())
+        .map(|(&t, measured)| {
+            let exact = 10e-9 / (1.0 + wt * wt)
+                * ((w * t).sin() - wt * (w * t).cos() + wt * (-t / tau).exp());
+            (measured - exact).abs()
+        })
+        .fold(0.0, f64::max);
+    assert!(worst < 5e-11, "ammeter error {worst:e} A");
+}
+
 /// A capacitance that steps from 1 pF to 2 pF at 1 V, as a junction's steps
 /// at zero bias: the charge is continuous and its derivative is not.
 struct Stepped;
@@ -1852,8 +1914,10 @@ impl Block for Stepped {
         true
     }
 
-    fn capacitance_may_jump(&self) -> bool {
-        true
+    fn capacitance_crossing(&self, before: &[f64], after: &[f64]) -> bool {
+        let lanes = before.len() / 2;
+        let below = |v: &[f64], lane: usize| v[lane] - v[lanes + lane] < 1.0;
+        (0..lanes).any(|lane| below(before, lane) != below(after, lane))
     }
 
     fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {

@@ -19,6 +19,29 @@ NGSPICE="${NGSPICE:-$PWD/../../../tools/oracle/ngspice}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+# Check the last time in the ASCII plot against the deck's .tran stop.
+# These decks give times in seconds, ns or ps. A failed transient can
+# still leave a nonempty plot and a successful exit from ngspice's quit.
+check_stop() {
+  awk -v stop="$1" '
+    BEGIN {
+      if (stop ~ /p$/) stop *= 1e-12
+      else if (stop ~ /n$/) stop *= 1e-9
+      else if (stop !~ /^[0-9.]+([eE][+-]?[0-9]+)?$/) exit 1
+    }
+    /^No. Points:/ { points = $3 }
+    /^Values:/ { values = 1; next }
+    values && NF == 2 { last = $2; count++ }
+    END {
+      if (!(stop > 0 && count > 0 && count == points &&
+            last >= stop * (1 - 1e-12) && last <= stop * (1 + 1e-12))) {
+        print FILENAME ": transient ended at " last ", expected " stop > "/dev/stderr"
+        exit 1
+      }
+    }
+  ' "$2"
+}
+
 decks=("$@")
 [ ${#decks[@]} -gt 0 ] || decks=(*.sp)
 for deck in "${decks[@]}"; do
@@ -46,7 +69,11 @@ for deck in "${decks[@]}"; do
   [ -z "$dc" ] || kinds+=(dc)
   kinds+=(op tran)
   # -n: ignore any user or system .spiceinit.
-  (cd "$TMP" && "$NGSPICE" -n -b -o "$TMP/$name.out" "$TMP/$deck") >/dev/null 2>&1 || true
+  if ! (cd "$TMP" && "$NGSPICE" -n -b -o "$TMP/$name.out" "$TMP/$deck") >/dev/null 2>&1 ||
+     grep -qiE '(^|[[:space:]])(error|fatal):|simulation(s)? aborted' "$TMP/$name.out"; then
+    cat "$TMP/$name.out" >&2
+    exit 1
+  fi
   for kind in "${kinds[@]}"; do
     if [ ! -s "$TMP/$name.$kind.raw" ]; then
       cat "$TMP/$name.out" >&2
@@ -54,6 +81,8 @@ for deck in "${decks[@]}"; do
       exit 1
     fi
   done
+  read -r _ _ stop _ <<< "$tran"
+  check_stop "$stop" "$TMP/$name.tran.raw"
   for kind in "${kinds[@]}"; do
     # The date changes from run to run. `write` ends each point with a blank
     # line, which `capsaicin-diff` does not read.

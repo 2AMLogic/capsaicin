@@ -448,9 +448,21 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                                     lane,
                                 )
                         }
-                        None => self
-                            .newton_options
-                            .residual_tolerance(row >= group.placed.first_flow()),
+                        None => {
+                            let base = self
+                                .newton_options
+                                .residual_tolerance(row >= group.placed.first_flow());
+                            // The companion subtracts two independently evaluated charges.
+                            // At very short steps their rounding alone can exceed abstol.
+                            let q = group.trial.charges().charge(row, lane);
+                            base + 64.0 * f64::EPSILON * (c.a0 * q).abs()
+                                + rounding_floor(
+                                    group.trial.linearized(),
+                                    &group.expansion,
+                                    row,
+                                    lane,
+                                )
+                        }
                     };
                 }
             }
@@ -543,7 +555,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// in source slopes as drive. Twice the response at half the duration
     /// minus the response at the full duration cancels the current of a
     /// resistor across a source, which is proportional to the duration.
-    pub(super) fn predict_restart_currents_blocks(&mut self) -> Result<(), TranError> {
+    pub(super) fn predict_restart_currents_blocks(&mut self, t_new: f64) -> Result<(), TranError> {
         let a = self.assembly;
         let flows = flow_unknowns(&self.flows);
         let mut branches = voltage_source_unknowns(a).chain(flows).peekable();
@@ -554,6 +566,15 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             self.predicted[branch] = self.state.x[branch];
         }
         let t = self.state.time;
+        // A step that straddles a capacitance corner gives a current
+        // averaged across the corner. Extrapolate back from the first
+        // half and the whole step on the new side, both backward Euler.
+        if t.next_up() < t_new && (self.after_crossing || self.capacitance_crossing()) {
+            for branch in voltage_source_unknowns(a) {
+                self.predicted[branch] = 2.0 * self.staged_x[branch] - self.solved[branch];
+            }
+            return Ok(());
+        }
         if !self.tran.breakpoints
             || !self
                 .voltage
@@ -683,6 +704,31 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                         )
                 })
             })
+        })
+    }
+
+    /// A capacitance corner belongs to this trial only. Use the converged
+    /// voltages, not a limited Newton iterate or a rejected prediction.
+    pub(super) fn capacitance_crossing(&mut self) -> bool {
+        self.groups.iter_mut().any(|group| {
+            let placed = &group.placed;
+            gather(
+                &self.state.x,
+                &placed.nodes,
+                placed.terminals,
+                placed.lanes,
+                &mut group.present,
+            );
+            gather(
+                &self.solved,
+                &placed.nodes,
+                placed.terminals,
+                placed.lanes,
+                &mut group.expansion,
+            );
+            placed
+                .block
+                .capacitance_crossing(&group.present, &group.expansion)
         })
     }
 

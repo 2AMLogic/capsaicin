@@ -412,7 +412,9 @@ CAPSAICIN_CIRCUIT_REQUIRE_PDK=1 cargo test --release -p capsaicin --test circuit
 
 A sample passes when `|ours - oracle| <= atol + rtol * |oracle|`. Both
 simulators run at `reltol = 1e-5`, `vntol = 1e-7` V and `abstol = 1e-13` A.
-Transient samples are compared on the union of the two time grids. The
+Both transient grids must reach the deck's stop time within a relative
+tolerance of `1e-12`. The generator checks the oracle's endpoint before
+replacing a reference. Samples are compared on the union of the two grids. The
 supply current is compared in transient as its integral, the charge the
 supply has delivered: each simulator's trapezoidal rule leaves the current
 alternating about its value with its own steps and phase.
@@ -432,12 +434,16 @@ supply at the last stage within 1 ps of the oracle's. The inverter and ring
 decks cap the step at 0.5 ps, below which the difference of the two
 interpolated grids no longer dominates the comparison on their edges.
 
-The block's charges leave out what these cards do not need: a lane with
-`capmod` other than 2 or a gate resistance network is refused, the
-non-quasi-static models are not modelled, and with a substrate network
-(`rbodymod = 1`, the sky130 card) the junction charges are taken at the
-intrinsic junction voltages but between the channel nodes and the bulk port,
-without the network's resistances in series. The netlist parser does not yet
+With a substrate network (`rbodymod = 1` on sky130), the intrinsic and
+overlap charges use the intrinsic body. Each junction spans its channel
+node and its own body node, with the five resistances connecting those
+nodes to the bulk port. The AC test `tests/ac_decks/bsim4-substrate-ac.sp`
+compares both complex drain currents from 1 MHz to 1 GHz with ngspice-47
+at `1e-12` A absolute and `1e-5` relative tolerance. The two devices differ
+in whether the five 10 kΩ substrate resistors are enabled.
+
+A lane with `capmod` other than 2 or a gate resistance network is refused.
+The charges are quasi-static. The netlist parser does not yet
 read `M` lines or `.model` cards, so the test reads the decks itself.
 
 ## The DC core: feature set and status
