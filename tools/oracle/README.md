@@ -727,8 +727,9 @@ ngspice runs with `reltol=1e-9 abstol=1e-14 vntol=1e-12`, capsaicin with
 example, `sg13_lv_nmos` at 125 °C: `Re Y[d,s]` at 100 GHz, bias 3, is
 -1.83e-3 S quasi-static and 1.94e-3 S non-quasi-static. A generated device
 with `SWNQS` forced to 0 fails each wrapper's first run (for the clamps by
-little, 1.09 and 1.38 tolerances; for the MOSFETs by more than 700), and a
-value perturbed by ten relative tolerances fails.
+little, 1.09 and 1.38 tolerances; for the MOSFETs by more than 700). Both
+wrong-model controls require finite samples. A value perturbed by ten
+relative tolerances fails.
 
 **Refused.** The non-quasi-static binding refuses `rfmode=0` (a `psp103va`
 card) and a corner section that does not exist; the quasi-static harnesses of
@@ -753,9 +754,9 @@ geometries, temperatures and frequencies outside those above. The clamps and
 MOSFETs share the compiled block; the MOS capacitor wrappers have no
 `rfmode`.
 
-**One record, 2026-12-31.** x86-64 Linux, one thread per solve, ngspice-47,
-PSP 103.8.2 by OpenVAF-r v24.0.2mob; command `tools/oracle/sg13-nqs`. The
-largest share of a tolerance (1 is the limit):
+**One record, 2026-12-31.** x86-64 Linux, one thread per solve, the ngspice
+of `ngspice.lock` (47), PSP 103.8.2 by OpenVAF-r v24.0.2mob; command
+`tools/oracle/sg13-nqs`. The largest share of a tolerance (1 is the limit):
 
 | Wrapper | Current | Re Y | Im Y |
 |---|---:|---:|---:|

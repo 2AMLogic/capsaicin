@@ -177,4 +177,6 @@ jobs:
         run: tools/oracle/sg13-psp
 
       - name: Compare the SG13G2 non-quasi-static PSP wrappers with ngspice
-        run: tools/oracle/sg13-nqs
+        run: |
+          python3 -B tools/oracle/test_sg13_nqs.py
+          tools/oracle/sg13-nqs

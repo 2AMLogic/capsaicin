@@ -113,13 +113,6 @@ ABSTOL = {"I": 1e-15, "Re": 1e-15, "Im": 1e-15}  # A, S, S
 KINDS = {"I": "current", "Re": "Re Y", "Im": "Im Y"}
 
 
-def share(got, want, kind):
-    """The difference as a share of the tolerance."""
-    if not (math.isfinite(got) and math.isfinite(want)):
-        return math.inf
-    return abs(got - want) / (ABSTOL[kind] + RELTOL * max(abs(got), abs(want)))
-
-
 def require_cases():
     require(
         tuple(WRAPPERS) == REQUIRED == tuple(RUNS),
@@ -153,16 +146,39 @@ def describe_key(key):
     return f"{KINDS[key[0]]}[{key[1]}] at {FREQUENCIES[key[2]]:g} Hz"
 
 
-def differences(got, want):
-    """The share of the tolerance of every entry."""
-    require(got.keys() == want.keys() and want, "missing values")
-    return {key: share(got[key], value, key[0]) for key, value in want.items()}
+def differences(label, got, want):
+    """The share of the tolerance of every entry with finite readings."""
+    require(got.keys() == want.keys() and want, f"{label}: missing values")
+    shares = {}
+    for key, expected in want.items():
+        actual = got[key]
+        delta = abs(actual - expected)
+        if not math.isfinite(delta):
+            raise ValueError(
+                f"{label}: non-finite difference for {describe_key(key)} "
+                f"({actual!r} against {expected!r})"
+            )
+        tolerance = ABSTOL[key[0]] + RELTOL * max(abs(actual), abs(expected))
+        shares[key] = delta / tolerance
+    return shares
+
+
+def response_differences(label, got, want):
+    """Compare the complete response across all biases."""
+    require(got.keys() == want.keys() and want, f"{label}: a bias is missing")
+    return {
+        (bias, key): at
+        for bias in want
+        for key, at in differences(
+            f"{label} at bias {bias}", got[bias], want[bias]
+        ).items()
+    }
 
 
 def compare_ports(label, got, want):
     """The largest share of a tolerance by kind; fails above 1."""
     worst = dict.fromkeys(KINDS, 0.0)
-    for key, at in differences(got, want).items():
+    for key, at in differences(label, got, want).items():
         require(
             at <= 1,
             f"{label}: {describe_key(key)} = {got[key]!r}, ngspice {want[key]!r}",
@@ -389,19 +405,25 @@ def instance_parameters(work, ngspice, nqs, ours):
 def quasi_static_is_seen(label, qs, nqs):
     """ngspice's `rfmode=0` response against its `rfmode=1` one: the
     admittance entry furthest apart must be beyond the tolerance."""
-    shares = {
-        (*key, bias): at
-        for bias in nqs
-        for key, at in differences(qs[bias], nqs[bias]).items()
-        if key[0] != "I"
-    }
-    found = max(shares, key=shares.get)
-    *key, bias = found
-    require(shares[found] > 1, f"{label}: rfmode=0 is within the tolerance of rfmode=1")
+    shares = response_differences(f"{label} with rfmode=0", qs, nqs)
+    ac_shares = {(bias, key): at for (bias, key), at in shares.items() if key[0] != "I"}
+    bias, key = max(ac_shares, key=ac_shares.get)
+    largest = ac_shares[bias, key]
+    require(largest > 1, f"{label}: rfmode=0 is within the tolerance of rfmode=1")
     print(
-        f"{label}: rfmode=0 differs, {describe_key(tuple(key))}, bias {bias}: "
-        f"{qs[bias][tuple(key)]:.6e} against {nqs[bias][tuple(key)]:.6e} S, "
-        f"{shares[found]:.3g} tolerances",
+        f"{label}: rfmode=0 differs, {describe_key(key)}, bias {bias}: "
+        f"{qs[bias][key]:.6e} against {nqs[bias][key]:.6e} S, "
+        f"{largest:.3g} tolerances",
+        flush=True,
+    )
+
+
+def swnqs_is_seen(label, without, want):
+    shares = response_differences(f"{label} with SWNQS=0", without, want)
+    largest = max(shares.values())
+    require(largest > 1, f"{label}: the block passes with SWNQS=0")
+    print(
+        f"{label}: with SWNQS=0 the block misses by {largest:.3g} tolerances",
         flush=True,
     )
 
@@ -462,17 +484,7 @@ def compare(work, exe, ngspice, nqs, psp103, source):
                     exe, path, wrapper, celsius, rf, env={"SG13_NQS_SWNQS": "0"}
                 )
                 without, _ = capsaicin_values(off, f"{label} with SWNQS=0")
-                largest = max(
-                    at
-                    for bias in want
-                    for at in differences(without[bias], want[bias]).values()
-                )
-                require(largest > 1, f"{label}: the block passes with SWNQS=0")
-                print(
-                    f"{label}: with SWNQS=0 the block misses by {largest:.3g} "
-                    "tolerances",
-                    flush=True,
-                )
+                swnqs_is_seen(label, without, want)
         if wrapper == REQUIRED[0]:
             instance_parameters(work, ngspice, nqs, info["instance_parameter"])
         refused(exe, path, wrapper, {"rfmode": 0}, "mos_tt", ["psp103va"])
