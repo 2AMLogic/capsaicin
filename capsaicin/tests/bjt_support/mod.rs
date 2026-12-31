@@ -8,8 +8,12 @@ use capsaicin::bjt::{BjtBlock, Environment, Instance, Model, Polarity};
 use capsaicin::mna::{Ac, Assembly, Circuit};
 use capsaicin::transient::{Sources, Tran, Waveform};
 use capsaicin_modelcard::expr::{Expr, Scope};
-use capsaicin_modelcard::{Library, LibraryBuilder};
+use capsaicin_modelcard::Library;
 use capsaicin_netlist::parse_number;
+
+#[path = "../fixture_support/mod.rs"]
+mod fixture_support;
+use fixture_support::{library, lines, pdk_path};
 
 pub fn decks_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/bjt_decks")
@@ -70,25 +74,6 @@ fn plain(text: &str) -> f64 {
             library: None,
         },
     )
-}
-
-/// The logical lines of a card file: comments dropped, `+` lines joined.
-fn lines(text: &str) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for raw in text.lines() {
-        let line = raw.split(" $").next().unwrap().trim();
-        if line.is_empty() || line.starts_with('*') || line.starts_with('$') {
-            continue;
-        }
-        match (line.strip_prefix('+'), lines.last_mut()) {
-            (Some(rest), Some(last)) => {
-                last.push(' ');
-                last.push_str(rest);
-            }
-            _ => lines.push(line.to_owned()),
-        }
-    }
-    lines
 }
 
 /// The fields of a line; a quoted or braced value may hold spaces.
@@ -208,18 +193,6 @@ fn wrapper(files: &[(PathBuf, Option<String>)], name: &str) -> Wrapper {
     panic!("no subcircuit {name}")
 }
 
-/// `$CAPSAICIN_PDK_<ID>/rest` with the variable read, or the variable's name
-/// when it is unset.
-fn pdk_path(text: &str) -> Result<PathBuf, String> {
-    let text = text.trim_matches('"');
-    let rest = text.strip_prefix('$').expect("a $CAPSAICIN_PDK_ path");
-    let (variable, rest) = rest.split_once('/').expect("a path under the variable");
-    match std::env::var_os(variable) {
-        Some(root) => Ok(Path::new(&root).join(rest)),
-        None => Err(variable.to_owned()),
-    }
-}
-
 fn waveform(fields: &[String], tran: &Tran) -> Waveform {
     let kind = fields[0].to_ascii_lowercase();
     let v: Vec<f64> = fields[1..].iter().map(|w| plain(w)).collect();
@@ -327,19 +300,7 @@ pub fn read_text(path: &str, text: &str) -> Result<Deck, String> {
         }
     }
     // The deck's own `.param` lines join the library's.
-    let library = (!files.is_empty()).then(|| {
-        files
-            .iter()
-            .fold(
-                LibraryBuilder::new(),
-                |builder, (file, section)| match section {
-                    Some(section) => builder.lib_section(file, section.clone()),
-                    None => builder.include(file),
-                },
-            )
-            .load()
-            .unwrap_or_else(|e| panic!("{path}: {e}"))
-    });
+    let library = library(&files, path);
     let mut deck_params = HashMap::new();
     for line in &lines {
         let words = fields(line);
