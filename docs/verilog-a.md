@@ -282,7 +282,8 @@ the oracle printed for each, and the Oracle workflow checks both decks on
 every pull request, within 1e-9 relative, below a floor of 1e-12 A on
 either side. What they establish is that the pinned oracle evaluates both
 models and does it reproducibly; they make no claim about a PDK's cards,
-and the device-oracle tables for SG13G2 and ASAP7 are still to come.
+and the device-oracle tables for SG13G2 are still to come. ASAP7's cards
+are compared under [ASAP7 r1p7 model cards](#asap7-r1p7-model-cards).
 
 **One record on reproducibility.**
 

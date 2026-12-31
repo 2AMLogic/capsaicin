@@ -13,7 +13,9 @@ capsaicin-against-reference number has been published
 ([`docs/benchmarks.md`](docs/benchmarks.md#results)).
 
 Status verified 2026-12-31 against `origin/main` at
-[`444aecdb`](https://github.com/2AMLogic/capsaicin/commit/444aecdbd53eb08148d9e9b6c9a4066b5cbbc471).
+[`444aecdb`](https://github.com/2AMLogic/capsaicin/commit/444aecdbd53eb08148d9e9b6c9a4066b5cbbc471),
+and the ASAP7 coverage (#251) at
+[`bf411363`](https://github.com/2AMLogic/capsaicin/commit/bf411363c317150dddb7fb2794a2eb10cd128c14).
 This file orders the work. The [README](README.md) and the architecture's
 [crate layout](docs/architecture.md#crate-layout) describe what has shipped.
 The [milestone review](docs/roadmap-review.md) explains the order.
@@ -75,7 +77,11 @@ oracle, no unmeasured performance claims, and measure before optimizing.
   currents, conductances and capacitances against ngspice across bias,
   geometry and temperature. A separate
   [BSIM-CMG comparison](docs/verilog-a.md#the-bsim-cmg-dc-block) checks
-  DC, charge, AC and a switching transient on its test cards.
+  DC, charge, AC and a switching transient on its test cards. The same
+  block binds all 24 [ASAP7 card and corner pairs](docs/verilog-a.md#asap7-r1p7-model-cards),
+  compared with ngspice over geometry, bias and temperature, and solves a TT
+  inverter in DC and transient (#251). On those cards it returns NaN at zero
+  intrinsic drain-source voltage (#687).
 
 ## Now
 
@@ -105,10 +111,9 @@ oracle, no unmeasured performance claims, and measure before optimizing.
   The target is a 1,000-sample open-PDK Monte Carlo at least 10x faster
   than one ngspice process per sample, with identical results at any thread
   count.
-- **Compiled PDK library coverage (#250, #251).** Integrate and check
-  SG13G2 library devices, including HBT transit-time derivatives, and
-  ASAP7 BSIM-CMG cards across corners and geometries. Both issues include
-  comparisons on circuits using the generated blocks.
+- **Compiled PDK library coverage (#250).** Integrate and check SG13G2
+  library devices, including HBT transit-time derivatives, with comparisons
+  on circuits using the generated blocks.
 - **Single-run benchmarks.** Measure the small sky130 deck and the BSIM4
   ring once their deck and device paths are available, as specified in the
   [milestone review](docs/roadmap-review.md#what-the-single-run-target-asks).

@@ -30,7 +30,7 @@ What exists:
 | `capsaicin-diff/` | Raw-file reader and waveform comparator, with the CLI that gates every analysis |
 | `capsaicin-netlist/` | The netlist parser for the linear subset: lexer, parameter expressions and the parser, with errors that name file, line and column ([`netlist-subset.md`](netlist-subset.md)). Its expression evaluator is the workspace's one; `capsaicin-modelcard` reads a library's expressions with it |
 | `capsaicin-verilog-a/` | The [compact-model compiler](verilog-a.md) preprocesses and parses source with locations, resolves names, lowers to a typed expression graph, differentiates currents and charges, and emits batched Rust implementing `Block`. |
-| `capsaicin-verilog-a-devices/` | Support code and [generated smoke-test blocks](verilog-a.md#the-generated-devices), including the resistor, capacitor and diode. Tests regenerate the committed `src/generated/` fixtures byte for byte. The crate also holds comparison drivers for the [quasi-static PSP](verilog-a.md#the-psp-block) and [BSIM-CMG](verilog-a.md#the-bsim-cmg-dc-block) blocks. The oracle tools generate and compile those blocks outside the repository from pinned model sources. |
+| `capsaicin-verilog-a-devices/` | Support code and [generated smoke-test blocks](verilog-a.md#the-generated-devices), including the resistor, capacitor and diode. Tests regenerate the committed `src/generated/` fixtures byte for byte. The crate also holds comparison drivers for the [quasi-static PSP](verilog-a.md#the-psp-block) and [BSIM-CMG](verilog-a.md#the-bsim-cmg-dc-block) blocks. The oracle tools generate and compile those blocks outside the repository from pinned model sources. The BSIM-CMG block is also checked on the [ASAP7 cards](verilog-a.md#asap7-r1p7-model-cards), alone and in an inverter. |
 | `capsaicin-profile/` | The phase-timing harness (#10): runs one deck under the oracle and prints, as JSON, where its wall time went; `corpus` runs every deck of the manifest under the pinned oracle into `docs/profile/corpus/`, and `summarize` derives the tables of the profile from those files again ([`profile.md`](profile.md)) |
 | `capsaicin-modelcard/` | The PDK library reader (#18): `.model` cards and binned families, the `.lib` sections that hold a corner, and the wrappers around each device, resolved to one instance's bin and parameter set ([`modelcard.md`](modelcard.md)); its expressions are evaluated by `capsaicin-netlist`'s evaluator |
 | `capsaicin-wasm/` | Zero-dependency `wasm32-wasip1` JSON runner driving `capsaicin::{bsim4, mna, newton, monte_carlo}` and `capsaicin-netlist` for the browser workbench |
@@ -48,7 +48,7 @@ a crate, the stage is listed under `capsaicin` as its default home.
 | `capsaicin` | End-to-end linear deck `.op` and `.dc`, then the deck-to-raw CLI. | #434, #437 |
 | `capsaicin` | BSIM4 charges in the Newton block and the first BSIM4 circuits. The circuit solve also enables the remaining sky130 port comparisons. | #124, #607 |
 | `capsaicin` | The in-process corner and Monte Carlo sweep engine. | #20 |
-| `capsaicin-verilog-a/` and `capsaicin-verilog-a-devices/` | SG13G2 library coverage, including HBT transit-time derivatives, and ASAP7 BSIM-CMG library coverage, with the generated blocks exercised in circuits. | #250, #251 |
+| `capsaicin-verilog-a/` and `capsaicin-verilog-a-devices/` | SG13G2 library coverage, including HBT transit-time derivatives, with the generated blocks exercised in circuits. | #250 |
 
 ## Data-flow: one run
 
