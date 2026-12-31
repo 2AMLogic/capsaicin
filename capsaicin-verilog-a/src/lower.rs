@@ -1250,12 +1250,6 @@ impl Model {
             .map(|alias| alias.parameter)
     }
 
-    /// Whether `name` is an alias of the multiplier of the instance,
-    /// `aliasparam name = $mfactor;` (LRM 3.4.7, 9.18).
-    pub fn mfactor_alias(&self, name: &str) -> bool {
-        self.mfactor_aliases.iter().any(|alias| alias.name == name)
-    }
-
     /// The index of the net called `name`.
     pub fn net(&self, name: &str) -> Option<usize> {
         self.nets.iter().position(|n| n.name == name)

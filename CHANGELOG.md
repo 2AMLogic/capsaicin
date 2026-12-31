@@ -203,6 +203,11 @@ changed, and why it matters. The format is set out in
   charge balance. `Block` has a new method, `gmin_only_while_stepping`, false
   by default (#594).
 
+### Removed
+
+- The Verilog-A model API dropped its name lookup for instance multiplier
+  aliases. Callers can check the names in `Model::mfactor_aliases` (#660).
+
 ### Fixed
 
 - `tools/oracle/test-osdi.sh --record` preserves the expected files if the
