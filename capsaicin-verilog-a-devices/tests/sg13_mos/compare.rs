@@ -38,6 +38,13 @@ fn run(args: &[String]) -> Result<(), String> {
         return Err(format!("`{wrapper}` does not have the ports d g s b"));
     }
     let device = library.resolve_psp(&instance).map_err(|e| e.to_string())?;
+    if device.resolved.kind != "psp103va" {
+        return Err(format!(
+            "`{wrapper}` selects `{}`, a `{}` card, which this quasi-static block \
+             does not bind: see tools/oracle/sg13-nqs",
+            device.resolved.bin, device.resolved.kind
+        ));
+    }
     let bound = device.arguments(&PSP103VA::PARAMETERS);
 
     let resolved = &device.resolved;

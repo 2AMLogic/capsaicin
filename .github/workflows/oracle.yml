@@ -22,7 +22,8 @@ name: Oracle
 # passive wrappers from the PDK library with live ngspice. tools/oracle/sg13-mos
 # checks the MOSFET wrappers' arguments and DC currents. tools/oracle/sg13-psp
 # compares the quasi-static PSP wrappers (MOSFETs, clamps, MOS capacitors) and
-# an inverter with live ngspice in DC, AC and transient.
+# an inverter with live ngspice in DC, AC and transient. tools/oracle/sg13-nqs
+# compares the non-quasi-static PSP wrappers (rfmode=1) in DC and AC.
 # See tools/oracle/README.md.
 
 on:
@@ -174,3 +175,8 @@ jobs:
 
       - name: Compare the SG13G2 PSP library devices and an inverter with ngspice
         run: tools/oracle/sg13-psp
+
+      - name: Compare the SG13G2 non-quasi-static PSP wrappers with ngspice
+        run: |
+          python3 -B tools/oracle/test_sg13_nqs.py
+          tools/oracle/sg13-nqs
