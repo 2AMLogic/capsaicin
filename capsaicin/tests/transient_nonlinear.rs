@@ -1866,6 +1866,17 @@ fn a_capacitance_crossing_preserves_an_independent_ammeter() {
 /// ammeter, which keeps its error control.
 #[test]
 fn a_mosfet_with_a_local_return_preserves_current_error_control() {
+    check_mosfet_return(None);
+}
+
+/// A small leakage path lets a fraction of the gate current bypass the
+/// ammeter and cannot relax step control by the full MOSFET current.
+#[test]
+fn a_mosfet_with_a_leaky_return_preserves_current_error_control() {
+    check_mosfet_return(Some(100e6));
+}
+
+fn check_mosfet_return(leak: Option<f64>) {
     let mut params = Params::with_polarity(Polarity::Nmos);
     for (name, value) in [
         ("toxe", 4e-9),
@@ -1885,39 +1896,66 @@ fn a_mosfet_with_a_local_return_preserves_current_error_control() {
         ..Default::default()
     };
     let block = MosfetBlock::new([(&card, &instance)]).unwrap();
+    let ramp_stop = 20e-9;
+    let slope = (0.9 - 0.2) / ramp_stop;
+    let stop = if leak.is_some() { ramp_stop } else { 100e-9 };
+    let mut voltages = vec![0.0; block.terminals()];
+    let mut charges = Charges::new(block.terminals(), 1);
     for method in [Method::Trapezoidal, Method::Gear2] {
         let mut circuit = Circuit::new();
         circuit
             .voltage_source("v1", "gate", "sense", 0.0)
+            .resistor("rret", "ret", "sense", 1.0)
             .nonlinear(
                 "m1",
-                block.connections(0, ["sense", "gate", "sense", "sense"], "m1"),
+                block.connections(0, ["ret", "gate", "ret", "ret"], "m1"),
             );
-        let ramp = Waveform::pwl(vec![(0.0, 0.2), (20e-9, 0.9)]).unwrap();
-        check_ammeter_with(circuit, &block, Some(ramp), method);
+        if let Some(leak) = leak {
+            circuit.resistor("rleak", "ret", "0", leak);
+        }
+        let ramp = Waveform::pwl(vec![(0.0, 0.2), (ramp_stop, 0.9)]).unwrap();
+        let mut tran = Tran::new(10e-12, stop);
+        tran.method = method;
+        let bypass = |t| match leak {
+            // Rret / (Rret + Rleak) of the gate current bypasses the
+            // ammeter. At 100 MΩ, evaluating the capacitance at the ramp
+            // voltage resolves this correction below 1 pA.
+            Some(leak) if t > 0.0 => {
+                voltages[1] = 0.2 + slope * t;
+                block.evaluate_charge(&voltages, &mut charges);
+                charges.capacitance(1, 1, 0) * slope / (1.0 + leak)
+            }
+            _ => 0.0,
+        };
+        let worst = ammeter_error(circuit, &block, Some(ramp), tran, bypass);
+        assert!(
+            worst < 5e-11,
+            "{method:?}, bypass {leak:?}: ammeter error {worst:e} A"
+        );
     }
 }
 
 fn check_ammeter(circuit: Circuit, block: &dyn Block, ramp: Option<Waveform>) {
-    check_ammeter_with(circuit, block, ramp, Method::Trapezoidal);
+    let worst = ammeter_error(circuit, block, ramp, Tran::new(10e-12, 100e-9), |_| 0.0);
+    assert!(worst < 5e-11, "ammeter error {worst:e} A");
 }
 
-fn check_ammeter_with(
+fn ammeter_error(
     mut circuit: Circuit,
     block: &dyn Block,
     ramp: Option<Waveform>,
-    method: Method,
-) {
+    mut tran: Tran,
+    mut bypass: impl FnMut(f64) -> f64,
+) -> f64 {
     circuit
         .current_source("i1", "0", "out", 0.0)
         .capacitor("c1", "out", "0", 1e-9)
         .resistor("r1", "out", "sense", 1.0)
         .voltage_source("vsense", "sense", "0", 0.0);
     let assembly = circuit.assemble().unwrap();
-    let mut tran = Tran::new(10e-12, 100e-9);
+    let stop = tran.tstop;
     tran.tmax = Some(2e-9);
-    tran.method = method;
-    let sine = Waveform::sin(0.0, 10e-9, Some(1e9), None, None, None, tran.tstop).unwrap();
+    let sine = Waveform::sin(0.0, 10e-9, Some(1e9), None, None, None, stop).unwrap();
     let sources = Sources::new([("i1", sine)].into_iter().chain(ramp.map(|w| ("v1", w))));
     let result = TransientAnalysis::with_blocks(
         &assembly,
@@ -1929,19 +1967,19 @@ fn check_ammeter_with(
     .unwrap()
     .run()
     .unwrap();
+    assert_eq!(result.times().last(), Some(&stop));
     let (tau, w) = (1e-9, TAU * 1e9);
     let wt = w * tau;
-    let worst = result
+    result
         .times()
         .iter()
         .zip(result.signal("i(vsense)").unwrap())
         .map(|(&t, measured)| {
-            let exact = 10e-9 / (1.0 + wt * wt)
+            let rc = 10e-9 / (1.0 + wt * wt)
                 * ((w * t).sin() - wt * (w * t).cos() + wt * (-t / tau).exp());
-            (measured - exact).abs()
+            (measured - (rc - bypass(t))).abs()
         })
-        .fold(0.0, f64::max);
-    assert!(worst < 5e-11, "{method:?}: ammeter error {worst:e} A");
+        .fold(0.0, f64::max)
 }
 
 /// A capacitance that steps from 1 pF to 2 pF at 1 V, as a junction's steps
@@ -2461,53 +2499,86 @@ fn a_tied_charge_does_not_hide_a_missing_transient_solution() {
     }
 }
 
-/// [`NoRoot`] with a charge set by its first input alone.
-struct NoRootWithControlCharge;
+/// A node with a strictly positive conduction current and a charge
+/// controlled by a separate voltage. The offset represents an internal bias.
+struct NoRootWithControlCharge {
+    bias: f64,
+}
 
 impl Block for NoRootWithControlCharge {
     fn terminals(&self) -> usize {
-        4
+        3
     }
 
-    fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {
-        NoRoot.evaluate(v, gmin, out);
+    fn evaluate(&self, v: &[f64], _gmin: f64, out: &mut Linearized) {
+        let x = v[1] - v[2] - 1.0;
+        let current = 1e-3 * x * x + 2e-10;
+        let slope = 2e-3 * x;
+        for (row, sign) in [(1, 1.0), (2, -1.0)] {
+            out.set_current(row, 0, sign * current);
+            out.set_conductance(row, 1, 0, sign * slope);
+            out.set_conductance(row, 2, 0, -sign * slope);
+        }
     }
 
     fn has_charge(&self) -> bool {
         true
     }
 
+    fn charge_voltage_scale(&self) -> f64 {
+        self.bias
+    }
+
     fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {
         let c = 1e-6;
-        out.set_charge(2, 0, c * v[0]);
-        out.set_charge(3, 0, -c * v[0]);
-        out.set_capacitance(2, 0, 0, c);
-        out.set_capacitance(3, 0, 0, -c);
+        let charge = c * (self.bias + v[0] - v[2]);
+        for (row, sign) in [(1, 1.0), (2, -1.0)] {
+            out.set_charge(row, 0, sign * charge);
+            out.set_capacitance(row, 0, 0, sign * c);
+            out.set_capacitance(row, 2, 0, -sign * c);
+        }
     }
 }
 
-/// A fixed control voltage stores a charge that never moves, however short
-/// the step: it earns no rounding allowance.
+/// A fixed control voltage stores a charge that never moves, even when
+/// the charge comes entirely from an internal bias.
 #[test]
 fn a_held_control_charge_does_not_hide_a_missing_transient_solution() {
-    let mut circuit = Circuit::new();
-    circuit
-        .voltage_source("v1", "p", "0", 1.0)
-        .nonlinear("none", ["p", "p", "x", "0"]);
-    let assembly = circuit.assemble().unwrap();
-    let initial = InitialConditions {
-        nodes: vec![("p".into(), 1.0), ("x".into(), 1.0005)],
-        ..Default::default()
-    };
-    for method in [Method::Trapezoidal, Method::Gear2] {
-        let mut tran = Tran::new(1e-9, 10e-9);
-        tran.uic = true;
-        tran.method = method;
-        let blocks: [(&dyn Block, &[usize]); 1] = [(&NoRootWithControlCharge, &[0])];
-        let result =
-            TransientAnalysis::with_blocks(&assembly, tran, &Sources::default(), &initial, &blocks)
-                .and_then(|mut analysis| analysis.run());
-        assert!(result.is_err(), "{method:?}");
+    for (bias, control) in [(0.0, 1.0), (1.0, 0.0)] {
+        let mut circuit = Circuit::new();
+        circuit
+            .voltage_source("v1", "p", "0", control)
+            .nonlinear("none", ["p", "x", "0"]);
+        let assembly = circuit.assemble().unwrap();
+        let initial = InitialConditions {
+            nodes: vec![("p".into(), control), ("x".into(), 1.0005)],
+            ..Default::default()
+        };
+        for method in [Method::Trapezoidal, Method::Gear2] {
+            let mut tran = Tran::new(1e-9, 10e-9);
+            tran.uic = true;
+            tran.method = method;
+            let block = NoRootWithControlCharge { bias };
+            let result = TransientAnalysis::with_blocks(
+                &assembly,
+                tran,
+                &Sources::default(),
+                &initial,
+                &[(&block, &[0])],
+            )
+            .and_then(|mut analysis| analysis.run());
+            assert!(
+                matches!(
+                    result,
+                    Err(TranError::NonConvergence {
+                        time: 0.0,
+                        reason: Reason::IterationLimit
+                    })
+                ),
+                "{method:?}, internal bias {bias}: {:?}",
+                result.err()
+            );
+        }
     }
 }
 

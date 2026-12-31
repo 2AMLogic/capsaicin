@@ -94,10 +94,6 @@ const JUMP_REFINEMENTS: usize = 16;
 /// ties share a rounding of their voltages divided by it as current.
 const FORCE_OHMS: f64 = 1e-7;
 
-/// The largest response to the currents between an instance's terminals,
-/// against that to the same currents from ground, that is rounding.
-const DECOUPLED: f64 = 1e-9;
-
 /// A capacitance of a block that can jump counts as varying over a step
 /// when it moves by more than this fraction.
 const CAPACITANCE_STEP: f64 = 1e-6;
@@ -680,10 +676,6 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     /// What the error weight of each unknown gains from the response to
     /// the terminal charges at a step where a current may step.
     allowance: Vec<f64>,
-    /// One instance's share of `response`, with its drives injected from
-    /// ground and returned between its terminals.
-    from_ground: Vec<f64>,
-    between: Vec<f64>,
     /// The summed magnitudes of the responses to the charge errors.
     response: Vec<f64>,
     /// The tolerances of the iteration at a trial point and at the
@@ -993,8 +985,6 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             newton_rhs: vec![0.0; n],
             update: vec![0.0; n],
             allowance: vec![0.0; n],
-            from_ground: vec![0.0; n],
-            between: vec![0.0; n],
             response: vec![0.0; n],
             newton_options,
         };
@@ -2016,134 +2006,92 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             && (a - b).abs() > self.tran.reltol * a.abs() + absolute
     }
 
-    /// Sums into `response` how far every unknown can move for a current at
-    /// the terminals, divided by the step length: the change of capacitance
-    /// times the change of voltage of the marked instances, or the
-    /// capacitance times a voltage error of all that can jump. The response
-    /// follows series and controlled sources alike. Each terminal of each
-    /// instance is solved for on its own and the magnitudes added, so that
-    /// opposite drives do not cancel in an observer of their difference.
-    ///
-    /// Each drive is injected from ground, but a charge current that enters
-    /// a device at one terminal leaves it at another. An unknown that no
-    /// current between the instance's terminals moves, as an ammeter in a
-    /// return that a gate source closes locally, sees only the path to
-    /// ground and is allowed nothing by that instance.
-    ///
-    /// A charge depends on voltage differences alone, so the drive takes
-    /// every voltage relative to the terminal it feeds: voltages moving
-    /// together add nothing.
-    /// False when the Jacobian of the step cannot be solved.
+    /// Propagates charge error through the step's Jacobian. A change in one
+    /// terminal voltage drives all terminal currents with their signs, so the
+    /// response follows the actual return path before taking magnitudes.
+    /// Distinct voltage drives and instances contribute independently.
     fn charge_response(&mut self, h: f64, all: bool) -> Result<bool, TranError> {
         self.response.fill(0.0);
         let mut factored = false;
-        for g in 0..self.groups.len() {
-            let placed = &self.groups[g].placed;
-            // A smooth charge, such as a diode's, earns no allowance.
+        for group in &self.groups {
+            let placed = &group.placed;
             if !placed.block.capacitance_may_jump() {
                 continue;
             }
             let (terminals, lanes) = (placed.terminals, placed.lanes);
             for lane in 0..lanes {
-                if !(all || self.groups[g].moving[lane]) {
+                if !(all || group.moving[lane]) {
                     continue;
                 }
-                self.from_ground.fill(0.0);
-                self.between.fill(0.0);
-                // The first driven terminal: every other returns to it.
-                let mut back = None;
-                for row in 0..terminals {
-                    let Some((node, drive)) = self.charge_drive(g, lane, row, all) else {
+                // The charge depends on voltage differences. Use one terminal
+                // as the reference, and perturb tied terminals together.
+                let reference = placed.node(lane, 0);
+                let charges = group.trial.charges();
+                for col in 1..terminals {
+                    let node = placed.node(lane, col);
+                    if (0..col).any(|other| placed.node(lane, other) == node) {
                         continue;
+                    }
+                    let voltage = difference(&self.solved, (node, reference));
+                    let scale = if all {
+                        self.tran.vntol + self.tran.reltol * voltage.abs()
+                    } else {
+                        voltage - difference(&self.state.x, (node, reference))
                     };
-                    let back = *back.get_or_insert(node);
-                    for returned in [false, true] {
-                        if returned && back == node {
+                    self.newton_rhs.fill(0.0);
+                    for row in 0..terminals {
+                        let at = placed.node(lane, row);
+                        if at == NO_SLOT {
                             continue;
                         }
-                        self.newton_rhs.fill(0.0);
-                        if node != NO_SLOT {
-                            self.newton_rhs[node as usize] += drive / h;
-                        }
-                        if returned && back != NO_SLOT {
-                            self.newton_rhs[back as usize] -= drive / h;
-                        }
-                        // The matrix is the same for every drive: factor once.
-                        match self.numeric.as_mut() {
-                            Some(factors) if factored && drive.is_finite() => {
-                                S::solve(factors, &self.newton_rhs, &mut self.update);
-                                if self.update.iter().any(|v| !v.is_finite()) {
-                                    return Ok(false);
+                        let capacitance: f64 = (col..terminals)
+                            .filter(|&other| placed.node(lane, other) == node)
+                            .map(|other| {
+                                let c = charges.capacitance(row, other, lane);
+                                if all {
+                                    c
+                                } else {
+                                    c - group.before.capacitance(row, other, lane)
                                 }
-                            }
-                            _ => {
-                                if self.solve_update()?.is_some() {
-                                    return Ok(false);
-                                }
-                                factored = true;
-                            }
+                            })
+                            .sum();
+                        self.newton_rhs[at as usize] += (capacitance * scale) / h;
+                    }
+                    if self.newton_rhs.iter().all(|&drive| drive == 0.0) {
+                        continue;
+                    }
+                    // The matrix is the same for every drive: factor once.
+                    if factored {
+                        S::solve(
+                            self.numeric.as_mut().expect("factored Jacobian"),
+                            &self.newton_rhs,
+                            &mut self.update,
+                        );
+                        if self.update.iter().any(|v| !v.is_finite()) {
+                            return Ok(false);
                         }
-                        let sum = if returned {
-                            &mut self.between
-                        } else {
-                            &mut self.from_ground
-                        };
-                        for (sum, update) in sum.iter_mut().zip(&self.update) {
-                            *sum += update.abs();
+                    } else {
+                        match solve_sparse::<S>(
+                            &self.symbolic,
+                            &mut self.numeric,
+                            self.matrix.values(),
+                            &self.newton_rhs,
+                            &mut self.update,
+                        ) {
+                            Ok(()) => factored = true,
+                            Err(SparseSolveError::Factor(FactorizeError::OutOfMemory)) => {
+                                return Err(TranError::OutOfMemory);
+                            }
+                            Err(_) => return Ok(false),
                         }
                     }
-                }
-                for ((sum, &ground), &between) in self
-                    .response
-                    .iter_mut()
-                    .zip(&self.from_ground)
-                    .zip(&self.between)
-                {
-                    if between > DECOUPLED * ground {
-                        *sum += ground;
+                    for (sum, update) in self.response.iter_mut().zip(&self.update) {
+                        *sum += update.abs();
                     }
                 }
             }
         }
-        Ok(true)
-    }
-
-    /// The node and the charge error that drives it at terminal `row` of
-    /// instance `lane` of group `g`, for [`Self::charge_response`]. The
-    /// ground is a node here: a current drawn there returns elsewhere.
-    fn charge_drive(&self, g: usize, lane: usize, row: usize, all: bool) -> Option<(u32, f64)> {
-        let group = &self.groups[g];
-        let placed = &group.placed;
-        let node = placed.node(lane, row);
-        if group.trial.derivative(row, lane) == 0.0 {
-            return None;
-        }
-        let charges = group.trial.charges();
-        let voltage = |x: &[f64], col: usize| {
-            let at = placed.node(lane, col);
-            if at == NO_SLOT {
-                0.0
-            } else {
-                x[at as usize]
-            }
-        };
-        let drive: f64 = (0..placed.terminals)
-            .map(|col| {
-                let c = charges.capacitance(row, col, lane);
-                let v = voltage(&self.solved, col);
-                if all {
-                    let across = v - voltage(&self.solved, row);
-                    c.abs() * (self.tran.vntol + self.tran.reltol * across.abs())
-                } else {
-                    // A capacitance that moved over the step steps the
-                    // current by its change times the slew.
-                    let moved = |col| voltage(&self.solved, col) - voltage(&self.state.x, col);
-                    (c - group.before.capacitance(row, col, lane)).abs()
-                        * (moved(col) - moved(row)).abs()
-                }
-            })
-            .sum();
-        Some((node, drive.abs()))
+        Ok(factored)
     }
 
     fn worst_name(&self, index: Option<usize>) -> String {

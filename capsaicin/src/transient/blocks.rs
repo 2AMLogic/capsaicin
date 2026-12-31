@@ -491,24 +491,22 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                                     c.abs() * v.abs().max(scale)
                                 })
                                 .sum();
-                            // Distinct nodes at one potential cancel too, which only
-                            // the charge shows: a charge evaluated as zero cannot
-                            // hide a residual. A device with voltages of its own
-                            // rounds them even where its charge cancels.
+                            // At zero charge, even distinct voltages can
+                            // cancel exactly. An internal bias can still
+                            // contribute to rounding at such a point.
                             let charge = charges.charge(row, lane);
-                            let allowed = 64.0 * f64::EPSILON * terms;
-                            let allowed = if scale > 0.0 {
-                                allowed
+                            let terms = if scale > 0.0 {
+                                terms
                             } else {
-                                // The rounding shows in the difference from
-                                // the accepted charge, and is no larger than
-                                // it: a charge that has not moved, however
-                                // large, hides no residual of a short step.
-                                let moved = history
-                                    .accepted_charge(row, lane)
-                                    .map_or(f64::INFINITY, |last| (charge - last).abs());
-                                (64.0 * f64::EPSILON * terms.min(charge.abs())).min(moved)
+                                terms.min(charge.abs())
                             };
+                            // Cap the allowance by the actual charge change.
+                            // A held charge cannot hide an imbalance, even
+                            // when it comes from a large internal bias.
+                            let moved = history
+                                .accepted_charge(row, lane)
+                                .map_or(f64::INFINITY, |last| (charge - last).abs());
+                            let allowed = (64.0 * f64::EPSILON * terms).min(moved);
                             base + c.a0.abs() * allowed
                         }
                     };

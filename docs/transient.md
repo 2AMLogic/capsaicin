@@ -353,11 +353,10 @@ first; its resistive terms add nothing there. `V_min` is
 terminal voltage, and zero for other blocks. For those other blocks the sum
 is also at most `|Q_i|`, the charge evaluated: distinct nodes at one
 potential can give a charge of exactly zero, which has no rounding to
-allow. A constant offset has no capacitance and so changes nothing. The
-allowance of such a block is also at most `a0 |Q_i - Q_i,accepted|`: the
-rounding shows in that difference, so a stored charge that has not moved
-allows nothing however short the step. A MOSFET forms its charges from
-internal voltages and keeps the first bound.
+allow. A constant offset has no capacitance and so changes nothing. For
+every block, the allowance is also at most `a0 |Q_i - Q_i,accepted|`. A
+stored charge that has not moved allows nothing, even when the device
+forms its charge from an internal voltage.
 The residual `b - J x`
 is formed with each capacitor, inductor, coupling and block term as a
 difference from the iterate, so a large companion of a very short step
@@ -400,24 +399,21 @@ one of them are allowed its response, and at a detected crossing the node
 voltages that respond too. Other instances add nothing to it. Second, an
 unknown that has alternated over the last three steps, as the trapezoidal
 rule carries a step on, is allowed the response of every such instance. For
-the response, a current for each terminal charge of each instance, summed
-over the terminal voltages, is injected at the terminal's node: in the first
-case `|change of dQ_i/dV_j over the step| |change of (V_j - V_i)| / h`, the
-size of the step that a capacitance change puts in the current, and in the
-second `|dQ_i/dV_j| (vntol + reltol |V_j - V_i|) / h`. Voltages are taken
-relative to the fed terminal, so a common-mode movement adds nothing
-beyond `vntol`. The step's Jacobian is factored once and solved for each
-current on its own; the magnitudes of the responses are added, so neither
-opposite terminal currents nor the opposite drives of two instances cancel
-in an observer of their difference. A charge current that enters a device
-leaves it again, so each current is also solved returning through another of
-its terminals: an unknown that none of those move, as an ammeter in a return
-that a gate source closes locally, is allowed nothing by that instance.
-Series and controlled sources
-therefore follow the current they carry or copy. A charge that stays linear,
-and the charges of smooth blocks such as a diode, keep the usual weights.
-An instance whose capacitance moves on an otherwise smooth step still earns
-the first allowance, which shrinks in proportion to the step.
+each response, take the voltage of one device terminal as the reference
+and perturb each other terminal voltage in turn. Perturb terminals tied
+to the same node together. The injected currents at all terminals are
+the signed capacitance column times the voltage perturbation divided by
+the step length `h`. For a changing capacitance, use its change and the
+step's change in relative voltage. For an alternating correction, use the
+trial capacitance and `vntol + reltol |V_j - V_ref|`. The step's Jacobian
+is factored once and solved for the full vector of currents from each
+perturbation. This lets a gate current and its return cancel at a local
+ammeter, or contribute in proportion to a partial return path. Take
+magnitudes after each solve and add them across the perturbations and
+devices. Series and controlled sources follow the current they carry or
+copy. Smooth blocks such as diodes use the ordinary weights. Along a smooth
+trajectory of a block that can jump, the allowance from changing
+capacitance shrinks in proportion to the step length.
 
 `Block::capacitance_crossing` checks the accepted and trial voltages of a
 failing step for a corner. In BSIM4 this includes the drain/source exchange and the
