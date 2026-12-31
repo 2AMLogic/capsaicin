@@ -492,11 +492,10 @@ pub(super) fn rf_network(
     };
     assert!(flat.params.set("rbodymod", 0.0));
     let p = &fet.params;
-    // Each of the `m` devices has a network of its own.
-    let conductance = |r: f64| fet.instance.m * (1.0 / r.max(1e-3) + p.gbmin);
     let mut network = Network::assemble(&flat, checked, bias, (0.0, 0.0));
     assert_eq!(p.rbodymod, 1);
-    network.resistors = Some([p.rbpb, p.rbsb, p.rbps, p.rbdb, p.rbpd].map(conductance));
+    // Each of the `m` devices has a network of its own.
+    network.resistors = Some(substrate_branches(p).map(|(a, b, g)| (a, b, fet.instance.m * g)));
     // The values here only mark that the two internal nodes exist.
     network.series = (1.0, 1.0);
     network.intrinsic = network.intrinsic.with_resistances_outside();
