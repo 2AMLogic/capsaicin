@@ -653,3 +653,77 @@ fn a_jump_uses_the_same_sub_ulp_duration_for_built_in_and_block_charge() {
     assert_eq!(run.groups[0].history.accepted_time(), Some(t));
     assert!((run.groups[0].history.accepted_charge(0, 0).unwrap() - 0.75e-9).abs() < 1e-20);
 }
+
+/// A step with no predictor solves two half steps, and with blocks a
+/// restart prediction too, before the whole step is committed. No later
+/// step reads that current (the next one is backward Euler), so it does
+/// not show in a result and is checked here.
+#[test]
+fn an_unpredicted_step_commits_the_current_of_the_whole_step() {
+    const C: f64 = 1e-9;
+    let block = Capacitors(vec![C]);
+    let lanes: &[usize] = &[0];
+    // A corner at 2 us and a jump at 5 us.
+    let drive = Waveform::pwl(vec![
+        (0.0, 0.0),
+        (2.0 * H, 1.0),
+        (5.0 * H, 1.0),
+        (5.0 * H, 2.0),
+        (10.0 * H, 2.0),
+    ])
+    .unwrap();
+    // With `uic` the first step starts from absolute voltages.
+    for (uic, blocks) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut circuit = Circuit::new();
+        circuit
+            .voltage_source("v1", "in", "0", 0.0)
+            .resistor("r1", "in", "out", 1e3)
+            .capacitor("c1", "out", "0", C);
+        let placed: &[(&dyn Block, &[usize])] = if blocks {
+            circuit.nonlinear("q1", ["out", "0"]);
+            &[(&block, lanes)]
+        } else {
+            &[]
+        };
+        let assembly = circuit.assemble().unwrap();
+        let initial = InitialConditions {
+            nodes: if uic {
+                vec![("out".into(), 0.5)]
+            } else {
+                vec![]
+            },
+            elements: vec![],
+        };
+        let mut tran = Tran::new(0.1 * H, 10.0 * H);
+        tran.uic = uic;
+        let sources = Sources::new([("v1", drive.clone())]);
+        let mut analysis =
+            TransientAnalysis::with_blocks(&assembly, tran, &sources, &initial, placed).unwrap();
+        analysis.step().unwrap();
+        let mut checked = 0;
+        loop {
+            let (t, v, depth) = (
+                analysis.state.time,
+                analysis.state.capacitor_voltage[0],
+                analysis.state.depth,
+            );
+            if analysis.step().unwrap().is_none() {
+                break;
+            }
+            let s = &analysis.state;
+            // The current at a jump is that of the jump's own solve.
+            if depth > 0 || s.time == 5.0 * H {
+                continue;
+            }
+            let expected = C * (s.capacitor_voltage[0] - v) / (s.time - t);
+            let current = s.capacitor_current[0];
+            assert!(
+                (current - expected).abs() <= 1e-6 * expected.abs() + 1e-12,
+                "uic {uic}, blocks {blocks}, t {:e}: {current:e} not {expected:e}",
+                s.time
+            );
+            checked += 1;
+        }
+        assert!(checked >= 3, "uic {uic}, blocks {blocks}: {checked}");
+    }
+}

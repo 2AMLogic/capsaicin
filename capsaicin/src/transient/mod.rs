@@ -1241,7 +1241,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         } else if predicted {
             self.error(coefficients.error_factor, h)
         } else {
-            match self.halving_error(t_new, &coefficients)? {
+            match self.halving_error(t_new)? {
                 StepCheck::Estimate(error) => error,
                 StepCheck::NewtonFailure(reason) => {
                     return self.reject(t, proposal, h, 0.0, Failure::Newton(reason));
@@ -1279,9 +1279,10 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 self.predict_restart_currents()?;
             } else {
                 self.predict_restart_currents_blocks()?;
-                // The commit reads the capacitor companions of the step.
-                self.load(t_new, &coefficients, StepStart::Accepted);
             }
+            // The half steps and the restart predictor leave companions of
+            // their own, and the commit reads those of the whole step.
+            self.load_capacitor_companions(&coefficients, StepStart::Accepted);
         }
         self.before_jump = None;
         // Nothing of the step is published until the jump is solved too.
@@ -1536,9 +1537,10 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// from those and the sources, and a jump that an inconsistent initial
     /// state forces on them does not shrink with the step.
     ///
-    /// Leaves the whole step in `solved` and the history as it was. When
+    /// Leaves the whole step in `solved` and the history as it was, but not
+    /// its system: an accepted step reloads its capacitor companions. When
     /// no time lies between the endpoints there is no correction to weigh.
-    fn halving_error(&mut self, t_new: f64, whole: &Coefficients) -> Result<StepCheck, TranError> {
+    fn halving_error(&mut self, t_new: f64) -> Result<StepCheck, TranError> {
         let t = self.state.time;
         let middle = t + 0.5 * (t_new - t);
         if middle <= t || middle >= t_new {
@@ -1565,7 +1567,6 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             swap(&mut group.whole_trial, &mut group.trial);
         }
         self.solved.copy_from_slice(&self.predicted);
-        self.load(t_new, whole, StepStart::Accepted);
         Ok(checked)
     }
 
@@ -1876,32 +1877,16 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// `t_new`. Allocates nothing.
     fn load(&mut self, t_new: f64, c: &Coefficients, start: StepStart) {
         self.load_sources(t_new);
+        self.load_capacitor_companions(c, start);
         // A circuit with blocks solves for the Newton update from absolute
         // voltages: the update is the increment.
         let increments = self.groups.is_empty() && self.uses_voltage_increments();
         let a = self.assembly;
         let s = &self.state;
-        let (x, capacitor_voltage) = match start {
-            StepStart::Accepted => (&s.x, &s.capacitor_voltage),
-            StepStart::Startup | StepStart::Staged => {
-                (&self.staged_x, &self.staged_capacitor_voltage)
-            }
+        let x = match start {
+            StepStart::Accepted => &s.x,
+            StepStart::Startup | StepStart::Staged => &self.staged_x,
         };
-        for k in 0..self.admittance.len() {
-            let farads = a.capacitors.farads[k];
-            self.admittance[k] = c.a0 * farads;
-            let voltage = if !self.groups.is_empty() {
-                let slot = a.capacitors.current[k];
-                difference(&self.solved, (slot.p, slot.m)) - capacitor_voltage[k]
-            } else if increments {
-                0.0
-            } else {
-                -capacitor_voltage[k]
-            };
-            self.capacitor_source[k] = self.admittance[k] * voltage
-                - c.a2 * farads * s.capacitor_delta[k]
-                - c.kappa * s.capacitor_current[k];
-        }
         for k in 0..self.inductor_impedance.len() {
             let henries = a.inductors.henries[k];
             let branch = a.inductors.slots[k].branch.rhs as usize;
@@ -1996,6 +1981,34 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         stamp::admittances(&a.capacitors.slots, &self.admittance, m);
         if self.groups.is_empty() {
             stamp::currents(&a.capacitors.current, &self.capacitor_source, m);
+        }
+    }
+
+    /// The admittance and equivalent source of each capacitor's companion
+    /// model for a step with `c`. With blocks the source is the current at
+    /// the iterate in `solved`.
+    fn load_capacitor_companions(&mut self, c: &Coefficients, start: StepStart) {
+        let increments = self.groups.is_empty() && self.uses_voltage_increments();
+        let a = self.assembly;
+        let s = &self.state;
+        let capacitor_voltage = match start {
+            StepStart::Accepted => &s.capacitor_voltage,
+            StepStart::Startup | StepStart::Staged => &self.staged_capacitor_voltage,
+        };
+        for k in 0..self.admittance.len() {
+            let farads = a.capacitors.farads[k];
+            self.admittance[k] = c.a0 * farads;
+            let voltage = if !self.groups.is_empty() {
+                let slot = a.capacitors.current[k];
+                difference(&self.solved, (slot.p, slot.m)) - capacitor_voltage[k]
+            } else if increments {
+                0.0
+            } else {
+                -capacitor_voltage[k]
+            };
+            self.capacitor_source[k] = self.admittance[k] * voltage
+                - c.a2 * farads * s.capacitor_delta[k]
+                - c.kappa * s.capacitor_current[k];
         }
     }
 
