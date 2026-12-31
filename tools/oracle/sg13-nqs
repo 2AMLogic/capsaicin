@@ -156,10 +156,7 @@ def describe_key(key):
 def differences(got, want):
     """The share of the tolerance of every entry."""
     require(got.keys() == want.keys() and want, "missing values")
-    return {
-        key: share(got[key], value, key[0])
-        for key, value in want.items()
-    }
+    return {key: share(got[key], value, key[0]) for key, value in want.items()}
 
 
 def compare_ports(label, got, want):
@@ -306,8 +303,7 @@ def selection(run, ngspice, osdi, source, library, wrapper, celsius, inputs, our
         deck, control = deck_head(f"SG13G2 {wrapper}", library, celsius, osdi)
         deck += [f"v{p} {p} 0 {v!r}" for p, v in zip(ports, biases[0])]
         deck.append(
-            f"x1 {' '.join(ports)} {wrapper} "
-            + " ".join(sg13_psp.assignments(inputs))
+            f"x1 {' '.join(ports)} {wrapper} " + " ".join(sg13_psp.assignments(inputs))
         )
         deck = deck + control + commands + ["quit", ".endc", ".end"]
         return runner(run / name, ngspice, "\n".join(deck) + "\n")
