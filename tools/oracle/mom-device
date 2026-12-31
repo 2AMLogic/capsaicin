@@ -35,7 +35,16 @@
 
 set -euo pipefail
 
-SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+# Locate the shared helpers even through symlinks on systems without realpath.
+script_path=${BASH_SOURCE[0]}
+while [ -L "$script_path" ]; do
+  target=$(readlink "$script_path")
+  case $target in
+    /*) script_path=$target ;;
+    *) script_path=$(dirname "$script_path")/$target ;;
+  esac
+done
+SELF_DIR=$(CDPATH='' cd -P -- "$(dirname "$script_path")" && pwd -P)
 ROOT=$(cd "$SELF_DIR/../.." && pwd -P)
 OSDI=$SELF_DIR/osdi
 PIN_FILE=$SELF_DIR/osdi.lock
@@ -45,41 +54,8 @@ MODULES='cap_cmomi cap_cmomf'
 ORACLE_HOME=${CAPSAICIN_ORACLE_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/capsaicin/oracle}
 COMPARE=$ROOT/capsaicin-verilog-a-devices/tests/mom_block/compare.rs
 
-die() { printf 'mom-device: %s\n' "$*" >&2; exit 1; }
-log() { printf 'mom-device: %s\n' "$*" >&2; }
-usage() {
-  awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
-}
-
-# lock_value KEY: the value of the KEY= line of the pin file.
-lock_value() {
-  local v
-  v=$(sed -n "s/^$1=//p" "$PIN_FILE") || die "cannot read $PIN_FILE"
-  v=${v%%$'\n'*}
-  [ -n "$v" ] || die "$PIN_FILE has no $1= line"
-  printf '%s\n' "$v"
-}
-
-# outside_repository DIR: DIR as an absolute path with its links resolved,
-# refused when it is the repository or lies inside it. Nothing is created:
-# the part of DIR that exists is resolved and the rest appended.
-outside_repository() {
-  local at=$1 rest='' real
-  case $at in /*) ;; *) at=$PWD/$at ;; esac
-  while [ ! -d "$at" ]; do
-    case ${at##*/} in
-      ..) die "$1 goes up from a directory that does not exist" ;;
-    esac
-    rest=/${at##*/}$rest
-    at=$(dirname "$at")
-  done
-  real=$(cd "$at" && pwd -P)
-  real=${real%/}$rest
-  case $real/ in
-    "$ROOT"/*) die "$1 is inside the repository: set CAPSAICIN_ORACLE_HOME outside it" ;;
-  esac
-  printf '%s\n' "$real"
-}
+# shellcheck source=tools/oracle/device-common.sh
+source "$SELF_DIR/device-common.sh"
 
 # module_dir MODULE: the directory of the module's source in the checkout.
 module_dir() {
@@ -225,11 +201,6 @@ CRATE=''
 # the validated home, not TMPDIR, which may lie inside the repository.
 mkdir -p "$ORACLE_HOME"
 WORK=$(mktemp -d "$ORACLE_HOME/mom-device-work.XXXXXX")
-# shellcheck disable=SC2317 # run by the trap
-cleanup() {
-  rm -rf "${WORK:?}"
-  if [ -n "$CRATE" ] && [ "$KEEP" != 1 ]; then rm -rf "${CRATE:?}"; fi
-}
 trap cleanup EXIT
 
 SOURCE=$("$OSDI" --source)
