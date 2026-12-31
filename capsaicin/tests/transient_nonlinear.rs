@@ -1861,7 +1861,53 @@ fn a_capacitance_crossing_preserves_an_independent_ammeter() {
     check_ammeter(circuit, &Stepped, Some(ramp));
 }
 
-fn check_ammeter(mut circuit: Circuit, block: &dyn Block, ramp: Option<Waveform>) {
+/// A MOSFET whose gate source returns to the ammeter's own return node
+/// supplies its whole charge current locally: none of it passes the
+/// ammeter, which keeps its error control.
+#[test]
+fn a_mosfet_with_a_local_return_preserves_current_error_control() {
+    let mut params = Params::with_polarity(Polarity::Nmos);
+    for (name, value) in [
+        ("toxe", 4e-9),
+        ("toxm", 4e-9),
+        ("toxp", 4e-9),
+        ("paramchk", 0.0),
+        ("vth0", 0.4),
+        ("u0", 0.04),
+    ] {
+        params.set(name, value);
+    }
+    let card = Dc::new(params, Polarity::Nmos, 27.0);
+    let instance = Instance {
+        w: 10e-6,
+        l: 1e-6,
+        m: 300.0,
+        ..Default::default()
+    };
+    let block = MosfetBlock::new([(&card, &instance)]).unwrap();
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut circuit = Circuit::new();
+        circuit
+            .voltage_source("v1", "gate", "sense", 0.0)
+            .nonlinear(
+                "m1",
+                block.connections(0, ["sense", "gate", "sense", "sense"], "m1"),
+            );
+        let ramp = Waveform::pwl(vec![(0.0, 0.2), (20e-9, 0.9)]).unwrap();
+        check_ammeter_with(circuit, &block, Some(ramp), method);
+    }
+}
+
+fn check_ammeter(circuit: Circuit, block: &dyn Block, ramp: Option<Waveform>) {
+    check_ammeter_with(circuit, block, ramp, Method::Trapezoidal);
+}
+
+fn check_ammeter_with(
+    mut circuit: Circuit,
+    block: &dyn Block,
+    ramp: Option<Waveform>,
+    method: Method,
+) {
     circuit
         .current_source("i1", "0", "out", 0.0)
         .capacitor("c1", "out", "0", 1e-9)
@@ -1870,6 +1916,7 @@ fn check_ammeter(mut circuit: Circuit, block: &dyn Block, ramp: Option<Waveform>
     let assembly = circuit.assemble().unwrap();
     let mut tran = Tran::new(10e-12, 100e-9);
     tran.tmax = Some(2e-9);
+    tran.method = method;
     let sine = Waveform::sin(0.0, 10e-9, Some(1e9), None, None, None, tran.tstop).unwrap();
     let sources = Sources::new([("i1", sine)].into_iter().chain(ramp.map(|w| ("v1", w))));
     let result = TransientAnalysis::with_blocks(
@@ -1894,7 +1941,7 @@ fn check_ammeter(mut circuit: Circuit, block: &dyn Block, ramp: Option<Waveform>
             (measured - exact).abs()
         })
         .fold(0.0, f64::max);
-    assert!(worst < 5e-11, "ammeter error {worst:e} A");
+    assert!(worst < 5e-11, "{method:?}: ammeter error {worst:e} A");
 }
 
 /// A capacitance that steps from 1 pF to 2 pF at 1 V, as a junction's steps
@@ -2411,6 +2458,56 @@ fn a_tied_charge_does_not_hide_a_missing_transient_solution() {
             .and_then(|mut analysis| analysis.run());
             assert!(result.is_err(), "{method:?}, bias {bias}");
         }
+    }
+}
+
+/// [`NoRoot`] with a charge set by its first input alone.
+struct NoRootWithControlCharge;
+
+impl Block for NoRootWithControlCharge {
+    fn terminals(&self) -> usize {
+        4
+    }
+
+    fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {
+        NoRoot.evaluate(v, gmin, out);
+    }
+
+    fn has_charge(&self) -> bool {
+        true
+    }
+
+    fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {
+        let c = 1e-6;
+        out.set_charge(2, 0, c * v[0]);
+        out.set_charge(3, 0, -c * v[0]);
+        out.set_capacitance(2, 0, 0, c);
+        out.set_capacitance(3, 0, 0, -c);
+    }
+}
+
+/// A fixed control voltage stores a charge that never moves, however short
+/// the step: it earns no rounding allowance.
+#[test]
+fn a_held_control_charge_does_not_hide_a_missing_transient_solution() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "p", "0", 1.0)
+        .nonlinear("none", ["p", "p", "x", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let initial = InitialConditions {
+        nodes: vec![("p".into(), 1.0), ("x".into(), 1.0005)],
+        ..Default::default()
+    };
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut tran = Tran::new(1e-9, 10e-9);
+        tran.uic = true;
+        tran.method = method;
+        let blocks: [(&dyn Block, &[usize]); 1] = [(&NoRootWithControlCharge, &[0])];
+        let result =
+            TransientAnalysis::with_blocks(&assembly, tran, &Sources::default(), &initial, &blocks)
+                .and_then(|mut analysis| analysis.run());
+        assert!(result.is_err(), "{method:?}");
     }
 }
 

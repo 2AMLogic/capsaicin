@@ -353,7 +353,11 @@ first; its resistive terms add nothing there. `V_min` is
 terminal voltage, and zero for other blocks. For those other blocks the sum
 is also at most `|Q_i|`, the charge evaluated: distinct nodes at one
 potential can give a charge of exactly zero, which has no rounding to
-allow. A constant offset has no capacitance and so changes nothing.
+allow. A constant offset has no capacitance and so changes nothing. The
+allowance of such a block is also at most `a0 |Q_i - Q_i,accepted|`: the
+rounding shows in that difference, so a stored charge that has not moved
+allows nothing however short the step. A MOSFET forms its charges from
+internal voltages and keeps the first bound.
 The residual `b - J x`
 is formed with each capacitor, inductor, coupling and block term as a
 difference from the iterate, so a large companion of a very short step
@@ -405,7 +409,11 @@ relative to the fed terminal, so a common-mode movement adds nothing
 beyond `vntol`. The step's Jacobian is factored once and solved for each
 current on its own; the magnitudes of the responses are added, so neither
 opposite terminal currents nor the opposite drives of two instances cancel
-in an observer of their difference. Series and controlled sources
+in an observer of their difference. A charge current that enters a device
+leaves it again, so each current is also solved returning through another of
+its terminals: an unknown that none of those move, as an ammeter in a return
+that a gate source closes locally, is allowed nothing by that instance.
+Series and controlled sources
 therefore follow the current they carry or copy. A charge that stays linear,
 and the charges of smooth blocks such as a diode, keep the usual weights.
 An instance whose capacitance moves on an otherwise smooth step still earns

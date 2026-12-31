@@ -94,6 +94,10 @@ const JUMP_REFINEMENTS: usize = 16;
 /// ties share a rounding of their voltages divided by it as current.
 const FORCE_OHMS: f64 = 1e-7;
 
+/// The largest response to the currents between an instance's terminals,
+/// against that to the same currents from ground, that is rounding.
+const DECOUPLED: f64 = 1e-9;
+
 /// A capacitance of a block that can jump counts as varying over a step
 /// when it moves by more than this fraction.
 const CAPACITANCE_STEP: f64 = 1e-6;
@@ -676,6 +680,10 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     /// What the error weight of each unknown gains from the response to
     /// the terminal charges at a step where a current may step.
     allowance: Vec<f64>,
+    /// One instance's share of `response`, with its drives injected from
+    /// ground and returned between its terminals.
+    from_ground: Vec<f64>,
+    between: Vec<f64>,
     /// The summed magnitudes of the responses to the charge errors.
     response: Vec<f64>,
     /// The tolerances of the iteration at a trial point and at the
@@ -985,6 +993,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             newton_rhs: vec![0.0; n],
             update: vec![0.0; n],
             allowance: vec![0.0; n],
+            from_ground: vec![0.0; n],
+            between: vec![0.0; n],
             response: vec![0.0; n],
             newton_options,
         };
@@ -2014,6 +2024,12 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// instance is solved for on its own and the magnitudes added, so that
     /// opposite drives do not cancel in an observer of their difference.
     ///
+    /// Each drive is injected from ground, but a charge current that enters
+    /// a device at one terminal leaves it at another. An unknown that no
+    /// current between the instance's terminals moves, as an ammeter in a
+    /// return that a gate source closes locally, sees only the path to
+    /// ground and is allowed nothing by that instance.
+    ///
     /// A charge depends on voltage differences alone, so the drive takes
     /// every voltage relative to the terminal it feeds: voltages moving
     /// together add nothing.
@@ -2032,29 +2048,59 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 if !(all || self.groups[g].moving[lane]) {
                     continue;
                 }
+                self.from_ground.fill(0.0);
+                self.between.fill(0.0);
+                // The first driven terminal: every other returns to it.
+                let mut back = None;
                 for row in 0..terminals {
                     let Some((node, drive)) = self.charge_drive(g, lane, row, all) else {
                         continue;
                     };
-                    self.newton_rhs.fill(0.0);
-                    self.newton_rhs[node] = drive / h;
-                    // The matrix is the same for every drive: factor once.
-                    match self.numeric.as_mut() {
-                        Some(factors) if factored && drive.is_finite() => {
-                            S::solve(factors, &self.newton_rhs, &mut self.update);
-                            if self.update.iter().any(|v| !v.is_finite()) {
-                                return Ok(false);
+                    let back = *back.get_or_insert(node);
+                    for returned in [false, true] {
+                        if returned && back == node {
+                            continue;
+                        }
+                        self.newton_rhs.fill(0.0);
+                        if node != NO_SLOT {
+                            self.newton_rhs[node as usize] += drive / h;
+                        }
+                        if returned && back != NO_SLOT {
+                            self.newton_rhs[back as usize] -= drive / h;
+                        }
+                        // The matrix is the same for every drive: factor once.
+                        match self.numeric.as_mut() {
+                            Some(factors) if factored && drive.is_finite() => {
+                                S::solve(factors, &self.newton_rhs, &mut self.update);
+                                if self.update.iter().any(|v| !v.is_finite()) {
+                                    return Ok(false);
+                                }
+                            }
+                            _ => {
+                                if self.solve_update()?.is_some() {
+                                    return Ok(false);
+                                }
+                                factored = true;
                             }
                         }
-                        _ => {
-                            if self.solve_update()?.is_some() {
-                                return Ok(false);
-                            }
-                            factored = true;
+                        let sum = if returned {
+                            &mut self.between
+                        } else {
+                            &mut self.from_ground
+                        };
+                        for (sum, update) in sum.iter_mut().zip(&self.update) {
+                            *sum += update.abs();
                         }
                     }
-                    for (sum, update) in self.response.iter_mut().zip(&self.update) {
-                        *sum += update.abs();
+                }
+                for ((sum, &ground), &between) in self
+                    .response
+                    .iter_mut()
+                    .zip(&self.from_ground)
+                    .zip(&self.between)
+                {
+                    if between > DECOUPLED * ground {
+                        *sum += ground;
                     }
                 }
             }
@@ -2063,12 +2109,13 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     }
 
     /// The node and the charge error that drives it at terminal `row` of
-    /// instance `lane` of group `g`, for [`Self::charge_response`].
-    fn charge_drive(&self, g: usize, lane: usize, row: usize, all: bool) -> Option<(usize, f64)> {
+    /// instance `lane` of group `g`, for [`Self::charge_response`]. The
+    /// ground is a node here: a current drawn there returns elsewhere.
+    fn charge_drive(&self, g: usize, lane: usize, row: usize, all: bool) -> Option<(u32, f64)> {
         let group = &self.groups[g];
         let placed = &group.placed;
         let node = placed.node(lane, row);
-        if node == NO_SLOT || group.trial.derivative(row, lane) == 0.0 {
+        if group.trial.derivative(row, lane) == 0.0 {
             return None;
         }
         let charges = group.trial.charges();
@@ -2096,7 +2143,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 }
             })
             .sum();
-        Some((node as usize, drive.abs()))
+        Some((node, drive.abs()))
     }
 
     fn worst_name(&self, index: Option<usize>) -> String {

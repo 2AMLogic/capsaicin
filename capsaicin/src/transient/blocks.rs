@@ -495,12 +495,21 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                             // the charge shows: a charge evaluated as zero cannot
                             // hide a residual. A device with voltages of its own
                             // rounds them even where its charge cancels.
-                            let terms = if scale > 0.0 {
-                                terms
+                            let charge = charges.charge(row, lane);
+                            let allowed = 64.0 * f64::EPSILON * terms;
+                            let allowed = if scale > 0.0 {
+                                allowed
                             } else {
-                                terms.min(charges.charge(row, lane).abs())
+                                // The rounding shows in the difference from
+                                // the accepted charge, and is no larger than
+                                // it: a charge that has not moved, however
+                                // large, hides no residual of a short step.
+                                let moved = history
+                                    .accepted_charge(row, lane)
+                                    .map_or(f64::INFINITY, |last| (charge - last).abs());
+                                (64.0 * f64::EPSILON * terms.min(charge.abs())).min(moved)
                             };
-                            base + 64.0 * f64::EPSILON * c.a0.abs() * terms
+                            base + c.a0.abs() * allowed
                         }
                     };
                 }
