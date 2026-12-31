@@ -121,6 +121,27 @@ impl PspDevice {
         }
         out
     }
+
+    /// [`PspDevice::arguments`] for a binding that must use everything the
+    /// card and the line state: a parameter the model does not declare is an
+    /// error, which names it, the card and the wrapper's line.
+    pub fn complete_arguments<'a>(
+        &self,
+        declared: &[&'a str],
+    ) -> Result<Vec<(&'a str, f64)>, Error> {
+        let bound = self.arguments(declared);
+        if bound.unhandled.is_empty() {
+            return Ok(bound.arguments);
+        }
+        let names: Vec<&str> = bound.unhandled.iter().map(|(n, _)| n.as_str()).collect();
+        Err(Error::new(format!(
+            "`{}` on card `{}` states parameters the model does not declare: `{}`",
+            self.resolved.mos,
+            self.resolved.bin,
+            names.join("`, `")
+        ))
+        .at(self.resolved.location.clone()))
+    }
 }
 
 impl Library {

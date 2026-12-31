@@ -2905,14 +2905,18 @@ all zero.
 - **Non-quasi-static** (`psp103_nqs.va`) and **self-heating** (`psp103t.va`):
   not generated.
 - **Noise:** not compared, and capsaicin has no noise analysis for the block.
-- **Transient:** no PSP transient is compared with the oracle.
-- **Parameters:** only the two cards above. Binning (`swgeo=2`), the local
+- **Transient:** none in the matrix. One SG13G2 inverter is compared
+  ([library devices and a circuit](../tools/oracle/README.md#sg13g2-psp-library-devices-and-inverter)).
+- **Parameters:** only the two cards above, in the matrix. Binning (`swgeo=2`), the local
   model (`swgeo=0`), edge transistors, stress and well proximity, and `dta`
   are not exercised.
 - **Outside the ranges above** in geometry, temperature or bias, including
   junction breakdown and frequencies other than 1 MHz.
-- **SG13G2 library cards**, their subcircuit geometry and circuit-level use:
-  #250.
+- **SG13G2 library cards** are outside the matrix.
+  [`tools/oracle/sg13-psp`](../tools/oracle/README.md#sg13g2-psp-library-devices-and-inverter)
+  compares the quasi-static MOSFET, clamp and MOS capacitor wrappers and an
+  inverter (#661), and lists the cases it leaves. Their non-quasi-static
+  cards are #662.
 
 #### The BSIM-CMG DC block
 

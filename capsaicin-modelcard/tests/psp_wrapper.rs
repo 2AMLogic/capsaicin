@@ -120,6 +120,14 @@ Nfet d g s b card l=0.3u
 .model card psp103va
 Nfet d g s b card
 .ends
+.subckt clamp VDD VSS w=168u m=1
+.model card psp103va type=1 toxo=2e-9
+Npmos VDD VSS VSS VSS card w=w l=0.36u mult='m'
+.ends
+.subckt unresolved G SUB
+.model card psp103va type=1 vfbo='-1*corner_vfbo'
+Nfet SUB G SUB SUB card w=1u l=1u
+.ends
 .endl tt
 .lib scaled
 .option scale=0.5
@@ -336,4 +344,29 @@ fn the_card_and_psp_give_what_the_line_leaves_out() {
     assert_eq!((device.resolved.w, device.resolved.l), (10e-6, 10e-6));
     assert_eq!(device.polarity, 1);
     assert_eq!(device.resolved.param("type"), None);
+}
+
+#[test]
+fn a_two_port_wrapper_wires_terminals_to_its_ports() {
+    let device = library("clamp")
+        .resolve_psp(&Instance::subckt("clamp").m(2.0))
+        .unwrap();
+    assert_eq!(device.ports, ["VDD", "VSS", "VSS", "VSS"]);
+    assert_eq!(device.resolved.instance_param("mult"), Some(2.0));
+}
+
+#[test]
+fn an_unhandled_or_unresolved_card_input_is_named() {
+    let lib = library("complete");
+    let device = lib.resolve_psp(&Instance::subckt("clamp")).unwrap();
+    let declared = ["TYPE", "TOXO", "W", "L", "MULT"];
+    assert_eq!(device.complete_arguments(&declared).unwrap().len(), 5);
+    let error = device
+        .complete_arguments(&["TYPE", "W", "L", "MULT"])
+        .unwrap_err();
+    assert!(error.message().contains("`toxo`"), "{error}");
+    let error = lib
+        .resolve_psp(&Instance::subckt("unresolved"))
+        .unwrap_err();
+    assert!(error.message().contains("corner_vfbo"), "{error}");
 }
