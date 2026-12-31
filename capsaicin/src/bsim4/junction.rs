@@ -93,6 +93,8 @@ impl Diode {
     /// the voltage `v` of the body side against the terminal, forward
     /// positive for both polarities.
     pub(super) fn current(&self, v: f64) -> (f64, f64) {
+        #[cfg(test)]
+        super::block::DIODE_CALLS.with(|calls| calls.set(calls.get() + 1));
         let (mut current, mut conductance) = if self.saturation > 0.0 {
             match (self.forward, self.reverse) {
                 (Some(line), _) if v > line.voltage => line.at(v),
@@ -392,6 +394,9 @@ impl Dc {
 
     /// The source and drain junction diodes of one device, in that order.
     pub(super) fn diodes(&self, inst: &Instance) -> Result<[Diode; 2], Unsupported> {
+        if let Some(setup) = &self.setup {
+            return Ok(setup.diodes);
+        }
         Ok([
             self.diode(inst, Side::Source)?,
             self.diode(inst, Side::Drain)?,

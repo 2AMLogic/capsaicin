@@ -78,6 +78,17 @@ pub struct Dc {
     /// The caller stamps the source and drain resistances:
     /// [`Dc::with_resistances_outside`].
     resistances_outside: bool,
+    /// The setup of the one instance a [`Block`](super::Block) lane holds,
+    /// computed once. Set only on a card that [`Dc::for_current`] scaled to
+    /// that instance and that nothing changes afterwards.
+    pub(super) setup: Option<Setup>,
+}
+
+/// The bias-independent results an evaluation reads many times over.
+#[derive(Clone, Debug)]
+pub(super) struct Setup {
+    pub(super) sized: Sized,
+    pub(super) diodes: [Diode; 2],
 }
 
 /// The operating point of one instance: the drain current into the drain
@@ -183,6 +194,7 @@ pub(super) struct Dimensions {
 
 /// The quantities that depend on the instance geometry and the temperature
 /// but not on the bias: section 1.3 and the doping terms of 2.2 and 2.4.
+#[derive(Clone, Debug)]
 pub(super) struct Sized {
     pub(super) leff: f64,
     pub(super) weffp: f64,
@@ -414,6 +426,7 @@ impl Dc {
             temp_k: temp_c + KELVIN,
             checked_geometry: None,
             resistances_outside: false,
+            setup: None,
         }
     }
 
@@ -958,6 +971,7 @@ impl Dc {
             temp_k: self.temp_k,
             checked_geometry: self.checked_geometry,
             resistances_outside: self.resistances_outside,
+            setup: None,
         };
         dc.check(inst)?;
         Ok(dc)
@@ -1075,6 +1089,9 @@ impl Dc {
     /// quantities derived from the doping (2.2.7, 2.4.2), on a card
     /// already scaled to the instance.
     pub(super) fn size(&self, inst: &Instance) -> Result<Sized, Unsupported> {
+        if let Some(setup) = &self.setup {
+            return Ok(setup.sized.clone());
+        }
         let p = &self.params;
         // The cards write dopings in cm⁻³; the equations are in metres.
         let ndep = p.ndep * 1.0e6;
@@ -2220,7 +2237,19 @@ impl Dc {
         vgs: f64,
         vbs: f64,
     ) -> Result<OperatingPoint, Unsupported> {
-        let dc = self.for_current(inst)?;
+        self.for_current(inst)?.evaluate_scaled(inst, vds, vgs, vbs)
+    }
+
+    /// [`Dc::evaluate`] on a card [`Dc::for_current`] has already scaled to
+    /// `inst`.
+    pub(super) fn evaluate_scaled(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        vbs: f64,
+    ) -> Result<OperatingPoint, Unsupported> {
+        let dc = self;
         let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
         let mut point = dc.biased(inst, at.vds, at.vgs, at.vbs)?;
         let diodes = dc.diodes(inst)?;
@@ -2597,7 +2626,7 @@ impl Dc {
     /// The DC core of the equivalent n-channel device in forward operation
     /// (`vds` at or above zero). `id` is the current into the drain, `isub`
     /// the substrate current of impact ionisation, both positive.
-    fn core_n<const TRACK: bool>(
+    pub(super) fn core_n<const TRACK: bool>(
         &self,
         inst: &Instance,
         vds: Tangent<TRACK>,
@@ -2605,6 +2634,8 @@ impl Dc {
         vbs: Tangent<TRACK>,
         op: Option<&Core>,
     ) -> Result<Core, Unsupported> {
+        #[cfg(test)]
+        super::block::CORE_CALLS.with(|calls| calls.set(calls.get() + 1));
         let p = &self.params;
         let s = self.size(inst)?;
         let b = self.body::<TRACK>(&s, vbs);
@@ -3177,7 +3208,7 @@ fn short_channel_factor<const TRACK: bool>(x: Tangent<TRACK>) -> Tangent<TRACK> 
 
 /// The result of the n-channel core. Channel and substrate currents include
 /// the fingers of one device and are scaled by `m` at the API boundary.
-struct Core {
+pub(super) struct Core {
     vbs: f64,
     vbs_eff: f64,
     charge_width: f64,
@@ -3189,7 +3220,7 @@ struct Core {
     vdsat: f64,
     vdseff: f64,
     rds: f64,
-    id: f64,
+    pub(super) id: f64,
     /// The channel current before the source-end velocity limit over
     /// `Vdseff`, which the channel-reflected gate resistance reads.
     channel_conductance: f64,

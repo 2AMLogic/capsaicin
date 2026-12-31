@@ -22,17 +22,24 @@
 //! [`Dc::terminal_charges`], and those of the gate overlap and fringing
 //! [`Dc::overlap_charges`].
 //!
+//! [`Block`] evaluates many instances at once, from and to
+//! struct-of-arrays buffers, with each instance's bias-independent setup
+//! done once. It is scalar: it has no SIMD path yet
+//! (`docs/profile/bsim4-eval.md`).
+//!
 //! The reference is the BSIM4.5.0 manual (BSIM Group, UC Berkeley, 2005,
 //! `docs/sources.md`, row "BSIM4.5.0 manual"). The Berkeley reference code
 //! and the oracle's BSIM4 sources are not opened for this model
 //! (`CONTRIBUTING.md`, the licence boundary).
 
+mod block;
 mod charge;
 pub mod dc;
 mod junction;
 pub mod params;
 mod tangent;
 
+pub use block::{Block, Field, Outputs};
 pub use charge::TerminalCharges;
 pub use dc::{Dc, GateNetwork, OperatingPoint, Unsupported};
 pub use junction::JunctionCharge;
