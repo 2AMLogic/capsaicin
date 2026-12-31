@@ -1,0 +1,38 @@
+* Four-terminal DC and AC probe of one ASAP7 card at one geometry, bias and
+* temperature. Currents entering the device are minus the source branch
+* currents. di and si are free to settle. The instance sets only L and NFIN.
+* abstol matches the Rust side: the cards' 1 mOhm access resistance leaves
+* steps of about 1.1e-13 A in a current.
+.include "@CARDS@"
+vd d 0 @VD@
+vg g 0 @VG@
+vs s 0 0
+vb b 0 0
+Ndut d g s b @MODEL@ l=@L@ nfin=@NFIN@
+.temp @TEMP@
+.options reltol=1e-11 abstol=1e-12 vntol=1e-12
+.control
+pre_osdi ../source/bsimcmg.osdi
+set numdgt=17
+set wr_singlescale
+op
+foreach row d g s b
+  wrdata i_{$row}.txt i(v$row)
+end
+foreach row d g s b
+  foreach col d g s b
+    tf i(v$row) v$col
+    wrdata g_{$row}_{$col}.txt transfer_function
+  end
+end
+foreach col d g s b
+  alter v$col acmag = 1
+  ac dec 1 1Meg 1G
+  foreach row d g s b
+    wrdata y_{$row}_{$col}.txt i(v$row)
+  end
+  alter v$col acmag = 0
+end
+quit
+.endc
+.end

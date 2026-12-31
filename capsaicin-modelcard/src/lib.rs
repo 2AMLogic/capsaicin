@@ -82,6 +82,6 @@ pub use pdk::{Pdk, Pdks};
 pub use psp::{PspArguments, PspDevice, PSP103_INSTANCE_PARAMETERS};
 pub use resolve::{
     BinRule, Binding, Instance, Resistance, ResolveKind, ResolvedInstance, SeriesResistance,
-    SeriesResistor, BIN_EDGE_TOLERANCE,
+    SeriesResistor, Sg13Hbt, BIN_EDGE_TOLERANCE,
 };
 pub use wrapper::{WrapperDevice, WrapperNode};

@@ -42,9 +42,10 @@ pub(crate) struct ModelCard {
     /// `nmos`, `pmos`, `d`, `r`, ...
     pub kind: Box<str>,
     pub params: Vec<Param>,
-    /// First part of the card type or parameter list the assignment parser
-    /// could not interpret. Wrapper binding requires the whole card.
-    pub unparsed: Option<Location>,
+    /// Text the assignment parser could not interpret, such as `xikf 4`,
+    /// with the location of its first word. Consumers requiring the whole
+    /// card must reject or interpret these words.
+    pub unparsed: Option<(String, Location)>,
     pub location: Location,
 }
 
@@ -282,12 +283,19 @@ fn model_card(words: &Words, at: impl Fn(usize) -> Location) -> Result<Statement
     };
     let parameter_at = |column| at(column + offset);
     let unparsed = if kind.text.contains('(') {
-        Some(at(kind.column))
+        Some((kind.text.clone(), at(kind.column)))
     } else {
-        params
-            .unassigned_words()
-            .next()
+        let mut unassigned = params.unassigned_words().peekable();
+        unassigned
+            .peek()
             .map(|word| parameter_at(word.column))
+            .map(|location| {
+                let text = unassigned
+                    .map(|word| unwrap(&word.text))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                (text, location)
+            })
     };
     Ok(Statement::Model(Arc::new(ModelCard {
         name: name.into_boxed_str(),

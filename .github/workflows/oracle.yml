@@ -147,8 +147,11 @@ jobs:
         # and the models are not touched.
         run: tools/oracle/psp-device --check
 
-      - name: Compare synthetic BSIM-CMG devices and the pinned ASAP7 cards with ngspice
-        run: tools/oracle/bsimcmg-device --check --asap7
+      - name: Compare synthetic BSIM-CMG devices and all 24 pinned ASAP7 card/corner pairs with ngspice
+        shell: bash
+        run: |
+          tools/oracle/bsimcmg-device --check --asap7 --keep | tee "$RUNNER_TEMP/bsimcmg.log"
+          python3 -B tools/oracle/test_asap7_grid.py "$(sed -n 's/^Kept //p' "$RUNNER_TEMP/bsimcmg.log")"
 
       - name: Generate the MoM capacitor blocks and compare them with the oracle
         # DC, AC and transient against the decks' expected files, which the

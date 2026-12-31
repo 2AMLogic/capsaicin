@@ -76,7 +76,7 @@ pub(crate) fn resolve_wrapper(lib: &Library, instance: &Instance) -> Result<Wrap
             "`{name}`: a wrapper under `.option scale` is not supported"
         )));
     }
-    let passed = instance.passed_params();
+    let passed = instance.passed();
     for given in &passed {
         if !scope.params.iter().any(|p| p.name == given.name) {
             return Err(fail(format!(
@@ -123,7 +123,7 @@ pub(crate) fn resolve_wrapper(lib: &Library, instance: &Instance) -> Result<Wrap
         .ok_or_else(|| {
             Error::new(format!("undefined model `{target}`")).at(element.location.clone())
         })?;
-    if let Some(at) = &card.unparsed {
+    if let Some((_, at)) = &card.unparsed {
         return Err(Error::new(format!("unparsed text on `.model {target}`")).at(at.clone()));
     }
 
@@ -137,7 +137,7 @@ pub(crate) fn resolve_wrapper(lib: &Library, instance: &Instance) -> Result<Wrap
         |params: &[Param], bindings: &Bindings<'_>| -> Result<BTreeMap<String, f64>, Error> {
             let mut values = BTreeMap::new();
             for param in params {
-                let (value, shifted) = param.value.eval_pair(bindings, &param.location)?;
+                let (value, shifted) = bindings.eval_pair(&param.value, &param.location)?;
                 if bindings.reads_temperature(&param.value, &param.location)? {
                     return Err(Error::new(format!(
                         "`{}` follows `temper`, which a wrapper cannot",

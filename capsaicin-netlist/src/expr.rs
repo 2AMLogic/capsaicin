@@ -25,8 +25,8 @@
 //! `uramp` and `pwrs` are extensions: ngspice answers `Undefined parameter`
 //! to each (measured in `.param` expressions, and in a behavioural source for
 //! all but `uramp`, which it defines there), so there is no oracle value for
-//! them. Three-argument `limit(x, lo, hi)` clamps here; in ngspice `limit` is
-//! statistical whatever its argument count.
+//! them. Three-argument `limit(x, lo, hi)` clamps by default. For ngspice
+//! model cards, [`ThreeArgLimit::Draw`] treats it as a statistical function.
 //!
 //! Statistical functions (`agauss`, `aunif`, `gauss`, `unif` and the
 //! two-argument `limit`) evaluate to their nominal value: the mean of a
@@ -274,6 +274,15 @@ impl fmt::Display for ExprError {
 
 impl std::error::Error for ExprError {}
 
+/// How to interpret a three-argument `limit` call in a parameter expression.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreeArgLimit {
+    /// The netlist extension `limit(value, lower, upper)`.
+    Clamp,
+    /// The ngspice draw, centred on the first argument.
+    Draw,
+}
+
 impl Expr {
     /// Magnitude of a literal that can take a minus directly after an operator.
     fn negated_literal(&self) -> Option<f64> {
@@ -324,7 +333,7 @@ impl Expr {
     /// ngspice does: `(-4)^0.5` is 2. The expander rejects such values when
     /// they reach an element. A statistical function takes its nominal value.
     pub fn eval(&self, scope: &dyn ParamScope, file: &SourceFile) -> Result<f64> {
-        evaluate(self, scope, false)
+        evaluate(self, scope, false, ThreeArgLimit::Clamp)
             .map(|(value, _)| value)
             .map_err(|e| e.at(file))
     }
@@ -337,13 +346,23 @@ impl Expr {
         &self,
         scope: &dyn ParamScope,
     ) -> std::result::Result<(f64, Option<f64>), ExprError> {
-        let (value, draw) = evaluate(self, scope, false)?;
+        self.eval_shifted_with_limit(scope, ThreeArgLimit::Clamp)
+    }
+
+    /// As [`Self::eval_shifted`], with an explicit interpretation of
+    /// three-argument `limit`. Use the same interpretation for the scope's
+    /// parameter definitions and for expressions that read them.
+    pub fn eval_shifted_with_limit(
+        &self,
+        scope: &dyn ParamScope,
+        limit: ThreeArgLimit,
+    ) -> std::result::Result<(f64, Option<f64>), ExprError> {
+        let (value, draw) = evaluate(self, scope, false, limit)?;
         if !draw {
             return Ok((value, None));
         }
-        // Evaluate again with every draw shifted: a value that does not
-        // move does not depend on a draw.
-        let (shifted, _) = evaluate(self, scope, true)?;
+        // Keep Some even when independent draws cancel under the common shift.
+        let (shifted, _) = evaluate(self, scope, true, limit)?;
         Ok((value, Some(shifted)))
     }
 }
@@ -354,10 +373,12 @@ fn evaluate(
     expr: &Expr,
     scope: &dyn ParamScope,
     perturbed: bool,
+    limit: ThreeArgLimit,
 ) -> std::result::Result<(f64, bool), ExprError> {
     let mut evaluation = Evaluation {
         scope,
         perturbed,
+        limit,
         draw: false,
     };
     let value = evaluation.expr(expr)?;
@@ -368,6 +389,7 @@ struct Evaluation<'a> {
     scope: &'a dyn ParamScope,
     /// Take every statistical function as its nominal value plus one.
     perturbed: bool,
+    limit: ThreeArgLimit,
     /// A statistical draw was met.
     draw: bool,
 }
@@ -447,18 +469,23 @@ impl Evaluation<'_> {
                 let [x, y, z] = values;
                 match builtin.2 {
                     Eval::Fixed(eval) => eval(x, y, z),
-                    Eval::Draw(nominal) => {
-                        self.draw = true;
-                        let value = nominal(args.len(), x, y);
-                        if self.perturbed {
-                            value + 1.0
-                        } else {
-                            value
-                        }
-                    }
+                    Eval::Draw(nominal) => self.draw(nominal(args.len(), x, y)),
+                    Eval::ThreeArgLimit => match self.limit {
+                        ThreeArgLimit::Clamp => x.max(y).min(z),
+                        ThreeArgLimit::Draw => self.draw(x),
+                    },
                 }
             }
         })
+    }
+
+    fn draw(&mut self, nominal: f64) -> f64 {
+        self.draw = true;
+        if self.perturbed {
+            nominal + 1.0
+        } else {
+            nominal
+        }
     }
 
     /// `v(a, b)`: the voltage of node `a` relative to node `b`, or of node
@@ -514,6 +541,7 @@ enum Eval {
     /// To the nominal value of a statistical draw, from the argument count
     /// and the first two arguments.
     Draw(fn(usize, f64, f64) -> f64),
+    ThreeArgLimit,
 }
 
 /// One callable form of a builtin: its name, how many arguments it takes,
@@ -567,7 +595,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin("int", 1, Eval::Fixed(|x, _, _| x.trunc())),
     Builtin("inv", 1, Eval::Fixed(|x, _, _| 1.0 / x)),
     Builtin("limit", 2, Eval::Draw(|_, nom, _| nom)),
-    Builtin("limit", 3, Eval::Fixed(|x, lo, hi| x.max(lo).min(hi))),
+    Builtin("limit", 3, Eval::ThreeArgLimit),
     Builtin("ln", 1, Eval::Fixed(|x, _, _| x.ln())),
     // ngspice's `log` is the natural logarithm, as `ln`.
     Builtin("log", 1, Eval::Fixed(|x, _, _| x.ln())),
@@ -1847,6 +1875,14 @@ mod tests {
         assert_eq!(shifted("agauss(2,0.1,1)"), (2.0, Some(3.0)));
         assert_eq!(shifted("limit(5,1)"), (5.0, Some(6.0)));
         assert_eq!(shifted("limit(5,1,9)"), (5.0, None));
+        let limit = parse("limit(2,0.1,0.5)", &file, 0).unwrap();
+        assert_eq!(limit.eval_shifted(&scope).unwrap(), (0.5, None));
+        assert_eq!(
+            limit
+                .eval_shifted_with_limit(&scope, ThreeArgLimit::Draw)
+                .unwrap(),
+            (2.0, Some(3.0))
+        );
         assert_eq!(shifted("10+mis"), (12.0, Some(13.0)));
         assert_eq!(shifted("switch*0*mis"), (0.0, Some(0.0)));
         assert_eq!(shifted("0 ? mis : 7"), (7.0, Some(7.0)));
