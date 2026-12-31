@@ -58,11 +58,14 @@
 //! in the deck give a subcircuit a multiplier; the reader is given one
 //! instance, so it looks below that instance alone.
 
+mod sg13_hbt;
+pub use sg13_hbt::Sg13Hbt;
+
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use capsaicin_netlist::expr::normalize_param_name;
+use capsaicin_netlist::expr::{normalize_param_name, ThreeArgLimit};
 
 use crate::ast::{Arm, Element, Param, ParamValue};
 use crate::error::{Error, Location};
@@ -171,6 +174,21 @@ impl Instance {
         self.params.retain(|(n, _)| normalize_param_name(n) != name);
         self.params.push((name, value));
         self
+    }
+
+    fn passed(&self) -> Vec<Passed> {
+        self.params
+            .iter()
+            .map(|(n, v)| {
+                let name = normalize_param_name(n).into_boxed_str();
+                Passed {
+                    inputs: Inputs::from([name.clone()]),
+                    name,
+                    value: (*v, None),
+                    literal: true,
+                }
+            })
+            .collect()
     }
 
     pub fn l(self, l: f64) -> Self {
@@ -560,17 +578,8 @@ fn resolve_instances(
     open_diodes: &[(ScopeId, &str)],
 ) -> Result<(Vec<ResolvedInstance>, Inputs), Error> {
     let name = instance.name.to_ascii_lowercase();
+    let passed = instance.passed();
     let mut read = Inputs::new();
-    let passed: Vec<Passed> = instance
-        .params
-        .iter()
-        .map(|(n, v)| Passed {
-            name: normalize_param_name(n).into_boxed_str(),
-            value: (*v, None),
-            literal: true,
-            inputs: Inputs::from([normalize_param_name(n).into_boxed_str()]),
-        })
-        .collect();
     let nowhere = Location::default();
     let wants_subckt = matches!(instance.kind, ResolveKind::Auto | ResolveKind::Subckt);
     let wants_mos = matches!(instance.kind, ResolveKind::Auto | ResolveKind::Mos);
@@ -958,7 +967,7 @@ impl<'a> Walk<'a> {
             .map(|param| {
                 Ok(Passed {
                     name: param.name.clone(),
-                    value: param.value.eval_pair(bindings, &param.location)?,
+                    value: bindings.eval_pair(&param.value, &param.location)?,
                     literal: matches!(param.value, ParamValue::Num(_)),
                     inputs: Inputs::new(),
                 })
@@ -1101,7 +1110,7 @@ impl<'a> Walk<'a> {
         for param in &element.params {
             passed.push(Passed {
                 name: param.name.clone(),
-                value: param.value.eval_pair(self.bindings(), &param.location)?,
+                value: self.bindings().eval_pair(&param.value, &param.location)?,
                 literal: matches!(param.value, ParamValue::Num(_)),
                 inputs: self.bindings().inputs_of(&param.value),
             });
@@ -1536,11 +1545,12 @@ fn resistance(
         // scope even if a wrapper declares a parameter with the same name.
         let behavioural = expression.reads_time_or_hertz();
         let bound = Bound {
-            celsius: NOMINAL_TEMPERATURE,
+            celsius: bindings.celsius,
             parameters: &parameters,
         };
         let scope: &dyn ExprScope = if behavioural { &bound } else { bindings };
-        let (ohms, _) = value.eval_pair(scope, &element.location)?;
+        let (ohms, _) =
+            value.eval_pair_at(scope, &element.location, bindings.celsius, bindings.limit)?;
         return Ok(fixed(ohms, behavioural));
     }
     // A resistor whose expression reads the temperature or the voltage
@@ -1599,6 +1609,9 @@ struct LocalParameter<'a> {
 #[derive(Clone)]
 struct Bindings<'a> {
     lib: &'a Library,
+    celsius: f64,
+    limit: ThreeArgLimit,
+    reject_temper_in_definitions: bool,
     locals: Vec<LocalParameter<'a>>,
     /// Index of the latest binding for ordinary numerical lookups.
     by_name: BTreeMap<&'a str, usize>,
@@ -1616,6 +1629,9 @@ impl<'a> Bindings<'a> {
     fn new(lib: &'a Library) -> Self {
         Self {
             lib,
+            celsius: NOMINAL_TEMPERATURE,
+            limit: ThreeArgLimit::Clamp,
+            reject_temper_in_definitions: false,
             locals: Vec::new(),
             by_name: BTreeMap::new(),
             pending: BTreeSet::new(),
@@ -1660,6 +1676,15 @@ impl<'a> Bindings<'a> {
         match value {
             ParamValue::Num(_) => Inputs::new(),
             ParamValue::Expr(text) => self.inputs_of_text(text),
+        }
+    }
+
+    fn for_sg13_hbt(lib: &'a Library, celsius: f64) -> Self {
+        Self {
+            celsius,
+            limit: ThreeArgLimit::Draw,
+            reject_temper_in_definitions: true,
+            ..Self::new(lib)
         }
     }
 
@@ -1715,6 +1740,26 @@ impl<'a> Bindings<'a> {
                 None => pending.push(param),
             }
         }
+        if self.reject_temper_in_definitions {
+            // ngspice substitutes scalar parameters before evaluating deferred
+            // model expressions containing `temper`. Refuse these definitions
+            // even at 27 C, where the substituted value can look correct.
+            // Checking the effective definitions here also catches an alias
+            // through other parameters without restricting the model's `tf`.
+            for param in &pending {
+                let ParamValue::Expr(text) = &param.value else {
+                    continue;
+                };
+                let expression = Expr::parse(text).map_err(|e| e.at(param.location.clone()))?;
+                if expression.reads_temper() {
+                    return Err(Error::new(format!(
+                        "unsupported HBT scalar parameter `{}`: definition reads `temper`",
+                        param.name
+                    ))
+                    .at(param.location.clone()));
+                }
+            }
+        }
         // A pending declaration shadows any earlier binding of its name, and
         // any built-in constant, for the others; declarations that wait on
         // one are retried until none resolves. Each is bound after what it
@@ -1726,7 +1771,7 @@ impl<'a> Bindings<'a> {
             let mut waiting = Vec::new();
             for param in pending {
                 bindings.current = Some(&param.name);
-                match param.value.eval_pair(&bindings, &param.location) {
+                match bindings.eval_pair(&param.value, &param.location) {
                     Ok(value) => {
                         let inputs = bindings.inputs_of(&param.value);
                         bindings.bind(&param.name, value, Some(param), inputs);
@@ -1764,8 +1809,12 @@ impl<'a> Bindings<'a> {
         });
     }
 
+    fn eval_pair(&self, value: &ParamValue, at: &Location) -> Result<Resolved, Error> {
+        value.eval_pair_at(self, at, self.celsius, self.limit)
+    }
+
     fn eval(&self, value: &ParamValue, at: &Location) -> Result<Value, Error> {
-        let (number, shifted) = value.eval_pair(self, at)?;
+        let (number, shifted) = self.eval_pair(value, at)?;
         Ok(Value {
             number,
             statistical: shifted.is_some_and(|s| s != number),
@@ -1829,11 +1878,17 @@ impl<'a> Bindings<'a> {
 }
 
 impl ParamValue {
-    fn eval_pair(&self, scope: &dyn ExprScope, at: &Location) -> Result<Resolved, Error> {
+    fn eval_pair_at(
+        &self,
+        scope: &dyn ExprScope,
+        at: &Location,
+        celsius: f64,
+        limit: ThreeArgLimit,
+    ) -> Result<Resolved, Error> {
         let out = match self {
             ParamValue::Num(n) => (*n, None),
             ParamValue::Expr(text) => Expr::parse(text)
-                .and_then(|e| e.eval_pair(scope, NOMINAL_TEMPERATURE))
+                .and_then(|e| e.eval_pair(scope, celsius, limit))
                 .map_err(|e| Error::new(format!("{} (`{text}`)", e.message())).at(at.clone()))?,
         };
         if !out.0.is_finite() {
@@ -1944,7 +1999,7 @@ fn mos(
         // On a compiled model's line `_mfactor` is another spelling of
         // `m`; the one written last counts.
         if is_multiplier(&param.name, compiled) {
-            own_m = param.value.eval_pair(bindings, &param.location)?;
+            own_m = bindings.eval_pair(&param.value, &param.location)?;
             continue;
         }
         let Value {

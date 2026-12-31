@@ -42,6 +42,10 @@ pub(crate) struct ModelCard {
     /// `nmos`, `pmos`, `d`, `r`, ...
     pub kind: Box<str>,
     pub params: Vec<Param>,
+    /// Words after the type that belong to no `name = value` pair, such as
+    /// `xikf 4`, which ngspice reads as a parameter. A consumer that checks
+    /// a card's vocabulary must reject or interpret them.
+    pub positionals: Vec<Box<str>>,
     pub location: Location,
 }
 
@@ -191,6 +195,7 @@ pub(crate) fn parse_statement(
                 name: name.to_ascii_lowercase().into(),
                 kind: kind.to_ascii_lowercase().into(),
                 params: rest.pairs(&at),
+                positionals: positionals.map(Into::into).collect(),
                 location: at(first.column),
             })))
         }

@@ -1447,8 +1447,9 @@ so the device is always npn. `__NGSPICE__` and `__XYCE__` are not selected.
 | `@(initial_model)`, `@(initial_instance)` | `insideADMS` | `unsupported_statement`; they are not events of the LRM |
 
 With the selection above there is no diagnostic, and `$vt` lowered already.
-`-DthreeTerminal` (`vbic13`) and `-DfiveTerminal` (`vbic13_5t`) also emit;
-neither of those blocks is compiled or compared.
+The PDK wrapper check below also compiles and runs the five-terminal
+selection (`-DfiveTerminal`, `vbic13_5t`). The three-terminal selection
+(`-DthreeTerminal`, `vbic13`) has emission coverage only.
 
 **`@(initial_step)`.** The compiler reconstructs the initial values at
 each evaluation because the generated block keeps no variables between
@@ -1482,8 +1483,120 @@ transistor and avalanche, with `sw_et=0`. On 2026-12-29 (Intel Core Ultra 7
 was 1.6e-16 A, in the collector current, and the largest share of the
 allowance was 0.069.
 
-Not covered: self-heating, charges and anything AC or transient, the PDK's
-model card, temperatures other than 27 °C and `fT`.
+##### SG13G2 HBT wrappers in DC
+
+`Library::resolve_sg13_hbt` reads the local level-9 NPN card and the
+three passives in each SG13G2 wrapper. Load the desired section with
+`Library::load_section(path_to_cornerHBT_lib, "hbt_typ")`, pass the
+wrapper as an `Instance::subckt` and specify the circuit temperature in °C.
+Bind the returned arguments to `Vbic135tInstance` at that temperature in
+kelvin. The card header identifies Rev. 1.15. The cards come from the
+[corpus pin](../corpus/manifest.toml) at
+`5cccb161f7492697cfa52eb14dc03beb00bdca9e`. The generated block and
+OpenVAF use VBIC 1.3 from the [separate Verilog-A pin](../tools/oracle/osdi.lock)
+at `e73adb4045731ddec21634146d536380057f6a26`.
+
+| Wrapper inputs | Binding |
+|---|---|
+| `Nx` | Integer emitter count. The range is 1–10 for `npn13G2` and 1–4 for `npn13G2l` and `npn13G2v`, including their `_5t` forms. The card expressions scale the device. The Q line keeps `m=1`. |
+| `le`, `El` | `le` in metres supplies the default `El` in µm. The long and high-voltage cards use `El` in the ranges 1–2.5 and 1–5 respectively. The regular device's card is independent of length. |
+| `Ny`, `we` | All six wrappers declare these arguments. Their values reach no element or model expression at this pin. |
+| `dtemp`, `selft`, `sw_nqs` | Q's `dtemp` binds to the instance's `trise`. The wrapper scales `rth` by `selft` (0 or 1). Positive `rth` enables `sw_et`. This DC binding accepts `sw_nqs=0`. |
+
+The ports in order are collector, base, emitter and bulk, followed by
+temperature rise on `_5t` wrappers. The block substrate reaches bulk through
+the wrapper's parallel resistor and capacitor. Both wrapper shapes have a
+thermal node with a 1 GΩ shunt to ground. On four-port wrappers this node is
+private. With heating off, ngspice disconnects the Q from that node. The
+binding grounds the VBIC 1.3 thermal port and leaves the wrapper shunt
+connected. With a +5 K clamp the shunt then draws exactly 5 nW.
+
+The resolver expands scalar corner and wrapper parameters, then evaluates
+the model card at the requested temperature, including its direct use of
+`temper` in `tf`. Scalar parameter definitions that read `temper` are
+unsupported, including when the model reaches such a definition through
+another parameter. The following names cover the model inputs in the
+pinned cards.
+
+| Level-9 card inputs | VBIC 1.3 binding |
+|---|---|
+| `rcx rci vo gamm hrcf rbx rbi re rs rbp` | Same names and units |
+| `is nf nr ibei nei iben nen ibci nci ibcn ncn ibcip ncip ibcnp ncnp ibeip ibenp isp wsp nfp ikf ikr ikp vef ver avc1 avc2` | Same names and units |
+| `cbeo cje pe me aje wbe cbco cjc pc mc ajc cjep cjcp ps ms ajs fc qco tf qtf xtf vtf itf tr td` | Same names and units |
+| `tnom rth ea eaie eaic eais eane eanc eans xre xrs xvo xis xii xin tnf tavc kfn afn bfn` | Same names and units |
+| `xrb`, `xrc` | `xrbx`, `xrcx`. These are the extrinsic resistance exponents that ngspice reports after loading the card. VBIC 1.3's unsuffixed parameters also affect internal resistances. |
+| `cth` | `cth` with the 1e-12 J/K lower bound measured in ngspice's effective model |
+| `level`, `vbe_max`, `vbc_max`, `vce_max` | Require level 9. The three voltage limits control native safe-operating-area warnings and have no DC equation in this binding. |
+
+An unknown wrapper, Q-line or model argument produces an error, as do
+unsupported geometry, a changed wrapper topology or parameters that depend
+on a statistical draw. This includes both forms of ngspice's `limit()`,
+even when the card reads the draw through a corner parameter. For example,
+`.param vbic_is={limit(2,0.1,0.5)}` lets ngspice select 1.5 or 2.5 as
+the saturation-current factor. The six pinned wrappers have unconditional
+definitions and elements. The HBT resolver reports a definition or element
+inside a wrapper's `.if` at its source location.
+The characterized scope is deterministic DC.
+Charge, transit-time derivatives, AC, transient response, noise and `fT`
+require separate comparisons.
+
+ngspice 47 handles scalar `.param` definitions and direct model expressions
+of `temper` differently. With `.param vbic_is={1+(temper-27)/100}`
+after the `hbt_typ` library reference, `npn13g2` at Vce = 1 V and Vbe =
+0.8 V retains its effective `is` of 1.2025e-17 A at both 27 and 75 °C.
+Its collector currents (139.917 µA and 468.395 µA) match the unmodified
+wrapper. The literal `.param vbic_is=1.48` instead produces an effective
+`is` of 1.7797e-17 A at both temperatures. The oracle checks those scalar
+overrides at both temperatures, including the native terminal currents
+(1e-15 A plus 1e-9 relative) and effective saturation current (2e-14
+relative). The resolver accepts the literal and diagnoses the definition
+containing `temper` at either temperature, before it can silently change
+the expanded card. The normal card's direct temperature-dependent `tf`
+remains covered by the parameter comparison.
+
+**Oracle measurements.** Run `tools/oracle/sg13-hbt` on Linux x86-64.
+One reference runs the original wrappers in ngspice 47. The other uses
+ngspice's expanded card and measured effective parameters to drive its
+OpenVAF build of VBIC 1.3. The Rust block takes its arguments independently
+from the model-card reader. The check compares every mapped argument and
+the three passive values to 2e-14 relative, except `tf`, which ngspice
+reports to six significant digits (5e-6 relative).
+
+The check runs all six wrappers in `hbt_typ`, and `npn13G2_5t` also in
+`hbt_bcs` and `hbt_wcs`, at 27 and 75 °C. Gummel points hold Vce at
+1 V and use Vbe of 0.65, 0.75 and 0.82 V. Output points hold Vbe at
+0.80 V and use Vce of 0.4, 0.8 and 1.4 V. Another point biases the bulk
+at 0.65 V. A common-emitter stage feeds the collector from 1.3 V through
+1 kΩ and the base from 0.85 V through 20 kΩ, so both voltages must be
+solved. On five-port wrappers a 5000 K/W heat sink gives a measured
+temperature rise. A separate +5 K clamp measures net power at that port.
+Adding heat conducted through the shunt and active thermal resistance
+gives the generated power.
+
+Maximum absolute residuals on 2026-12-31, Intel Xeon Platinum 8488C,
+Linux x86-64, one simulation thread, ngspice 47 and openvaf-r
+v24.0.2mob. Each allowance is an absolute floor plus a fraction of the
+reference magnitude. Positive electrical currents flow into the wrapper.
+
+| Observable | Rust vs OpenVAF | Same-source allowance | Rust vs shipped level 9 | Level-9 allowance |
+|---|---:|---:|---:|---:|
+| Collector current (A) | 5.61e-15 | 1e-15 + 1e-9 rel | 2.06e-5 | 1e-15 + 0.006 rel |
+| Base current (A) | 1.94e-16 | 1e-15 + 1e-9 rel | 6.33e-8 | 1e-15 + 0.004 rel |
+| Emitter current (A) | 5.62e-15 | 1e-15 + 1e-9 rel | 2.06e-5 | 1e-15 + 0.006 rel |
+| Substrate current (A) | 1.45e-16 | 1e-15 + 1e-9 rel | 6.48e-11 | 1e-13 + 0.006 rel |
+| Base voltage (V) | 2.81e-13 | 1e-11 + 1e-9 rel | 2.18e-5 | 1e-10 + 3e-5 rel |
+| Collector voltage (V) | 5.61e-12 | 1e-11 + 1e-9 rel | 1.69e-3 | 1e-10 + 0.003 rel |
+| Temperature rise (K) | 2.01e-12 | 1e-10 + 1e-9 rel | 0.0335 | 1e-10 + 0.005 rel |
+| Power into clamp (W) | 2.20e-17 | 1e-15 + 1e-9 rel | 9.95e-6 | 1e-15 + 0.03 rel |
+| Generated power at clamp (W) | 2.09e-17 | 1e-15 + 1e-9 rel | 9.95e-6 | 1e-15 + 0.003 rel |
+
+The two ngspice references themselves differ. At 75 °C on `npn13G2l`
+with `Nx=2`, `le=1.5u`, Vce=1.4 V and Vbe=0.80 V, the native card
+draws 1.52283 mA and OpenVAF draws 1.53122 mA (0.551% higher). At the
+`hbt_wcs` clamp at 75 °C the net power differs by 2.67%. Heat conduction
+nearly cancels generation there, and the difference is 0.256% of generated
+power. These are the measured limits of substituting VBIC 1.3 for the
+shipped model on this grid.
 
 #### Branches, voltages and contributions
 
