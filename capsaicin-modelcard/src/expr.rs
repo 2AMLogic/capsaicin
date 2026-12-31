@@ -111,8 +111,16 @@ impl Expr {
     /// `pi`, `e`, `temper`, `time` and `hertz`, and not the nodes a
     /// `v(a, b)` names. Each once, in the order met.
     pub fn parameters(&self) -> Vec<&str> {
+        let mut names = self.parameter_references();
+        names.retain(|name| !matches!(*name, "pi" | "e" | "time" | "hertz"));
+        names
+    }
+
+    /// Names that can refer to parameters in a value expression.
+    /// `temper` always reads the circuit temperature in this context.
+    pub(crate) fn parameter_references(&self) -> Vec<&str> {
         let mut names = self.identifiers();
-        names.retain(|name| !matches!(*name, "pi" | "e" | "temper" | "time" | "hertz"));
+        names.retain(|name| *name != "temper");
         names
     }
 

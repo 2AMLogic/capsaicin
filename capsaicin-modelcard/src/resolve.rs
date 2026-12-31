@@ -176,7 +176,8 @@ impl Instance {
         self
     }
 
-    fn passed(&self) -> Vec<Passed> {
+    /// Literal arguments of this call, with their names for dependency tracking.
+    pub(crate) fn passed(&self) -> Vec<Passed> {
         self.params
             .iter()
             .map(|(n, v)| {
@@ -665,9 +666,9 @@ fn resolve_instances(
 /// a bare number on the call's line, which ngspice's HSPICE mode treats
 /// differently from an expression when it picks a bin.
 #[derive(Clone)]
-struct Passed {
-    name: Box<str>,
-    value: Resolved,
+pub(crate) struct Passed {
+    pub(crate) name: Box<str>,
+    pub(crate) value: Resolved,
     literal: bool,
     inputs: Inputs,
 }
@@ -1538,7 +1539,12 @@ fn resistance(
         })?,
     };
     let nodes = expression.node_voltages();
-    let parameters = bindings.parameters(&expression, &element.location, &bindings.locals)?;
+    let parameters = bindings.parameters(
+        &expression,
+        &element.location,
+        &bindings.locals,
+        Expr::parameters,
+    )?;
     if nodes.is_empty() && !follows_temperature(&expression, &parameters) {
         // Time and frequency are zero at DC, but ngspice still applies the
         // behavioural multiplier. Evaluate those built-ins in the resistor's
@@ -1607,7 +1613,7 @@ struct LocalParameter<'a> {
 }
 
 #[derive(Clone)]
-struct Bindings<'a> {
+pub(crate) struct Bindings<'a> {
     lib: &'a Library,
     celsius: f64,
     limit: ThreeArgLimit,
@@ -1626,7 +1632,7 @@ struct Bindings<'a> {
 }
 
 impl<'a> Bindings<'a> {
-    fn new(lib: &'a Library) -> Self {
+    pub(crate) fn new(lib: &'a Library) -> Self {
         Self {
             lib,
             celsius: NOMINAL_TEMPERATURE,
@@ -1700,7 +1706,7 @@ impl<'a> Bindings<'a> {
     /// `.param picked={gain}` above a later `.param gain=7` reads 7, as
     /// ngspice-47 does. `multiplier` is the effective `m` of the call when
     /// `scope` declares one.
-    fn enter(
+    pub(crate) fn enter(
         &self,
         scope: &'a ScopeData,
         passed: &[Passed],
@@ -1809,7 +1815,7 @@ impl<'a> Bindings<'a> {
         });
     }
 
-    fn eval_pair(&self, value: &ParamValue, at: &Location) -> Result<Resolved, Error> {
+    pub(crate) fn eval_pair(&self, value: &ParamValue, at: &Location) -> Result<Resolved, Error> {
         value.eval_pair_at(self, at, self.celsius, self.limit)
     }
 
@@ -1821,16 +1827,39 @@ impl<'a> Bindings<'a> {
         })
     }
 
+    /// Whether `value` reads the circuit temperature, in its own text or
+    /// through a parameter it names. Wrapper expressions require declarations
+    /// for `pi`, `e`, `time` and `hertz` even where the numerical evaluator
+    /// would supply an extension constant.
+    pub(crate) fn reads_temperature(
+        &self,
+        value: &ParamValue,
+        at: &Location,
+    ) -> Result<bool, Error> {
+        let ParamValue::Expr(text) = value else {
+            return Ok(false);
+        };
+        let expression = Expr::parse(text).map_err(|e| e.at(at.clone()))?;
+        let parameters =
+            self.parameters(&expression, at, &self.locals, Expr::parameter_references)?;
+        Ok(follows_temperature(&expression, &parameters))
+    }
+
     fn parameters(
         &self,
         expression: &Expr,
         at: &Location,
         locals: &[LocalParameter<'_>],
+        parameter_names: fn(&Expr) -> Vec<&str>,
     ) -> Result<BTreeMap<String, Binding>, Error> {
-        expression
-            .parameters()
+        parameter_names(expression)
             .into_iter()
-            .map(|name| Ok((name.to_owned(), self.binding(name, at, locals)?)))
+            .map(|name| {
+                Ok((
+                    name.to_owned(),
+                    self.binding(name, at, locals, parameter_names)?,
+                ))
+            })
             .collect()
     }
 
@@ -1841,6 +1870,7 @@ impl<'a> Bindings<'a> {
         name: &str,
         at: &Location,
         locals: &[LocalParameter<'_>],
+        parameter_names: fn(&Expr) -> Vec<&str>,
     ) -> Result<Binding, Error> {
         let (number, value, location, visible) = if let Some(index) = locals
             .iter()
@@ -1865,7 +1895,7 @@ impl<'a> Bindings<'a> {
         };
         if let ParamValue::Expr(text) = value {
             let expression = Expr::parse(text).map_err(|e| e.at(location.clone()))?;
-            let parameters = self.parameters(&expression, location, visible)?;
+            let parameters = self.parameters(&expression, location, visible, parameter_names)?;
             if follows_temperature(&expression, &parameters) {
                 return Ok(Binding::Temperature {
                     expression,

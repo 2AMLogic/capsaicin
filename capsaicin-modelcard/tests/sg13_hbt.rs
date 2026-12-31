@@ -96,6 +96,25 @@ fn rejects_a_card_parameter_in_either_spelling() {
 }
 
 #[test]
+fn parenthesized_level_9_cards_preserve_values_and_reject_unparsed_words() {
+    let call = Instance::subckt("npn13g2").with("Nx", 3.0);
+    let card = ".model test npn level=9 xrb=1.25 xrc=0.25 vce_max=2 is={1e-17*vbic_is}\n\
+                + rcx={2*Nx*corner} tf={(temper+1)*1p} rth={selft*400}";
+    let grouped = format!("{})", card.replacen("npn ", "npn (", 1));
+    let resolved = edited("hbt_grouped.lib", card, &grouped)
+        .resolve_sg13_hbt(&call, 65.0)
+        .unwrap();
+    assert_eq!(resolved, library().resolve_sg13_hbt(&call, 65.0).unwrap());
+
+    let invalid = grouped.replacen("level=9", "xikf 4 level=9", 1);
+    let error = edited("hbt_unparsed_grouped.lib", card, &invalid)
+        .resolve_sg13_hbt(&call, 65.0)
+        .unwrap_err();
+    assert!(error.message().contains("`xikf 4`"), "{error}");
+    assert_eq!(error.location().unwrap().column, 18);
+}
+
+#[test]
 fn rejects_draws_even_when_their_shifts_cancel() {
     let cancelling = "1+agauss(0,0.1,1)-agauss(0,0.1,1)";
     for (file, from, to) in [

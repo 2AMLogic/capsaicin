@@ -219,12 +219,11 @@ fn model_parameters(
     {
         return Err(unsupported("Q model type or level"));
     }
-    if !card.positionals.is_empty() {
+    if let Some((text, at)) = &card.unparsed {
         return Err(Error::new(format!(
-            "unsupported level-9 card words without `=`: `{}`",
-            card.positionals.join(" ")
+            "unsupported level-9 card words without `=`: `{text}`"
         ))
-        .at(card.location.clone()));
+        .at(at.clone()));
     }
     let mut parameters = BTreeMap::new();
     for p in &q.params {

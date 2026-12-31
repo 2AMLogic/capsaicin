@@ -223,6 +223,22 @@ fn a_nested_card_is_read_in_the_scope_that_declares_it() {
 }
 
 #[test]
+fn a_guard_only_restricts_generic_binding_of_its_own_wrapper() {
+    let lib = library("guard-scope");
+    let guarded = Instance::subckt("arms").with("as", 5e-13);
+    let psp = lib.resolve_psp(&guarded).unwrap();
+    assert_eq!(psp.resolved.instance_param("ad"), Some(0.0));
+    let error = lib.resolve_wrapper(&guarded).unwrap_err();
+    assert!(
+        error.message().contains("`.if` is not supported"),
+        "{error}"
+    );
+
+    let bare = lib.resolve_wrapper(&Instance::subckt("bare")).unwrap();
+    assert_eq!(bare.model_type, "psp103va");
+}
+
+#[test]
 fn an_input_only_the_other_arm_reads_is_unused() {
     let lib = library("inactive");
     let instance = Instance::subckt("arms").with("ad", 9e-12);
