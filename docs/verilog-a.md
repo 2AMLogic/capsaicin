@@ -1624,9 +1624,8 @@ even when the card reads the draw through a corner parameter. For example,
 the saturation-current factor. The six pinned wrappers have unconditional
 definitions and elements. The HBT resolver reports a definition or element
 inside a wrapper's `.if` at its source location.
-The characterized scope is deterministic DC.
-Charge, transit-time derivatives, AC, transient response, noise and `fT`
-require separate comparisons.
+All six wrappers have deterministic DC coverage. The nominal four-port
+wrapper also has the [charge and dynamics checks below](#sg13g2-hbt-forward-storage-and-dynamics).
 
 ngspice 47 handles scalar `.param` definitions and direct model expressions
 of `temper` differently. With `.param vbic_is={1+(temper-27)/100}`
@@ -1685,6 +1684,102 @@ draws 1.52283 mA and OpenVAF draws 1.53122 mA (0.551% higher). At the
 nearly cancels generation there, and the difference is 0.256% of generated
 power. These are the measured limits of substituting VBIC 1.3 for the
 shipped model on this grid.
+
+##### SG13G2 HBT forward storage and dynamics
+
+Run `tools/oracle/sg13-hbt` on Linux x86-64 to reproduce the charge, AC and
+switching checks alongside the DC grid. All dynamic cases use the four-port
+`npn13G2` in `hbt_typ`, with Nx=Ny=1, le=0.96 µm, we=0.12 µm, m=1,
+dtemp=0, sw_nqs=0 and selft=0. Emitter and bulk are grounded. The substrate
+RC remains in circuit and the core temperature rise is zero. Each test runs
+at 27 and 75 °C. The generated block uses the library reader. One ngspice 47
+reference runs the native Rev. 1.15 wrapper at corpus revision
+`5cccb161f7492697cfa52eb14dc03beb00bdca9e`. The other runs openvaf-r
+v24.0.2mob's VBIC 1.3 at `e73adb4045731ddec21634146d536380057f6a26`
+using the native simulator's expanded card and measured passives. The
+command checks the two parameter bindings before comparing the signals.
+
+**Stored charge.** At Vce=1 V, the oracle compares the signed intrinsic
+base and emitter charges, positive into each node. For each row it checks
+the partial derivative with respect to the intrinsic base, collector and
+emitter voltages individually, with every other voltage held fixed.
+A diagnostic OpenVAF build exposes the sums of branch charges at the two
+nodes, their six `ddx` partials and the local forward transit time. It
+adds read-only probes to a staged copy of the model and preserves the
+upstream notices. AC and transient use the unmodified source.
+[Charge probes](../tools/oracle/decks/sg13-hbt-probes.vams).
+
+The generated test isolates forward storage by subtracting the intrinsic
+base charge with `tf=0` at the same node voltages. Dividing by the DC
+forward transport current (the `xf2` voltage at 1 V/A) gives the effective
+transit time. Both temperatures cross the card's forward knee of 2.25 mA.
+At the upper bias a control holds transit time at the measured value and
+sets `xtf=qtf=0`. This preserves the operating-point charge, the derivative
+of the transport current, and the other charge terms. The normal Jacobian
+gate must distinguish the resulting derivative from the reference.
+
+| Temperature | External Vbe | Intrinsic Vbei / Vbci (V) | Forward current | Effective transit time | ∂Qbi/∂Vbi | With transit time frozen |
+|---|---:|---:|---:|---:|---:|---:|
+| 27 °C | 0.75 V | 0.74932 / −0.24755 | 23.673 µA | 0.208000 ps | 3.2162 fF | — |
+| 27 °C | 1.00 V | 0.90235 / 0.35626 | 3.4008 mA | 0.215364 ps | 22.9474 fF | 21.1567 fF |
+| 75 °C | 0.75 V | 0.74669 / −0.23710 | 122.40 µA | 0.230775 ps | 3.9710 fF | — |
+| 75 °C | 1.00 V | 0.88471 / 0.45367 | 4.2552 mA | 0.246634 ps | 28.6187 fF | 24.5890 fF |
+
+For charge, capacitance and effective time the allowance is 3 ppm of the
+absolute reference plus floors of 1e-23 C, 1e-25 F and 1e-20 s respectively.
+The largest differences were 1.97e-21 C, 4.71e-20 F and 4.62e-19 s at
+75 °C, where ngspice reports the effective card parameter `tf` to six
+significant digits. The intrinsic-bias allowance is 1e-12 V plus 1 ppb.
+The forward-current allowance is 1e-15 A plus 1 ppb.
+
+**Current gain.** The ideal collector supply holds Vce=1 V and the base
+source holds Vbe=0.92 V with a 1 V AC excitation. The test checks the DC
+bias and compares the signed complex collector and base currents into the
+device, `−i(Vc)` and `−i(Vb)`, at all 41 frequencies from 100 MHz to 1 THz
+(10 intervals per decade). For each result, fT is the first downward
+crossing of |Ic/Ib|=1, with linear interpolation of log gain in log
+frequency. A sweep missing the bracket fails. [AC deck](../tools/oracle/decks/sg13-hbt-ac.sp.in).
+
+| Temperature | DC Ib / Ic | fT bracket (GHz) | Generated fT (GHz) | OpenVAF fT (GHz) | Native fT (GHz) |
+|---|---:|---:|---:|---:|---:|
+| 27 °C | 2.73335 µA / 1.61900 mA | 398.107–501.187 | 414.203447 | 414.203447 | 414.203447 |
+| 75 °C | 6.30549 µA / 2.35016 mA | 316.228–398.107 | 386.375024 | 386.375400 | 386.375400 |
+
+**Switching.** A 1 V collector supply drives a 100 Ω load. The base drive,
+through 100 Ω, is 0.72, 0.72, 0.90, 0.90, 0.72 and 0.72 V at 0, 20, 50,
+90, 120 and 160 ps. The initial DC (Vb, Vc) is (0.719999, 0.999220) V at
+27 °C and (0.719992, 0.994924) V at 75 °C. Both engines start there and
+use Gear-2 with a 0.01 ps step ceiling, reltol=1e-7, vntol=1e-8 V and
+abstol=1e-13 A. The gate compares the two endpoints and uses linear
+interpolation onto the odd picoseconds 1–159 for interior samples, including
+both edges. Ib and Ic are the negative base-drive and collector-supply
+branch currents. [Switching deck](../tools/oracle/decks/sg13-hbt-switch.sp.in).
+
+Maximum absolute residuals over both supported temperatures, measured
+2026-12-31 on Linux x86-64, Intel Xeon Platinum 8488C, one simulation
+thread. For a complex current the error is the magnitude of the phasor
+difference. Relative allowances multiply the reference magnitude.
+
+| Observable | Generated vs OpenVAF | Generated vs native level 9 | Allowance |
+|---|---:|---:|---:|
+| AC bias Vb, Vc | 0 V | 0 V | 1e-12 V |
+| AC bias Ib, Ic | 2.89e-17 A | 6.25e-13 A | 1e-12 A + 1 ppb |
+| AC Ic | 1.28e-8 A | 1.28e-8 A | 1e-13 A + 3 ppm |
+| AC Ib | 6.35e-9 A | 6.35e-9 A | 1e-13 A + 3 ppm |
+| fT | 376.64 kHz | 376.69 kHz | 3 ppm |
+| Switching Vb | 4.87e-8 V | 1.89e-8 V | 5e-7 V |
+| Switching Vc | 1.72e-7 V | 7.02e-8 V | 5e-7 V |
+| Switching Ib | 4.87e-10 A | 1.89e-10 A | 1e-10 A + 0.05% |
+| Switching Ic | 1.72e-9 A | 7.02e-10 A | 1e-10 A + 0.01% |
+
+**Coverage boundary.** `tools/oracle/sg13-hbt --switch-load 300` drives
+the collector deeper into saturation and applies the same gate. Both
+references pass at 27 °C. At 75 °C and 91 ps the generated and native results differ by 3.13 mV at the
+collector, 252 µV at the base, 10.44 µA in Ic and 2.52 µA in Ib. The
+generated collector voltage stays within 0.041 µV of OpenVAF across this
+trace. The 75 °C, 300 Ω native switch is outside the supported envelope.
+Dynamic coverage is limited to the isothermal nominal wrapper on these grids.
+Other geometries, corners, electrothermal dynamics and noise remain open.
 
 #### Branches, voltages and contributions
 

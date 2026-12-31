@@ -1,0 +1,22 @@
+SG13G2 npn13G2 resistively loaded common-emitter switch
+@LIBRARY@
+@DEVICE@
+Vc vcc 0 1
+Rc vcc c @RC@
+Vb input 0 PWL(0 0.72 20p 0.72 50p 0.90 90p 0.90 120p 0.72 160p 0.72)
+Rb input b 100
+Ve e 0 0
+Vs bulk 0 0
+.temp @TEMP@
+.options method=gear maxord=2 reltol=1e-7 abstol=1e-13 vntol=1e-8 gmin=1e-12
+.control
+@PRELOAD@
+set numdgt=17
+set wr_singlescale
+tran 0.01p 160p
+let ib = -i(vb)
+let ic = -i(vc)
+wrdata switch.txt v(b) v(c) ib ic
+quit
+.endc
+.end

@@ -1,16 +1,17 @@
 //! Compiled with the emitted five-port block outside the checkout.
 //! Both PDK wrapper shapes need its thermal port for the wrapper's shunt.
 #![allow(non_snake_case)]
+mod dynamics;
 pub mod vbic13_5t;
 pub use capsaicin_verilog_a_devices::support;
 
-use capsaicin::mna::Circuit;
+use capsaicin::mna::{Ac, Circuit};
 use capsaicin::newton::{OperatingPoint, Options};
 use capsaicin_modelcard::{Instance, Library, Sg13Hbt};
 use support::{Argument, Constants};
 use vbic13_5t::{Vbic135t, Vbic135tInstance};
 
-fn wire(circuit: &mut Circuit, hbt: &Sg13Hbt, name: &str, ports: &[&str]) {
+fn wire(circuit: &mut Circuit, hbt: &Sg13Hbt, name: &str, ports: &[&str]) -> Vec<String> {
     assert_eq!(ports.len(), 4 + usize::from(hbt.external_thermal));
     let substrate = format!("{name}.s");
     let thermal = ports
@@ -32,12 +33,20 @@ fn wire(circuit: &mut Circuit, hbt: &Sg13Hbt, name: &str, ports: &[&str]) {
         .resistor(format!("{name}.rt"), &thermal, "0", hbt.thermal_shunt_ohms);
     let names = Vbic135t::TERMINAL_NAMES;
     assert_eq!(&names[..5], ["c", "b", "e", "s", "dt"]);
-    let nodes = ports[..3]
+    let nodes: Vec<_> = ports[..3]
         .iter()
         .map(|n| n.to_string())
         .chain([substrate, hbt.core_thermal_node(&thermal).to_owned()])
-        .chain(names[5..].iter().map(|n| format!("{name}.q.{n}")));
-    circuit.nonlinear(name, nodes);
+        .chain(names[5..].iter().map(|n| format!("{name}.q.{n}")))
+        .collect();
+    circuit.nonlinear(name, &nodes);
+    nodes
+}
+
+fn device(inst: &Vbic135tInstance) -> Vbic135t {
+    let mut block = Vbic135t::from_instances(std::slice::from_ref(inst)).unwrap();
+    block.constants = Constants::CODATA_2014;
+    block
 }
 
 fn main() {
@@ -46,6 +55,17 @@ fn main() {
         panic!("expected library, corner, wrapper, Celsius, analysis, Vc, Vb, Vs and key=value arguments")
     };
     let temp: f64 = temp.parse().unwrap();
+    // The switching deck supplies its collector load before the wrapper arguments.
+    let mut overrides = overrides.iter();
+    let rc = if mode == "switch" {
+        overrides
+            .next()
+            .expect("missing switch load")
+            .parse()
+            .unwrap()
+    } else {
+        1000.0
+    };
     let mut call = Instance::subckt(wrapper);
     for arg in overrides {
         let (key, value) = arg.split_once('=').unwrap();
@@ -82,24 +102,29 @@ fn main() {
         .map(|(k, v)| (k.as_str(), Argument::from(*v)))
         .collect();
     let inst = Vbic135tInstance::bind(273.15 + temp, &params).unwrap();
-    let mut block = Vbic135t::from_instances(&[inst]).unwrap();
-    block.constants = Constants::CODATA_2014;
+    let block = device(&inst);
     let mut circuit = Circuit::new();
     let vc: f64 = vc.parse().unwrap();
     let vb: f64 = vb.parse().unwrap();
     let vs: f64 = vs.parse().unwrap();
     match mode.as_str() {
-        "bias" | "clamp" => {
+        "bias" | "clamp" | "charge" => {
             circuit
                 .voltage_source("vc", "c", "0", vc)
                 .voltage_source("vb", "b", "0", vb);
         }
-        "amplifier" => {
+        "ac" => {
+            circuit
+                .voltage_source("vc", "c", "0", vc)
+                .voltage_source_ac("vb", "b", "0", vb, Ac::ONE);
+        }
+        "amplifier" | "switch" => {
+            let rb = if mode == "switch" { 100.0 } else { 20000.0 };
             circuit
                 .voltage_source("vc", "vcc", "0", vc)
-                .resistor("rc", "vcc", "c", 1000.0)
-                .voltage_source("vb", "bias", "0", vb)
-                .resistor("rb", "bias", "b", 20000.0);
+                .resistor("rc", "vcc", "c", rc)
+                .voltage_source("vb", "input", "0", vb)
+                .resistor("rb", "input", "b", rb);
         }
         _ => panic!("unknown analysis {mode}"),
     }
@@ -115,8 +140,12 @@ fn main() {
             circuit.resistor("sink", "heat", "0", 5000.0);
         }
     }
-    wire(&mut circuit, &hbt, "dut", &ports);
+    let nodes = wire(&mut circuit, &hbt, "dut", &ports);
     let assembly = circuit.assemble().unwrap();
+    if mode == "switch" {
+        dynamics::switch(&assembly, &block, vb);
+        return;
+    }
     let options = Options {
         gmin: 1e-12,
         reltol: 1e-12,
@@ -127,6 +156,16 @@ fn main() {
     let mut op = OperatingPoint::new(&assembly, &options);
     op.block(&block, &[0]).unwrap();
     op.solve().unwrap();
+    assert!(op.is_converged());
+    if mode == "ac" {
+        dynamics::ac(&op);
+        return;
+    }
+    if mode == "charge" {
+        let volts: Vec<_> = nodes.iter().map(|n| op.node_voltage(n).unwrap()).collect();
+        dynamics::charge(&block, &inst, &volts);
+        return;
+    }
     for (signal, source) in [("Ic", "vc"), ("Ib", "vb"), ("Ie", "ve"), ("Is", "vs")] {
         println!("{signal} {:.16e}", -op.branch_current(source).unwrap());
     }
