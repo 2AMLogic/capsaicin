@@ -22,6 +22,13 @@ changed, and why it matters. The format is set out in
   control can restart at that crossing, including when the step shows in a
   controlled voltage, and still checks the currents of independent branches
   (#124).
+- The BSIM-CMG oracle check now solves an ASAP7 FinFET inverter with the
+  generated block and the real TT cards, and compares its DC transfer curve
+  and switching transient with ngspice (#686).
+- `TransientAnalysis::with_blocks_and_nodeset` starts the startup operating
+  point of a circuit with blocks from given node voltages, as `.nodeset`.
+  The ASAP7 cards need it: their generated block cannot be evaluated at zero
+  drain-source voltage (#686).
 - SG13G2's non-quasi-static PSP path: `Library::resolve_psp` now binds the
   `pspnqs103va` cards that `rfmode=1` selects, and `tools/oracle/sg13-nqs`
   compares the four MOSFET wrappers and both ESD clamps with ngspice-47 in DC

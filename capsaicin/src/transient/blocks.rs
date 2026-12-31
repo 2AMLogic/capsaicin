@@ -293,8 +293,14 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// companion interval until the result also satisfies the static
     /// equations, so ordinary RC nodes start at their DC bias. All solves
     /// see the time-zero sources and leave the accepted history untouched.
-    pub(super) fn start_with_charge(&mut self) -> Result<(), TranError> {
+    ///
+    /// `guess` is where the Newton iteration starts, one value per unknown,
+    /// or empty for zero. It does not enter the zero-bias history.
+    pub(super) fn start_with_charge(&mut self, guess: &[f64]) -> Result<(), TranError> {
         self.seed_blocks(StepStart::Startup)?;
+        if !guess.is_empty() {
+            self.solved.copy_from_slice(guess);
+        }
         let dc = Coefficients {
             a0: 0.0,
             a1: 0.0,
@@ -864,7 +870,10 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// charge is zero whatever the charge is.
     ///
     /// A block whose current or charge is not finite there fails the
-    /// initialization.
+    /// initialization. The zero-bias history of a charge-based startup is
+    /// the exception for the current, which that history does not hold: a
+    /// block need not have a finite current at zero bias to start from a
+    /// guess elsewhere.
     pub(super) fn seed_blocks(&mut self, start: StepStart) -> Result<(), TranError> {
         let x = match start {
             StepStart::Accepted => &self.state.x,
@@ -889,7 +898,11 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 group.placed.solved_gmin(self.newton_options.gmin),
                 &mut group.trial,
             );
-            if let Some(lane) = (0..group.placed.lanes).find(|&k| !group.trial.is_finite(k)) {
+            let finite = |lane| match start {
+                StepStart::Startup => group.trial.history_is_finite(lane),
+                StepStart::Accepted | StepStart::Staged => group.trial.is_finite(lane),
+            };
+            if let Some(lane) = (0..group.placed.lanes).find(|&k| !finite(k)) {
                 return Err(TranError::NonConvergence {
                     time: 0.0,
                     reason: Reason::NonFinite {
