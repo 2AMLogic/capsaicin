@@ -97,3 +97,21 @@ fn rejects_draws_even_when_their_shifts_cancel() {
         assert!(err.message().contains("statistical"), "{err}");
     }
 }
+
+#[test]
+fn rejects_three_argument_limit_in_a_used_corner_parameter() {
+    let library = edited(
+        "hbt_limit_corner.lib",
+        ".endl",
+        ".param vbic_is={limit(2,0.1,0.5)}\n.endl",
+    );
+    let err = library
+        .resolve_sg13_hbt(&Instance::subckt("npn13g2"), 27.0)
+        .unwrap_err();
+    assert!(err.message().contains("statistical"), "{err}");
+
+    // The other card in this library does not use vbic_is.
+    library
+        .resolve_sg13_hbt(&Instance::subckt("npn13g2l_5t"), 27.0)
+        .unwrap();
+}

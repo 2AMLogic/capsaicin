@@ -1439,7 +1439,10 @@ model inputs in the pinned cards.
 
 An unknown wrapper, Q-line or model argument produces an error, as do
 unsupported geometry, a changed wrapper topology or parameters that depend
-on a statistical draw. The characterized scope is deterministic DC.
+on a statistical draw. This includes both forms of ngspice's `limit()`,
+even when the card reads the draw through a corner parameter. For example,
+`.param vbic_is={limit(2,0.1,0.5)}` lets ngspice select 1.5 or 2.5 as
+the saturation-current factor. The characterized scope is deterministic DC.
 Charge, transit-time derivatives, AC, transient response, noise and `fT`
 require separate comparisons.
 

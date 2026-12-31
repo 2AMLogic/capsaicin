@@ -1,10 +1,11 @@
 * Synthetic binding fixture
 .lib example
 .param corner=7 thermal_time={(temper+1)*1p}
+.param vbic_is=1
 .subckt npn13g2 c b e bulk
 .param Nx=1 El=2 dtemp=4 selft=1 sw_nqs=0 tau=thermal_time
 Q1 c b e inner heat test m=1 dtemp=dtemp
-.model test npn level=9 xrb=1.25 xrc=0.25 vce_max=2
+.model test npn level=9 xrb=1.25 xrc=0.25 vce_max=2 is={1e-17*vbic_is}
 + rcx={2*Nx*corner} tf=tau rth={selft*400}
 Rb bulk inner r={corner*Nx}
 Cb inner bulk c={Nx*1p}

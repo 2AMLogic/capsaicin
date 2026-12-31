@@ -5,6 +5,7 @@ use crate::ast::{Element, ParamValue};
 use crate::expr::Scope;
 use crate::library::{Library, ScopeData, ScopeId};
 use crate::{Error, Location};
+use capsaicin_netlist::expr::ThreeArgLimit;
 use std::collections::BTreeMap;
 
 /// One SG13G2 NPN wrapper, resolved for a circuit temperature.
@@ -101,11 +102,13 @@ impl Library {
         if !celsius.is_finite() || celsius <= -273.15 {
             return Err(unsupported("circuit temperature"));
         }
-        let globals = Bindings::new(self).enter_at_temperature(self.root(), &[], None, celsius)?;
-        let bindings = globals.enter_at_temperature(body, &passed, None, celsius)?;
+        let root = Bindings::at_temperature(self, celsius, ThreeArgLimit::Draw);
+        let bindings = root
+            .enter(self.root(), &[], None)?
+            .enter(body, &passed, None)?;
         check_geometry(base, &bindings, &body.location)?;
         let eval = |value: &ParamValue, at: &Location| {
-            let (number, shifted) = value.eval_pair_at(&bindings, at, celsius)?;
+            let (number, shifted) = bindings.eval_pair(value, at)?;
             // Any draw met, not only one that moves the value: shifting every
             // draw together cancels independent ones, as in
             // `agauss(..) - agauss(..)`.

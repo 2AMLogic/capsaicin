@@ -64,7 +64,7 @@ pub use sg13_hbt::Sg13Hbt;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use capsaicin_netlist::expr::normalize_param_name;
+use capsaicin_netlist::expr::{normalize_param_name, ThreeArgLimit};
 
 use crate::ast::{Element, Param, ParamValue};
 use crate::error::{Error, Location};
@@ -879,7 +879,7 @@ impl<'a> Walk<'a> {
             .map(|param| {
                 Ok(Passed {
                     name: param.name.clone(),
-                    value: param.value.eval_pair(bindings, &param.location)?,
+                    value: bindings.eval_pair(&param.value, &param.location)?,
                     literal: matches!(param.value, ParamValue::Num(_)),
                 })
             })
@@ -1017,7 +1017,7 @@ impl<'a> Walk<'a> {
         for param in &element.params {
             passed.push(Passed {
                 name: param.name.clone(),
-                value: param.value.eval_pair(self.bindings(), &param.location)?,
+                value: self.bindings().eval_pair(&param.value, &param.location)?,
                 literal: matches!(param.value, ParamValue::Num(_)),
             });
         }
@@ -1356,11 +1356,12 @@ fn resistance(
         // scope even if a wrapper declares a parameter with the same name.
         let behavioural = expression.reads_time_or_hertz();
         let bound = Bound {
-            celsius: NOMINAL_TEMPERATURE,
+            celsius: bindings.celsius,
             parameters: &parameters,
         };
         let scope: &dyn ExprScope = if behavioural { &bound } else { bindings };
-        let (ohms, _) = value.eval_pair(scope, &element.location)?;
+        let (ohms, _) =
+            value.eval_pair_at(scope, &element.location, bindings.celsius, bindings.limit)?;
         return Ok(fixed(ohms, behavioural));
     }
     // A resistor whose expression reads the temperature or the voltage
@@ -1418,6 +1419,8 @@ struct LocalParameter<'a> {
 #[derive(Clone)]
 struct Bindings<'a> {
     lib: &'a Library,
+    celsius: f64,
+    limit: ThreeArgLimit,
     locals: Vec<LocalParameter<'a>>,
     /// Index of the latest binding for ordinary numerical lookups.
     by_name: BTreeMap<&'a str, usize>,
@@ -1431,8 +1434,14 @@ struct Bindings<'a> {
 
 impl<'a> Bindings<'a> {
     fn new(lib: &'a Library) -> Self {
+        Self::at_temperature(lib, NOMINAL_TEMPERATURE, ThreeArgLimit::Clamp)
+    }
+
+    fn at_temperature(lib: &'a Library, celsius: f64, limit: ThreeArgLimit) -> Self {
         Self {
             lib,
+            celsius,
+            limit,
             locals: Vec::new(),
             by_name: BTreeMap::new(),
             pending: BTreeSet::new(),
@@ -1457,16 +1466,6 @@ impl<'a> Bindings<'a> {
         scope: &'a ScopeData,
         passed: &[Passed],
         multiplier: Option<Resolved>,
-    ) -> Result<Self, Error> {
-        self.enter_at_temperature(scope, passed, multiplier, NOMINAL_TEMPERATURE)
-    }
-
-    fn enter_at_temperature(
-        &self,
-        scope: &'a ScopeData,
-        passed: &[Passed],
-        multiplier: Option<Resolved>,
-        celsius: f64,
     ) -> Result<Self, Error> {
         let mut bindings = self.clone();
         let mut last: Vec<&'a Param> = Vec::new();
@@ -1508,10 +1507,7 @@ impl<'a> Bindings<'a> {
             let mut waiting = Vec::new();
             for param in pending {
                 bindings.current = Some(&param.name);
-                match param
-                    .value
-                    .eval_pair_at(&bindings, &param.location, celsius)
-                {
+                match bindings.eval_pair(&param.value, &param.location) {
                     Ok(value) => {
                         bindings.bind(&param.name, value, Some(param));
                         bindings.pending.remove(&*param.name);
@@ -1540,8 +1536,12 @@ impl<'a> Bindings<'a> {
         });
     }
 
+    fn eval_pair(&self, value: &ParamValue, at: &Location) -> Result<Resolved, Error> {
+        value.eval_pair_at(self, at, self.celsius, self.limit)
+    }
+
     fn eval(&self, value: &ParamValue, at: &Location) -> Result<Value, Error> {
-        let (number, shifted) = value.eval_pair(self, at)?;
+        let (number, shifted) = self.eval_pair(value, at)?;
         Ok(Value {
             number,
             statistical: shifted.is_some_and(|s| s != number),
@@ -1605,20 +1605,17 @@ impl<'a> Bindings<'a> {
 }
 
 impl ParamValue {
-    fn eval_pair(&self, scope: &dyn ExprScope, at: &Location) -> Result<Resolved, Error> {
-        self.eval_pair_at(scope, at, NOMINAL_TEMPERATURE)
-    }
-
     fn eval_pair_at(
         &self,
         scope: &dyn ExprScope,
         at: &Location,
         celsius: f64,
+        limit: ThreeArgLimit,
     ) -> Result<Resolved, Error> {
         let out = match self {
             ParamValue::Num(n) => (*n, None),
             ParamValue::Expr(text) => Expr::parse(text)
-                .and_then(|e| e.eval_pair(scope, celsius))
+                .and_then(|e| e.eval_pair(scope, celsius, limit))
                 .map_err(|e| Error::new(format!("{} (`{text}`)", e.message())).at(at.clone()))?,
         };
         if !out.0.is_finite() {
@@ -1719,7 +1716,7 @@ fn mos(
     let mut own_m = (1.0, None);
     for param in params {
         if &*param.name == "m" {
-            own_m = param.value.eval_pair(bindings, &param.location)?;
+            own_m = bindings.eval_pair(&param.value, &param.location)?;
             continue;
         }
         let Value {

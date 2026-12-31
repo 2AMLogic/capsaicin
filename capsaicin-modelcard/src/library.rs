@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use capsaicin_netlist::expr::normalize_param_name;
+use capsaicin_netlist::expr::{normalize_param_name, ThreeArgLimit};
 use capsaicin_netlist::parser::IncludeSearch;
 
 use crate::ast::{self, Element, ModelCard, Param, ParamValue, Statement};
@@ -620,7 +620,7 @@ impl Globals {
         let result = match value {
             ParamValue::Num(n) => Ok((*n, None)),
             ParamValue::Expr(text) => Expr::parse(text)
-                .and_then(|e| e.eval_pair(self, 27.0))
+                .and_then(|e| e.eval_pair(self, 27.0, ThreeArgLimit::Clamp))
                 .map_err(|e| e.at(location.clone())),
         };
         self.active.borrow_mut().pop();
