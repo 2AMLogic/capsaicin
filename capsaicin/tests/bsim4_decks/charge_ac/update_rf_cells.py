@@ -111,10 +111,17 @@ def includes():
     return [f'.include "$CAPSAICIN_PDK_SKY130{p[len(PDK):]}"' for p in paths]
 
 
-def ngspice(name, lines, control):
+def ngspice(name, lines, control, hsa=False):
+    """With `hsa`, under HSPICE compatibility, which the `aF` cells need: they
+    bin on the width per finger."""
     path = os.path.join(TMP, name + ".sp")
     open(path, "w").write(os.path.expandvars("\n".join(lines + [".control"] + control + [".endc", ".end"]) + "\n"))
-    r = subprocess.run([NGSPICE, "-n", "-b", path], capture_output=True, text=True, cwd=TMP)
+    cwd, flags = TMP, ["-n"]
+    if hsa:
+        cwd, flags = os.path.join(TMP, "hsa"), []
+        os.makedirs(cwd, exist_ok=True)
+        open(os.path.join(cwd, ".spiceinit"), "w").write("set ngbehavior=hsa\n")
+    r = subprocess.run([NGSPICE] + flags + ["-b", path], capture_output=True, text=True, cwd=cwd)
     values = [float(l.split("=")[1]) for l in r.stdout.splitlines() if l.startswith(("@m", "real(", "imag("))]
     return values, r
 
@@ -170,9 +177,9 @@ def standalone():
     return seen
 
 
-def charges():
-    lines, operating = LIBRARY + includes() + [".temp 27"], []
-    for k, ((sub, params, (vd, vg, vb)), sign) in enumerate(standalone().items(), 1):
+def charge_copies(name, calls, heading, extra, hsa=False):
+    lines, operating = LIBRARY + extra + [".temp 27"], []
+    for k, ((sub, params, (vd, vg, vb)), sign) in enumerate(calls.items(), 1):
         for suffix, step in (("l", -BODY_STEP), ("m", 0), ("h", BODY_STEP),
                              ("j", -BODY_STEP / 2), ("k", BODY_STEP / 2)):
             node = f"{k}{suffix}"
@@ -185,13 +192,140 @@ def charges():
                 kinds += [f"c{i}{j}" for i in "dgb" for j in "dgb"] + [f"cs{j}" for j in "dgb"]
             operating += [(node, mosfet, kind) for kind in kinds]
     control = ["set numdgt=15", "op"] + [f"print {m}[{kind}]" for _, m, kind in operating]
-    values, r = ngspice("rf_cells_charge", lines, control)
+    values, r = ngspice(name, lines, control, hsa)
     assert len(values) == len(operating), r.stdout[-3000:] + r.stderr[-3000:]
-    title = ["* Charges of the FETs of the pinned sky130 RF cells at five body biases.",
-             "* reltol: 1e-3"]
-    write("rf_sky130_cells_charge", title, lines, [(n, k) for n, _, k in operating], values)
+    title = [heading, "* reltol: 1e-3"] + ["* ngbehavior: hsa"] * hsa
+    write(name, title, lines, [(n, k) for n, _, k in operating], values)
 
+
+def charges():
+    charge_copies("rf_sky130_cells_charge", standalone(),
+                  "* Charges of the FETs of the pinned sky130 RF cells at five body biases.",
+                  includes())
+
+
+def evaluate(params):
+    """The products in braces of the `aF` cells, with `mult` at its default."""
+    def value(m):
+        expression = m.group(1).replace("mult", "1")
+        assert re.fullmatch(r"[0-9.()*/]+", expression), expression
+        return f"{eval(expression):.10g}"
+    return re.sub(r"\{([^}]*)\}", value, params)
+
+
+def wrappers(name, nodes, path):
+    """The FET wrappers of the cell `name`, whose ports are wired to `nodes`:
+    (instance path, terminal nodes, wrapper, parameters)."""
+    ports, body = subs[name]
+    wired = {p.lower(): n for p, n in zip(ports, nodes)}
+    for words in body:
+        # The cells' own resistors and capacitors.
+        if words[0][0].lower() != "x":
+            continue
+        end = max(i for i, w in enumerate(words) if "=" not in w)
+        inst, sub = words[0].lower(), words[end]
+        inner = [wired.get(n.lower(), f"{path}.{n.lower()}") for n in words[1:end]]
+        # Four terminals, and no cell below a cell.
+        assert len(inner) == 4 and sub not in subs, (name, inst)
+        yield f"{path}.{inst}", inner, sub, evaluate(" ".join(words[end + 1:]))
+
+
+def port_voltage(port, vd, vg, vb):
+    port = port.lower()
+    if port == "psub":
+        return vb
+    return {"d": vd, "g": vg, "s": 0, "b": vb}[port[0]]
+
+
+# The subcircuits with a node inside (`INTERNAL_NODES` of `cells.rs`) that the
+# oracle refuses, each with its message: the layout check cells wire five nodes
+# to `aF` cells of four ports.
+REFUSED = {
+    "rf_aura_blocking": "Too many parameters for subcircuit type",
+    "rf_aura_drc_flag_check": "Too many parameters for subcircuit type",
+    "rf_aura_lvs_drc": "Too many parameters for subcircuit type",
+}
+REFUSED = {"sky130_fd_pr__" + name: message for name, message in REFUSED.items()}
+# The other subcircuits with a node inside.
+INNER = [n for n in sorted(subs) if re.search(
+    r"rf_(nfet_01v8_lvt_(aF\w+|aM02W5p00L0p25$)|pfet_01v8_(mvt_)?aF\d+W\w+|pfet_01v8_mcM04W5p00\w+"
+    r"|nfet_20v0_(nvt_aup|zvt_withptap)$)", n)
+    and n not in {c for c, _, _ in CELLS} and n not in REFUSED]
+
+
+def inner_includes(names):
+    paths = []
+    for name in names:
+        if not home[name].endswith("pm3.spice"):
+            paths.append(home[name])
+    return [f'.include "$CAPSAICIN_PDK_SKY130{p[len(PDK):]}"' for p in paths]
+
+
+def refused():
+    """Holds each refusal to its message and lists them."""
+    out = ["# ngspice-47, generated by update_rf_cells.py; do not edit by hand"]
+    for name, message in REFUSED.items():
+        ports = subs[name][0]
+        lines = ["refused"] + LIBRARY + inner_includes([name])
+        lines.append("x1 " + " ".join(f"n{i}" for i in range(len(ports))) + f" {name}")
+        lines += [f"v{i} n{i} 0 0" for i in range(len(ports))]
+        # The message is the same under either mode.
+        values, r = ngspice("refused", lines, ["op"], hsa=True)
+        output = r.stdout + r.stderr
+        assert message in output, (name, output[-3000:])
+        out.append(f"{name}: {message}")
+        print(name, "refused by the oracle:", message)
+    open(D + "rf_sky130_inner.refused", "w").write("\n".join(out) + "\n")
+
+
+def inner(deck, cells, hsa):
+    lines, operating, found = LIBRARY + inner_includes(cells) + [".temp 27"], [], []
+    n = 0
+    for name in cells:
+        ports, sign = subs[name][0], -1 if "pfet" in name else 1
+        for vd, vg, vb in BIASES:
+            n += 1
+            tops = [f"n{n}_{p.lower()}" for p in ports]
+            lines.append(f"* device x{n} {name}")
+            lines.append(f"x{n} " + " ".join(tops) + f" {name}")
+            for port, top in zip(ports, tops):
+                lines.append(f"v{top} {top} 0 {sign * port_voltage(port, vd, vg, vb):g}")
+            for k, (path, nodes, sub, params) in enumerate(wrappers(name, tops, f"x{n}")):
+                found.append((f"{n}_{k}", path, nodes, sub, params, sign))
+    for label, path, nodes, sub, _, _ in found:
+        operating += [(label, f"v{i}", node) for i, node in zip("dgsb", nodes)]
+        mosfet = f"@m.{path}.{mosfets[sub.lower()]}"
+        operating += [(label, kind, f"{mosfet}[{kind}]") for kind in ("vds", "vgs", "vbs")]
+    control = ["set numdgt=15", "option reltol=1e-7", "op", "print all"]
+    control += [f"print {what}" for _, _, what in operating if what.startswith("@")]
+    _, r = ngspice(deck, ["inner"] + lines, control, hsa)
+    printed = dict(l.split(" = ") for l in r.stdout.splitlines() if l.count(" = ") == 1)
+    missing = [w for _, _, w in operating if w not in printed]
+    assert not missing, (missing[:5], r.stdout[-3000:], r.stderr[-3000:])
+    values = [float(printed[what]) for _, _, what in operating]
+    title = ["* The FETs of the pinned sky130 RF cells with a node inside: the voltages",
+             "* of their wrappers' terminals and their intrinsic biases, at DC.",
+             "* reltol: 1e-3"] + ["* ngbehavior: hsa"] * hsa
+    write(deck, title, lines, [(label, kind) for label, kind, _ in operating], values)
+
+    at = {(label, kind): v for (label, kind, _), v in zip(operating, values)}
+    seen = {}
+    for label, _, _, sub, params, sign in found:
+        vd, vg, vs, vb = (at[label, f"v{i}"] for i in "dgsb")
+        # Ten significant digits, as the copies' sources are written: rounding
+        # to decimal places would turn a tiny reverse `vds` into zero.
+        bias = tuple(float(f"{v - vs:.10g}") for v in (vd, vg, vb))
+        seen.setdefault((sub, params, bias), sign)
+    print(len(found), "wrappers in the cells,", len(seen), "distinct points")
+    charge_copies(deck + "_charge", seen,
+                  "* Charges of the FETs of the pinned sky130 RF cells with a node inside.",
+                  inner_includes([]), hsa)
 
 print(len(CELLS), "cells", len(standalone()), "wrapper points")
 ports_deck()
 charges()
+refused()
+# The `aF` cells bin on the width per finger, which takes HSPICE compatibility;
+# the extracted cells and their 20 V devices load without it.
+inner("rf_sky130_inner", [n for n in INNER if "_aF" not in n], False)
+inner("rf_sky130_inner_af", [n for n in INNER if "_aF" in n], True)

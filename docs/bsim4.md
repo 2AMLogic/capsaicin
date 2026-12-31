@@ -840,7 +840,8 @@ The catalogue tables below give the intrinsic and port inventories. Not
 covered:
 
 - The port matrices of the sky130 RF cells with a node inside, which need a
-  circuit solve ([#607](https://github.com/2AMLogic/capsaicin/issues/607)).
+  circuit solve ([#607](https://github.com/2AMLogic/capsaicin/issues/607)),
+  and the three of those cells the oracle refuses.
   [RF coverage inventory](#the-rf-wrappers-at-their-ports)
 - `capmod` 0 and 1 are refused. Values outside 0 to 2 reset to 2 on both
   release lines, through either `Params::set` or the public field.
@@ -1306,32 +1307,47 @@ Regenerate the decks with
 `CAPSAICIN_PDK_SKY130` set, and the list with `CAPSAICIN_BSIM4_RECORD=1` on
 the test `a_pinned_sky130_rf_cell`.
 
-**RF cells with internal nodes.** In `rf_nfet_01v8_lvt_aM02W5p00L0p25`
-only the gate is a port. In `rf_pfet_01v8_mcM04W5p00L0p15` the four
-wrappers share an internal bulk node and the bulk port is disconnected.
-Both cells need that internal circuit solved, as do `rf_nfet_20v0_nvt_aup`
-and `rf_nfet_20v0_zvt_withptap`, whose two drains are port `D` and whose two
-gates share a node inside that no port reaches, and the
-layout check cells `rf_aura_blocking`, `rf_aura_drc_flag_check` and
-`rf_aura_lvs_drc`, built of `aF` cells.
-Their port comparison is deferred to
-[#607](https://github.com/2AMLogic/capsaicin/issues/607).
+**RF cells with internal nodes.** 22 subcircuits have a node inside. The
+oracle refuses three of them, so they have no comparison of any kind. The
+other nineteen have their intrinsic charges and capacitances compared, and
+their port comparison is deferred to
+[#607](https://github.com/2AMLogic/capsaicin/issues/607)
+([handoff](https://github.com/2AMLogic/capsaicin/issues/607#issuecomment-8236014065)):
+it needs the cell's internal circuit solved.
 
-The intrinsic comparison of these 22 subcircuits is not deferred and is not
-done: no deck takes the four charges and 16 derivatives of their wrappers at
-the internal biases ngspice solves. It needs no circuit solve here wherever
-ngspice supplies the bias, and stays open under
-[#121](https://github.com/2AMLogic/capsaicin/issues/121). This includes the
-wrapper `pfet_01v8_mvt`, whose charges no RF deck holds.
+| Refused by ngspice-47 | Message | Why |
+|---|---|---|
+| `rf_aura_blocking`, `rf_aura_drc_flag_check`, `rf_aura_lvs_drc` | `Too many parameters for subcircuit type` | the layout check cells wire five nodes to `rf_pfet_01v8_aF` cells, which have four ports |
 
-The fifteen `aF` cells loaded by the library entry point put resistors and
-capacitors around a wrapper. Their port comparison needs those elements
-and their internal nodes in the AC network. Seven wrap `nfet_01v8_lvt`,
-five wrap `pfet_01v8` and the three `rf_pfet_01v8_mvt` cells wrap
-`pfet_01v8_mvt`. That last wrapper has DC coverage only. Both the port
-catalogue and the RF AC decks omit it. Where a per-size file repeats one
-of these fifteen names, ngspice keeps the entry-point definition with the
-resistors. [AC handoff to #607](https://github.com/2AMLogic/capsaicin/issues/607#issuecomment-8236014065)
+`update_rf_cells.py` instantiates each alone, requires the message and writes
+[`rf_sky130_inner.refused`](../capsaicin/tests/bsim4_decks/charge_ac/rf_sky130_inner.refused).
+
+| Compared intrinsically, port comparison deferred (#607) | Cells | Node inside | Deck pair |
+|---|---:|---|---|
+| the `aF` cells the library loads: 7 of `rf_nfet_01v8_lvt`, 5 of `rf_pfet_01v8`, 3 of `rf_pfet_01v8_mvt` | 15 | resistors and capacitors around one wrapper | `rf_sky130_inner_af*` |
+| `rf_nfet_01v8_lvt_aM02W5p00L0p25` | 1 | only the gate is a port | `rf_sky130_inner*` |
+| `rf_pfet_01v8_mcM04W5p00L0p15` | 1 | the four wrappers share a bulk node; the bulk port is disconnected | `rf_sky130_inner*` |
+| `rf_nfet_20v0_nvt_aup`, `rf_nfet_20v0_zvt_withptap` | 2 | two gates share a node no port reaches | `rf_sky130_inner*` |
+
+The oracle supplies the bias, so no circuit is solved here. A DC deck drives
+each cell at the forward and reverse port voltages above, `tt` and 27 °C, and
+reads at each of the 50 wrapper instances the voltages of its four terminals
+and the intrinsic `vds`, `vgs` and `vbs` of its MOSFET. A node no port reaches
+sits where ngspice's DC solve leaves it, so a floating gate, bulk or drain is
+not at the port's voltage. The `_charge` deck calls each distinct wrapper call
+and bias on its own at those terminal voltages (42 in all), at five body
+voltages. The test (`tests/bsim4_port/inner.rs`) requires the wrapper alone to
+report the intrinsic bias it has in the cell to `1 µV`, then holds the four
+charges and 16 derivatives as above (`1e-3`, floors `1e-19 C` and `1e-18 F`);
+they agree to `1.8e-8`. The body derivative is the one of the oracle's
+charges, so no entry needs adjusting. The `pfet_01v8_mvt` wrapper's charges
+are compared here alone.
+
+The `aF` cells bin on the width per finger, so their decks carry
+`* ngbehavior: hsa` and the generator runs ngspice under HSPICE
+compatibility. Without it, ngspice refuses four of them. The
+extracted cells' decks do not: under that option the 20 V devices find no
+model.
 
 #### Conducting wrappers at their ports
 

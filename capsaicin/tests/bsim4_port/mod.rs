@@ -16,6 +16,7 @@ use capsaicin::newton::{Block, Charges};
 
 mod cells;
 mod drift;
+mod inner;
 mod rf;
 use drift::Drift;
 

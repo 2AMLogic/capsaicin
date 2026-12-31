@@ -354,10 +354,11 @@ pub(super) struct FetOracle {
     pub(super) reverse: bool,
 }
 
-/// Holds the network's intrinsic biases, charges and 16 derivatives to the
+/// Holds the intrinsic charges and 16 derivatives of `intrinsic` at `biases`,
+/// and those biases, to the
 /// five copies `<device>l`, `m`, `h`, `j` and `k` of a charge deck.
 pub(super) fn intrinsic_oracle(
-    network: &Network,
+    (intrinsic, inst, biases): (&Dc, &Instance, [f64; 3]),
     charge: &dyn Fn(&str, &str) -> f64,
     sign: f64,
     device: &str,
@@ -366,15 +367,12 @@ pub(super) fn intrinsic_oracle(
 ) -> FetOracle {
     let [low, middle, high, fine_low, fine_high] =
         ["l", "m", "h", "j", "k"].map(|s| format!("{device}{s}"));
-    let [vds, vgs, vbs] = network.biases();
+    let [vds, vgs, vbs] = biases;
     for (v, got) in [("vds", vds), ("vgs", vgs), ("vbs", vbs)] {
         let what = format!("{charge_name} @{middle}[{v}]");
         hold(&what, sign * got, charge(&middle, v), 1e-9, 1e-6);
     }
-    let terminals = network
-        .intrinsic
-        .terminal_charges(&network.inst, vds, vgs, vbs)
-        .unwrap();
+    let terminals = intrinsic.terminal_charges(inst, vds, vgs, vbs).unwrap();
     let reverse = sign * vds < 0.0;
     assert_eq!(
         reverse,
@@ -579,7 +577,14 @@ fn a_pinned_sky130_rf_wrapper_matches_the_oracle_at_its_ports() {
             disagrees,
             body,
             reverse,
-        } = intrinsic_oracle(&network, &charge, sign, &device, charge_name, rtol);
+        } = intrinsic_oracle(
+            (&network.intrinsic, &network.inst, network.biases()),
+            &charge,
+            sign,
+            &device,
+            charge_name,
+            rtol,
+        );
 
         // Raw AC by matrix; `port_names` covers every entry it reads.
         let mut raw = [[[0.0; 4]; 4]; 4];
