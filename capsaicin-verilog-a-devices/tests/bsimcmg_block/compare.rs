@@ -124,12 +124,13 @@ fn switching(block: &Bsimcmg) -> Result<(), Error> {
     Ok(())
 }
 
-fn ports(block: &Bsimcmg, vd: f64, vg: f64, dc_only: bool) -> Result<(), Error> {
+// `abstol` is the current tolerance of the iteration, in amperes.
+fn ports(block: &Bsimcmg, vd: f64, vg: f64, abstol: f64, dc_only: bool) -> Result<(), Error> {
     let options = Options {
         gmin: 0.0,
         reltol: 1e-11,
         vntol: 1e-12,
-        abstol: 1e-16,
+        abstol,
         ..Options::default()
     };
     // One unit excitation per column. di and si respond at each frequency.
@@ -189,9 +190,10 @@ fn block(instance: BsimcmgInstance) -> Result<Bsimcmg, BindError> {
     Ok(block)
 }
 
-fn asap7(args: &[String]) -> Result<(), Error> {
+// `full` adds the conductances, admittances and charges to a biased point.
+fn asap7(args: &[String], full: bool) -> Result<(), Error> {
     let [root, corner, model, length, fins, temp, bias @ ..] = args else {
-        return Err("expected --asap7 PDK CORNER MODEL L NFIN TEMP [VD VG]".into());
+        return Err("expected --asap7 [--ports] PDK CORNER MODEL L NFIN TEMP [VD VG]".into());
     };
     let cards = Asap7Corner::read(root.as_ref(), corner)?;
     let params = cards.instance_parameters(model, length.parse()?, fins.parse()?)?;
@@ -203,8 +205,14 @@ fn asap7(args: &[String]) -> Result<(), Error> {
         .and_then(block)
         .map_err(|err| format!("ASAP7 {corner} {model}: {err}"))?;
     match bias {
-        [] => Ok(()),
-        [vd, vg] => ports(&block, vd.parse()?, vg.parse()?, true),
+        [] if !full => Ok(()),
+        [vd, vg] => {
+            // The cards' access resistance is 1 mOhm, so a terminal current
+            // is a difference of terms near 700 A and moves in steps of
+            // 1.1e-13 A. The full grid cannot settle currents below those.
+            let abstol = if full { 1e-12 } else { 1e-16 };
+            ports(&block, vd.parse()?, vg.parse()?, abstol, !full)
+        }
         _ => Err("expected both VD and VG for a DC point".into()),
     }
 }
@@ -212,7 +220,8 @@ fn asap7(args: &[String]) -> Result<(), Error> {
 fn run() -> Result<(), Error> {
     let mut args = std::env::args().skip(1).peekable();
     if args.next_if(|arg| arg == "--asap7").is_some() {
-        return asap7(&args.collect::<Vec<_>>());
+        let full = args.next_if(|arg| arg == "--ports").is_some();
+        return asap7(&args.collect::<Vec<_>>(), full);
     }
     let test_selectors = args.next_if(|arg| arg == "--check-selectors").is_some();
     let transient = args.next_if(|arg| arg == "--transient").is_some();
@@ -238,7 +247,7 @@ fn run() -> Result<(), Error> {
     let block = block(instance)?;
 
     match bias {
-        Some((vd, vg)) => ports(&block, vd, vg, false),
+        Some((vd, vg)) => ports(&block, vd, vg, 1e-16, false),
         None => switching(&block),
     }
 }

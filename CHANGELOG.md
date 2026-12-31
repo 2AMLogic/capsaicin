@@ -12,6 +12,10 @@ changed, and why it matters. The format is set out in
   and HV MOSFET wrappers to the inputs of a PSP device, checked against
   ngspice-47 by `tools/oracle/sg13-mos`. The reader now evaluates `.if`
   blocks inside subcircuits (#660).
+- The BSIM-CMG oracle check now compares terminal currents, DC conductances
+  and AC admittances with ngspice across 864 operating points on all 24
+  ASAP7 card/corner pairs. It checks charge conservation and all 36 charge
+  derivatives at each point (#681).
 - `capsaicin_modelcard::Asap7Corner` reads the 24 ASAP7 r1p7 FinFET
   cards. The BSIM-CMG oracle check binds each card and compares the four
   signed terminal currents of both TT RVT devices with ngspice (#675).

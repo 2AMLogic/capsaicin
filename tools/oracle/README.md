@@ -372,8 +372,8 @@ Nothing is timed, so the comparison makes no speed claim.
 ## The BSIM-CMG block
 
 From the repository root, on a platform supported by the pinned OSDI compiler,
-run the same command as the x86-64 oracle CI job. It needs Python 3.9 or newer,
-Cargo and the oracle build prerequisites.
+run the comparison below. It needs Python 3.9 or newer, Cargo and the oracle
+build prerequisites.
 
 ```sh
 tools/oracle/bsimcmg-device --check --asap7
@@ -399,8 +399,14 @@ and [charge, AC and switching measurements](../../docs/verilog-a.md#bsim-cmg-cha
 
 With `--asap7` the same command verifies the original and adapted TT, FF and
 SS files, binds all 24 cards and compares both TT RVT devices with ngspice.
-The model guide records the pins, instance geometry, tolerances and measured
-differences for each terminal. [ASAP7 r1p7 model cards](../../docs/verilog-a.md#asap7-r1p7-model-cards)
+It then compares all 24 card and corner pairs over 864 declared cases: DC
+currents and conductances, admittances and charges, with
+[`decks/asap7-ports.sp.in`](decks/asap7-ports.sp.in) and the grid in
+[`asap7.py`](asap7.py). The x86-64 oracle CI job adds `--keep` and passes
+the retained directory to `python3 tools/oracle/test_asap7_grid.py` to check
+the expanded decks, raw measurements and comparison failure cases.
+The model guide records the grid, pins, instance geometry, tolerances and
+measured differences. [ASAP7 r1p7 model cards](../../docs/verilog-a.md#asap7-r1p7-model-cards)
 
 ## The MoM capacitor blocks
 
