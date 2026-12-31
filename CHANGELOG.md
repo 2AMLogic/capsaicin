@@ -18,6 +18,10 @@ changed, and why it matters. The format is set out in
   true, as `MosfetBlock` does, the step control does not weigh the currents
   of voltage sources: a junction capacitance that jumps at zero bias made
   them jump at any step length and ended the run with `StepTooSmall` (#124).
+- `capsaicin_modelcard::Library::resolve_psp` binds IHP SG13G2's nominal LV
+  and HV MOSFET wrappers to the inputs of a PSP device, checked against
+  ngspice-47 by `tools/oracle/sg13-mos`. The reader now evaluates `.if`
+  blocks inside subcircuits (#660).
 - `capsaicin_modelcard::Asap7Corner` reads the 24 ASAP7 r1p7 FinFET
   cards. The BSIM-CMG oracle check binds each card and compares the four
   signed terminal currents of both TT RVT devices with ngspice (#675).
