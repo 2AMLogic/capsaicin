@@ -1,0 +1,18 @@
+Title: * a five-stage sky130 ring oscillator: a nand gate and four inverters. it
+Command: ngspice-47, Build Wed Dec 16 22:48:42 UTC 2026
+Plotname: Operating Point
+Flags: real
+No. Variables: 5
+No. Points: 1
+Variables:
+	0	v(vdd)	voltage
+	1	v(en)	voltage
+	2	v(n0)	voltage
+	3	v(n4)	voltage
+	4	i(vdd)	current
+Values:
+ 0	1.800000000000000e+00
+	0.000000000000000e+00
+	1.799999993688660e+00
+	1.799999994060559e+00
+	-6.457330129156597e-10

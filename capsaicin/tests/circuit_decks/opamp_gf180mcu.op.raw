@@ -1,0 +1,24 @@
+Title: * a two-stage miller op-amp on gf180mcu, connected for unity gain: an n-channel
+Command: ngspice-47, Build Wed Dec 16 22:48:42 UTC 2026
+Plotname: Operating Point
+Flags: real
+No. Variables: 8
+No. Points: 1
+Variables:
+	0	v(vdd)	voltage
+	1	v(in)	voltage
+	2	v(out)	voltage
+	3	v(x1)	voltage
+	4	v(x2)	voltage
+	5	v(tail)	voltage
+	6	v(nbias)	voltage
+	7	i(vdd)	current
+Values:
+ 0	3.300000000000000e+00
+	1.650000000000000e+00
+	1.649971885120233e+00
+	2.037036110057169e+00
+	2.032987212144292e+00
+	5.655479418016274e-01
+	1.075589267878371e+00
+	-2.227381478606128e-04

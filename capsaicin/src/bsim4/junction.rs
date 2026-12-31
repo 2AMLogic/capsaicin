@@ -333,10 +333,19 @@ impl Dc {
     ) -> Result<[JunctionCharge; 2], Unsupported> {
         let dc = self.for_current(inst)?;
         let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
+        dc.scaled_junction_charges(inst, at.junctions)
+    }
+
+    /// [`Dc::junction_charges`] on a prepared card, at the source and drain
+    /// junction voltages of the equivalent n-channel device.
+    pub(super) fn scaled_junction_charges(
+        &self,
+        inst: &Instance,
+        junctions: [f64; 2],
+    ) -> Result<[JunctionCharge; 2], Unsupported> {
         let charge = |side, v: f64| {
-            let parts = dc.depletions(inst, side)?;
             let mut total = JunctionCharge::default();
-            for part in parts {
+            for part in self.depletions(inst, side)? {
                 let one = part.at(v);
                 total.charge += inst.m * one.charge;
                 total.capacitance += inst.m * one.capacitance;
@@ -344,9 +353,19 @@ impl Dc {
             Ok::<_, Unsupported>(total)
         };
         Ok([
-            charge(Side::Source, at.junctions[0])?,
-            charge(Side::Drain, at.junctions[1])?,
+            charge(Side::Source, junctions[0])?,
+            charge(Side::Drain, junctions[1])?,
         ])
+    }
+
+    /// Only negative components that survive the geometry and temperature
+    /// adjustments enter on just one side of zero bias.
+    pub(super) fn junction_steps(&self, inst: &Instance) -> Result<[bool; 2], Unsupported> {
+        let jumps = |side| {
+            self.depletions(inst, side)
+                .map(|parts| parts.iter().any(|part| part.zero_bias < 0.0))
+        };
+        Ok([jumps(Side::Source)?, jumps(Side::Drain)?])
     }
 
     /// The bottom, isolation-sidewall and gate-edge capacitances of one

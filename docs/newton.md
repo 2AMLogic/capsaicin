@@ -98,30 +98,34 @@ of a four-terminal FET need.
 (#123). Its terminals are the drain, gate, source and bulk ports and the
 two nodes between the drain and source resistances and the channel. A lane
 with no resistance at a side shorts that node to its port, and
-`MosfetBlock::connections` names the nodes. The substrate network of
-`rbodymod` stays inside the evaluator. One evaluation writes straight into
+`MosfetBlock::connections` names the nodes. If any lane uses `rbodymod` 1
+or 2, the block adds the intrinsic body and the source and drain junction
+bodies. Lanes without the network short all three to the bulk port.
+One evaluation writes straight into
 the loop's buffers and allocates nothing
 (`capsaicin/tests/newton_no_alloc.rs`).
 
 The currents are the channel, impact-ionisation, gate-induced leakage and
 junction currents, which sum to zero over the terminals, and the gate
 carries none. The raised gmin of a stepping solve is placed across the two
-bulk junctions. The conductances are those at the intrinsic bias. With a
-substrate network they approximate the derivatives at the ports: that
-affects the path of the iteration, and the convergence test still evaluates
-the actual currents.
+bulk junctions. The conductances are those at the intrinsic bias. The
+circuit solves the five substrate resistances with the device currents
+and charges at their respective internal nodes.
 
 The limiters are the FET limiter on `v_gs`, about the threshold at zero
 bias, and on `v_ds`, then junction limiters on the two bulk junctions.
 `Limiter::PolarJunction` is the junction limiter with a sign per instance:
-both junctions rewrite the bulk on either polarity and are limited
-together, and on a p-channel card the *highest* request wins. One block
+without the network both junctions rewrite the bulk and are limited
+together, and on a p-channel card the *highest* request wins. With the
+network each junction limits its own body node. One block
 holds both polarities.
 
-**It has no charges.** It reports NaN for them, so an AC or transient
-analysis of a circuit that holds it fails instead of answering without the
-device's capacitances. The charges of [`bsim4.md`](bsim4.md) are not yet
-stamped.
+**Charges.** `evaluate_charge` writes the intrinsic charges of chapter 7,
+the overlap and fringing charges and the two junction depletion charges of
+[`bsim4.md`](bsim4.md#circuits-against-the-oracle), with their derivatives,
+at the intrinsic bias. A lane with `capmod` other than 2 or a gate
+resistance network reports NaN charges, so an AC or transient analysis of a
+circuit that holds it fails.
 
 **Against the oracle** (`capsaicin/tests/newton_bsim4_oracle.rs`, decks and
 expected files under `capsaicin/tests/newton_bsim4_decks/`). The test reads
@@ -347,8 +351,6 @@ b4 qb 0 i = 1e-3*V(qb)*0.5*(1+tanh((V(q)-0.9)/0.1))
 
 ## What is not covered, and where this differs from the oracle
 
-- **No BSIM4 charges.** The [BSIM4 block](#the-bsim4-block) solves DC
-  operating points only; the first PDK circuits are #124.
 - **The oracle's own paths are not reproduced.** ngspice-47 steps a
   dynamic gmin and ramps its sources by its own schedule (manual, section
   11.3.5). A path shows in the operating point only through the convergence

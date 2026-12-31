@@ -738,6 +738,31 @@ pub trait Block {
     ) {
     }
 
+    /// Whether a capacitance of the block can jump while its charge stays
+    /// continuous. The transient then allows the current of a source that
+    /// supplies this block's charge for the step it takes at such a corner,
+    /// which no shorter step reduces. A smooth block keeps the default.
+    fn capacitance_may_jump(&self) -> bool {
+        false
+    }
+
+    /// Whether the step from `before` to `after` crosses a discontinuity
+    /// of a capacitance with continuous charge. Both slices hold terminal
+    /// voltages in the same layout as [`Self::evaluate_charge`]. A crossing
+    /// starts new integration history at the corner.
+    fn capacitance_crossing(&self, _before: &[f64], _after: &[f64]) -> bool {
+        false
+    }
+
+    /// The least voltage, in volts, a charge is formed from, for its
+    /// rounding allowance. A device that holds charge at zero terminal
+    /// voltage, as a MOSFET does, forms it from internal voltages of its
+    /// own; other blocks keep zero. The actual change in charge caps the
+    /// rounding allowance at every scale.
+    fn charge_voltage_scale(&self) -> f64 {
+        0.0
+    }
+
     /// Whether the instances carry a charge, which
     /// [`evaluate_charge`](Self::evaluate_charge) then writes. `false` by
     /// default, for a block that is resistive only.

@@ -22,7 +22,7 @@
 use crate::mna::NO_SLOT;
 use crate::newton::block::{gather, predict_currents, rounding_floor, Placed};
 use crate::newton::tolerance::within;
-use crate::newton::{Linearized, Options, Reason};
+use crate::newton::{Charges, Linearized, Options, Reason};
 use crate::solver::{FactorizeError, SparseLu};
 use std::mem::swap;
 
@@ -65,6 +65,12 @@ pub(super) struct Group<'a> {
     /// The solution's terminal voltages while they are limited, then the
     /// expansion point before the last one: `[terminal][instance]`.
     present: Vec<f64>,
+    /// The charges at the accepted point, to compare a trial's
+    /// capacitances against.
+    pub(super) before: Charges,
+    /// The lanes [`capacitance_varies`](TransientAnalysis::capacitance_varies)
+    /// marked.
+    pub(super) moving: Vec<bool>,
     /// The expansion point of the last evaluation: `[terminal][instance]`.
     expansion: Vec<f64>,
     /// Currents the last linearisation predicts at the candidate solution.
@@ -96,6 +102,8 @@ impl<'a> Group<'a> {
         Self {
             placed,
             present: vec![0.0; points],
+            before: Charges::new(terminals, lanes),
+            moving: vec![false; lanes],
             expansion: vec![0.0; points],
             predicted: vec![0.0; points],
             absolute: vec![0.0; points],
@@ -454,9 +462,53 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                                     lane,
                                 )
                         }
-                        None => self
-                            .newton_options
-                            .residual_tolerance(row >= group.placed.first_flow()),
+                        None => {
+                            let base = self
+                                .newton_options
+                                .residual_tolerance(row >= group.placed.first_flow());
+                            // The companion subtracts two independently evaluated charges.
+                            // At very short steps their rounding alone can exceed abstol,
+                            // as can that of the voltages a charge is formed from. Only
+                            // charge terms: a resistive term adds nothing here, and
+                            // [`predict_currents`] covers its voltage rounding.
+                            let charges = group.trial.charges();
+                            let scale = group.placed.block.charge_voltage_scale();
+                            // Terminals tied to one node enter as one: their
+                            // capacitances cancel before the voltage rounds.
+                            let terms: f64 = (0..terminals)
+                                .map(|col| {
+                                    let at = group.placed.node(lane, col);
+                                    let tied =
+                                        |other: &usize| group.placed.node(lane, *other) == at;
+                                    if at == NO_SLOT || (0..col).any(|other| tied(&other)) {
+                                        return 0.0;
+                                    }
+                                    let c: f64 = (col..terminals)
+                                        .filter(tied)
+                                        .map(|other| charges.capacitance(row, other, lane))
+                                        .sum();
+                                    let v = group.expansion[col * lanes + lane];
+                                    c.abs() * v.abs().max(scale)
+                                })
+                                .sum();
+                            // At zero charge, even distinct voltages can
+                            // cancel exactly. An internal bias can still
+                            // contribute to rounding at such a point.
+                            let charge = charges.charge(row, lane);
+                            let terms = if scale > 0.0 {
+                                terms
+                            } else {
+                                terms.min(charge.abs())
+                            };
+                            // Cap the allowance by the actual charge change.
+                            // A held charge cannot hide an imbalance, even
+                            // when it comes from a large internal bias.
+                            let moved = history
+                                .accepted_charge(row, lane)
+                                .map_or(f64::INFINITY, |last| (charge - last).abs());
+                            let allowed = (64.0 * f64::EPSILON * terms).min(moved);
+                            base + c.a0.abs() * allowed
+                        }
                     };
                 }
             }
@@ -549,7 +601,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// in source slopes as drive. Twice the response at half the duration
     /// minus the response at the full duration cancels the current of a
     /// resistor across a source, which is proportional to the duration.
-    pub(super) fn predict_restart_currents_blocks(&mut self) -> Result<(), TranError> {
+    pub(super) fn predict_restart_currents_blocks(&mut self, t_new: f64) -> Result<(), TranError> {
         let a = self.assembly;
         let flows = flow_unknowns(&self.flows);
         let mut branches = voltage_source_unknowns(a).chain(flows).peekable();
@@ -560,6 +612,15 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             self.predicted[branch] = self.state.x[branch];
         }
         let t = self.state.time;
+        // A step that straddles a capacitance corner gives a current
+        // averaged across the corner. Extrapolate back from the first
+        // half and the whole step on the new side, both backward Euler.
+        if t.next_up() < t_new && (self.after_crossing || self.capacitance_crossing()) {
+            for branch in voltage_source_unknowns(a) {
+                self.predicted[branch] = 2.0 * self.staged_x[branch] - self.solved[branch];
+            }
+            return Ok(());
+        }
         if !self.tran.breakpoints
             || !self
                 .voltage
@@ -690,6 +751,63 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 })
             })
         })
+    }
+
+    /// A capacitance corner belongs to this trial only. Use the converged
+    /// voltages, not a limited Newton iterate or a rejected prediction.
+    pub(super) fn capacitance_crossing(&mut self) -> bool {
+        self.groups.iter_mut().any(|group| {
+            let placed = &group.placed;
+            gather(
+                &self.state.x,
+                &placed.nodes,
+                placed.terminals,
+                placed.lanes,
+                &mut group.present,
+            );
+            gather(
+                &self.solved,
+                &placed.nodes,
+                placed.terminals,
+                placed.lanes,
+                &mut group.expansion,
+            );
+            placed
+                .block
+                .capacitance_crossing(&group.present, &group.expansion)
+        })
+    }
+
+    /// Marks each lane of a block that can jump whose capacitance differs
+    /// between the accepted point and the trial by more than `fraction` of
+    /// its own. True when any lane is marked.
+    pub(super) fn capacitance_varies(&mut self, fraction: f64) -> bool {
+        let mut any = false;
+        for group in &mut self.groups {
+            let p = &group.placed;
+            group.moving.fill(false);
+            if !p.block.capacitance_may_jump() {
+                continue;
+            }
+            let (t, l) = (p.terminals, p.lanes);
+            gather(&self.state.x, &p.nodes, t, l, &mut group.present);
+            gather(&self.solved, &p.nodes, t, l, &mut group.expansion);
+            p.block.evaluate_charge(&group.present, &mut group.before);
+            let now = group.trial.charges();
+            for (lane, moving) in group.moving.iter_mut().enumerate() {
+                *moving = (0..t).any(|row| {
+                    (0..t).any(|col| {
+                        let (a, b) = (
+                            group.before.capacitance(row, col, lane),
+                            now.capacitance(row, col, lane),
+                        );
+                        (a - b).abs() > fraction * now.capacitance(row, row, lane).abs()
+                    })
+                });
+                any |= *moving;
+            }
+        }
+        any
     }
 
     /// Commits the endpoint trial against the history it was solved from.

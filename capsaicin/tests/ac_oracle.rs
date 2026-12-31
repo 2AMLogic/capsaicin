@@ -3,7 +3,7 @@
 //! `tests/ac_decks/*.raw` holds what the pinned oracle
 //! (`tools/oracle/ngspice`, ngspice-47) wrote for the three AC decks of
 //! `corpus/decks/generic/`, for `ac_decks/controlled-phase.sp` and for the
-//! three decks with nonlinear devices beside it, and `ac_decks/grids.expected`
+//! four decks with nonlinear devices beside it, and `ac_decks/grids.expected`
 //! the frequencies it laid out for the cards of `grids.txt`;
 //! `ac_decks/update_expected.sh` regenerates them. Each deck is swept here
 //! over the grid of its own `.ac` card and compared with `capsaicin-diff`,
@@ -22,6 +22,7 @@
 //! the linear decks.
 
 use capsaicin::ac::{AcAnalysis, AcResult, FrequencyGrid, Spacing};
+use capsaicin::bsim4::{Dc, Instance, MosfetBlock, Params, Polarity};
 use capsaicin::mna::{Ac, Assembly, Circuit, Complex};
 use capsaicin::newton::{Block, OperatingPoint, Options};
 use capsaicin::solver::left_looking::ComplexLeftLooking;
@@ -73,7 +74,8 @@ const DECKS: [(&str, &str, Tolerance); 4] = [
 
 /// The committed tolerance of each deck with nonlinear devices, by the
 /// name of its deck under `ac_decks/`.
-const NONLINEAR_DECKS: [(&str, Tolerance); 3] = [
+const NONLINEAR_DECKS: [(&str, Tolerance); 4] = [
+    ("bsim4-substrate-ac", Tolerance::new(1e-12, 1e-5)),
     ("diode-ac", Tolerance::new(1e-15, 1e-5)),
     ("diode-ac-bias-temp", Tolerance::new(1e-15, 1e-5)),
     ("transconductor-ac", Tolerance::new(1e-15, 1e-10)),
@@ -190,6 +192,44 @@ fn build(name: &str) -> Option<Built> {
     let mut blocks: Vec<Box<dyn Block>> = Vec::new();
     let mut names: Vec<Vec<&str>> = Vec::new();
     match name {
+        "bsim4-substrate-ac" => {
+            let card = |network: bool| {
+                let mut params = Params::with_polarity(Polarity::Nmos);
+                for (key, value) in [
+                    ("version", 4.5),
+                    ("toxe", 4e-9),
+                    ("toxm", 4e-9),
+                    ("toxp", 4e-9),
+                    ("paramchk", 0.0),
+                    ("vth0", 0.4),
+                    ("u0", 0.04),
+                    ("cjd", 1e-3),
+                    ("rbodymod", f64::from(network)),
+                    ("rbpb", 1e4),
+                    ("rbps", 1e4),
+                    ("rbpd", 1e4),
+                    ("rbsb", 1e4),
+                    ("rbdb", 1e4),
+                ] {
+                    assert!(params.set(key, value), "{key}");
+                }
+                Dc::new(params, Polarity::Nmos, 27.0)
+            };
+            let mut instance = Instance::default();
+            for (key, value) in [("w", 2e-6), ("l", 2e-7), ("ad", 1e-10)] {
+                assert!(instance.set(key, value));
+            }
+            let block =
+                MosfetBlock::new([(&card(true), &instance), (&card(false), &instance)]).unwrap();
+            circuit
+                .voltage_source_ac("vd", "d", "0", 0.5, Ac::ONE)
+                .voltage_source_ac("vbare", "bare", "0", 0.5, Ac::ONE);
+            for (lane, (name, drain)) in [("m1", "d"), ("m2", "bare")].into_iter().enumerate() {
+                circuit.nonlinear(name, block.connections(lane, [drain, "0", "0", "0"], name));
+            }
+            blocks.push(Box::new(block));
+            names.push(vec!["m1", "m2"]);
+        }
         "diode-ac" => {
             circuit
                 .voltage_source_ac("v1", "in", "0", 5.0, Ac::ONE)

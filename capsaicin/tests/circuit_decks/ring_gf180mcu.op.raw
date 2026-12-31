@@ -1,0 +1,18 @@
+Title: * a five-stage gf180mcu ring oscillator: a nand gate and four inverters. it
+Command: ngspice-47, Build Wed Dec 16 22:48:42 UTC 2026
+Plotname: Operating Point
+Flags: real
+No. Variables: 5
+No. Points: 1
+Variables:
+	0	v(vdd)	voltage
+	1	v(en)	voltage
+	2	v(n0)	voltage
+	3	v(n4)	voltage
+	4	i(vdd)	current
+Values:
+ 0	3.300000000000000e+00
+	0.000000000000000e+00
+	3.299999981873599e+00
+	3.299999982406124e+00
+	-1.835666080945986e-11

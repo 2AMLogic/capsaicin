@@ -78,6 +78,9 @@ pub struct Dc {
     /// The caller stamps the source and drain resistances:
     /// [`Dc::with_resistances_outside`].
     resistances_outside: bool,
+    /// The circuit also solves the three substrate nodes and stamps the
+    /// diodes at their own biases.
+    substrate_outside: bool,
     /// The setup of the one instance a [`Block`](super::Block) lane holds,
     /// computed once. Set only on a card that [`Dc::for_current`] scaled to
     /// that instance and that nothing changes afterwards.
@@ -299,10 +302,10 @@ impl StressShifts {
 /// direct resistance `rbpb`, and on each side the resistance to the bulk
 /// node and the resistance to the intrinsic body, in series.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct SubstrateNetwork {
-    direct: f64,
-    source: (f64, f64),
-    drain: (f64, f64),
+pub(super) struct SubstrateNetwork {
+    pub(super) direct: f64,
+    pub(super) source: (f64, f64),
+    pub(super) drain: (f64, f64),
 }
 
 impl SubstrateNetwork {
@@ -426,6 +429,7 @@ impl Dc {
             temp_k: temp_c + KELVIN,
             checked_geometry: None,
             resistances_outside: false,
+            substrate_outside: false,
             setup: None,
         }
     }
@@ -440,6 +444,13 @@ impl Dc {
     pub fn with_resistances_outside(mut self) -> Self {
         self.resistances_outside = true;
         self
+    }
+
+    /// The circuit supplies the intrinsic channel voltages and stamps the
+    /// contacts, substrate and junctions itself.
+    pub(super) fn with_circuit_nodes(mut self) -> Self {
+        self.substrate_outside = self.has_body_network();
+        self.with_resistances_outside()
     }
 
     /// Record the geometry that model setup established receives the parameter
@@ -971,6 +982,7 @@ impl Dc {
             temp_k: self.temp_k,
             checked_geometry: self.checked_geometry,
             resistances_outside: self.resistances_outside,
+            substrate_outside: self.substrate_outside,
             setup: None,
         };
         dc.check(inst)?;
@@ -1397,7 +1409,10 @@ impl Dc {
 
     /// The substrate-resistance network of the card at the instance, its
     /// conductances in siemens; `None` without the network.
-    fn substrate_network(&self, inst: &Instance) -> Result<Option<SubstrateNetwork>, Unsupported> {
+    pub(super) fn substrate_network(
+        &self,
+        inst: &Instance,
+    ) -> Result<Option<SubstrateNetwork>, Unsupported> {
         if !self.has_body_network() {
             return Ok(None);
         }
@@ -1650,6 +1665,10 @@ impl Dc {
             vbs: b,
             junctions: [b, b - d],
         };
+        if self.substrate_outside {
+            self.check_contact_body(b)?;
+            return Ok(intrinsic);
+        }
         if self.has_terminal_resistance(inst) {
             intrinsic = self.solve_contact_biases(inst, [d, g, b])?;
         } else if let Some(network) = self.substrate_network(inst)? {
@@ -2254,6 +2273,9 @@ impl Dc {
         body: Option<Body<false>>,
     ) -> Result<OperatingPoint, Unsupported> {
         let mut point = self.biased(inst, at.vds, at.vgs, at.vbs, body)?;
+        if self.substrate_outside {
+            return Ok(point);
+        }
         let diodes = self.diodes(inst)?;
         let (ibs, gbs) = diodes[0].current(at.junctions[0]);
         let (ibd, gbd) = diodes[1].current(at.junctions[1]);

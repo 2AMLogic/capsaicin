@@ -94,6 +94,10 @@ const JUMP_REFINEMENTS: usize = 16;
 /// ties share a rounding of their voltages divided by it as current.
 const FORCE_OHMS: f64 = 1e-7;
 
+/// A capacitance of a block that can jump counts as varying over a step
+/// when it moves by more than this fraction.
+const CAPACITANCE_STEP: f64 = 1e-6;
+
 /// Keep some margin for a changing error coefficient on the next step.
 const SAFETY: f64 = 0.9;
 /// The smallest factor a rejected step is scaled by.
@@ -636,6 +640,9 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     /// No source slope leads into the current point: it is the start, or
     /// was solved after a jump.
     flat_before: bool,
+    /// A capacitance corner ended the last step. Its published current
+    /// spans the corner, so the predictor needs a right-sided estimate.
+    after_crossing: bool,
     inductor_impedance: Vec<f64>,
     inductor_history: Vec<f64>,
     coupling_impedance: Vec<f64>,
@@ -666,6 +673,11 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     newton_rhs: Vec<f64>,
     /// The update of one Newton iteration.
     update: Vec<f64>,
+    /// What the error weight of each unknown gains from the response to
+    /// the terminal charges at a step where a current may step.
+    allowance: Vec<f64>,
+    /// The summed magnitudes of the responses to the charge errors.
+    response: Vec<f64>,
     /// The tolerances of the iteration at a trial point and at the
     /// operating point.
     newton_options: crate::newton::Options,
@@ -956,6 +968,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             staged_x: vec![0.0; n],
             staged_capacitor_voltage: vec![0.0; capacitors],
             flat_before: true,
+            after_crossing: false,
             inductor_impedance: vec![0.0; inductors],
             inductor_history: vec![0.0; inductors],
             coupling_impedance: vec![0.0; assembly.couplings.len()],
@@ -971,6 +984,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             flows,
             newton_rhs: vec![0.0; n],
             update: vec![0.0; n],
+            allowance: vec![0.0; n],
+            response: vec![0.0; n],
             newton_options,
         };
         let mut guess = Vec::new();
@@ -1274,19 +1289,28 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         // Close in on it by shorter steps, then take it as a breakpoint: the
         // error estimate measures a jump that does not shrink with the step.
         let switched = self.switches();
+        let correction = predicted.then(|| self.error(coefficients.error_factor, h, false));
+        // A derivative can jump across a corner with continuous charge.
+        // Only look for a crossing when the ordinary test fails: roundoff
+        // can move a quiescent junction either side of zero. The jumping
+        // current can show in any unknown, through a controlled source.
+        let failed = correction.is_some_and(|(error, _)| error > 1.0);
+        let crossing = failed && self.capacitance_crossing();
         let accuracy = (self.newton_options.reltol / RESET_RELTOL).min(1.0);
         let resolution = self.max_step * RESET_STEP * accuracy;
         // The search also ends when no shorter step reaches an earlier
         // representable point: the shorter proposal must neither round to
         // this endpoint again nor land on the same stop.
         let shorter = (h * SMALLEST_CUT).max(FLOOR * t);
-        let retry = t + shorter;
-        let earlier = retry > t && retry < t_new && retry < stop - stop.abs() * waveform::ROUNDING;
+        let earlier_time = t + shorter;
+        let earlier = earlier_time > t
+            && earlier_time < t_new
+            && earlier_time < stop - stop.abs() * waveform::ROUNDING;
         // A release also has to be close enough for the value it keeps,
         // however fast the initial condition moves there.
         let unresolved = switched
             && (h > resolution || (h > self.max_step * FLOOR && !self.releases_resolved()));
-        if unresolved && earlier {
+        if (unresolved || (crossing && h > self.max_step * self.tran.reltol.sqrt())) && earlier {
             // Locating a switch is not a failure to converge: it does not
             // count towards the rejection limit, and it ends at the
             // resolution.
@@ -1296,8 +1320,12 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         }
         let (estimate, worst) = if switched {
             (0.0, None)
-        } else if predicted {
-            self.error(coefficients.error_factor, h)
+        } else if let Some(error) = correction {
+            if failed && self.charge_allowance(h, crossing)? {
+                self.error(coefficients.error_factor, h, true)
+            } else {
+                error
+            }
         } else {
             match self.halving_error(t_new)? {
                 StepCheck::Estimate(error) => error,
@@ -1306,7 +1334,6 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 }
             }
         };
-        // The halving check weighs the device states itself.
         let (state_estimate, state_worst) = if predicted && !switched {
             self.state_error(h)
         } else {
@@ -1336,7 +1363,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             if self.groups.is_empty() {
                 self.predict_restart_currents()?;
             } else {
-                self.predict_restart_currents_blocks()?;
+                self.predict_restart_currents_blocks(t_new)?;
             }
             // The half steps and the restart predictor leave companions of
             // their own, and the commit reads those of the whole step.
@@ -1351,9 +1378,10 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 self.cross_jump_blocks(t_new)?;
             }
         }
-        let restart = (landed && breakpoint) || jumped || switched;
+        let restart = (landed && breakpoint) || jumped || switched || crossing;
         self.commit(t_new, h, restart, jumped, ratio);
         self.flat_before = jumped;
+        self.after_crossing = crossing && !jumped;
         if jumped && self.groups.is_empty() {
             self.apply_jump();
         }
@@ -1891,7 +1919,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
 
     /// The error estimate `E`, the weighted RMS norm of the correction
     /// scaled by `factor`, and the unknown with the largest share.
-    fn error(&self, factor: f64, h: f64) -> (f64, Option<usize>) {
+    fn error(&self, factor: f64, h: f64, charge: bool) -> (f64, Option<usize>) {
         let nodes = self.assembly.node_count();
         let mut sum = 0.0;
         let mut largest = 0.0;
@@ -1905,6 +1933,11 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 } else {
                     self.tran.reltol * self.state.x[i].abs() + self.tran.abstol
                 };
+            let weight = if charge {
+                weight + self.allowance[i]
+            } else {
+                weight
+            };
             let scaled = ((self.solved[i] - self.predicted[i]) / weight).abs();
             if !scaled.is_finite() {
                 return (f64::INFINITY, Some(i));
@@ -1917,6 +1950,148 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         }
         let count = self.solved.len().max(1) as f64;
         (factor * (sum / count).sqrt(), worst)
+    }
+
+    /// Fills `allowance` for a trial that failed the ordinary test, and
+    /// returns whether any unknown earns one.
+    ///
+    /// The instances whose capacitance moves over the step are not linear
+    /// in their voltages there: a current they draw may step, by about the
+    /// change of the capacitance times the slew. The currents that follow
+    /// one of them are allowed the response to that, and at a detected
+    /// crossing the voltages that follow too. An unknown that has
+    /// alternated over the last three steps, as the trapezoidal rule
+    /// carries a step on, is allowed the response of every instance.
+    fn charge_allowance(&mut self, h: f64, crossing: bool) -> Result<bool, TranError> {
+        let nodes = self.assembly.node_count();
+        self.allowance.fill(0.0);
+        let mut earned = false;
+        if self.capacitance_varies(CAPACITANCE_STEP) && self.charge_response(h, false)? {
+            for (i, (allowance, update)) in
+                self.allowance.iter_mut().zip(&self.response).enumerate()
+            {
+                if crossing || i >= nodes || self.flows[i] {
+                    *allowance = *update;
+                    earned = true;
+                }
+            }
+        }
+        if self.state.depth >= 2
+            && (0..self.solved.len()).any(|i| self.alternates(i))
+            && self.charge_response(h, true)?
+        {
+            for i in 0..self.solved.len() {
+                if self.alternates(i) {
+                    self.allowance[i] = self.allowance[i].max(self.response[i]);
+                    earned = true;
+                }
+            }
+        }
+        Ok(earned)
+    }
+
+    /// Whether unknown `i` has alternated over the last three steps and
+    /// this trial. Needs two accepted steps behind it.
+    fn alternates(&self, i: usize) -> bool {
+        let s = &self.state;
+        let (a, b) = (self.solved[i], s.x[i]);
+        let (c, d) = (s.x_prev[i], s.x_prev2[i]);
+        let absolute = if i < self.assembly.node_count() && !self.flows[i] {
+            self.tran.vntol
+        } else {
+            self.tran.abstol
+        };
+        (a - b) * (b - c) < 0.0
+            && (b - c) * (c - d) < 0.0
+            && (a - b).abs() > self.tran.reltol * a.abs() + absolute
+    }
+
+    /// Propagates charge error through the step's Jacobian. A change in one
+    /// terminal voltage drives all terminal currents with their signs, so the
+    /// response follows the actual return path before taking magnitudes.
+    /// Distinct voltage drives and instances contribute independently.
+    fn charge_response(&mut self, h: f64, all: bool) -> Result<bool, TranError> {
+        self.response.fill(0.0);
+        let mut factored = false;
+        for group in &self.groups {
+            let placed = &group.placed;
+            if !placed.block.capacitance_may_jump() {
+                continue;
+            }
+            let (terminals, lanes) = (placed.terminals, placed.lanes);
+            for lane in 0..lanes {
+                if !(all || group.moving[lane]) {
+                    continue;
+                }
+                // The charge depends on voltage differences. Use one terminal
+                // as the reference, and perturb tied terminals together.
+                let reference = placed.node(lane, 0);
+                let charges = group.trial.charges();
+                for col in 1..terminals {
+                    let node = placed.node(lane, col);
+                    if (0..col).any(|other| placed.node(lane, other) == node) {
+                        continue;
+                    }
+                    let voltage = difference(&self.solved, (node, reference));
+                    let scale = if all {
+                        self.tran.vntol + self.tran.reltol * voltage.abs()
+                    } else {
+                        voltage - difference(&self.state.x, (node, reference))
+                    };
+                    self.newton_rhs.fill(0.0);
+                    for row in 0..terminals {
+                        let at = placed.node(lane, row);
+                        if at == NO_SLOT {
+                            continue;
+                        }
+                        let capacitance: f64 = (col..terminals)
+                            .filter(|&other| placed.node(lane, other) == node)
+                            .map(|other| {
+                                let c = charges.capacitance(row, other, lane);
+                                if all {
+                                    c
+                                } else {
+                                    c - group.before.capacitance(row, other, lane)
+                                }
+                            })
+                            .sum();
+                        self.newton_rhs[at as usize] += (capacitance * scale) / h;
+                    }
+                    if self.newton_rhs.iter().all(|&drive| drive == 0.0) {
+                        continue;
+                    }
+                    // The matrix is the same for every drive: factor once.
+                    if factored {
+                        S::solve(
+                            self.numeric.as_mut().expect("factored Jacobian"),
+                            &self.newton_rhs,
+                            &mut self.update,
+                        );
+                        if self.update.iter().any(|v| !v.is_finite()) {
+                            return Ok(false);
+                        }
+                    } else {
+                        match solve_sparse::<S>(
+                            &self.symbolic,
+                            &mut self.numeric,
+                            self.matrix.values(),
+                            &self.newton_rhs,
+                            &mut self.update,
+                        ) {
+                            Ok(()) => factored = true,
+                            Err(SparseSolveError::Factor(FactorizeError::OutOfMemory)) => {
+                                return Err(TranError::OutOfMemory);
+                            }
+                            Err(_) => return Ok(false),
+                        }
+                    }
+                    for (sum, update) in self.response.iter_mut().zip(&self.update) {
+                        *sum += update.abs();
+                    }
+                }
+            }
+        }
+        Ok(factored)
     }
 
     fn worst_name(&self, index: Option<usize>) -> String {
@@ -2293,7 +2468,7 @@ fn position(names: &[String], name: &str) -> Option<usize> {
 }
 
 /// Branch-current unknowns of independent and controlled voltage sources.
-fn voltage_source_unknowns(assembly: &Assembly) -> impl Iterator<Item = usize> + '_ {
+fn voltage_source_slots(assembly: &Assembly) -> impl Iterator<Item = stamp::BranchSlots> + '_ {
     assembly
         .voltage_sources
         .slots
@@ -2301,7 +2476,10 @@ fn voltage_source_unknowns(assembly: &Assembly) -> impl Iterator<Item = usize> +
         .copied()
         .chain(assembly.vcvss.slots.iter().map(|s| s.branch))
         .chain(assembly.ccvss.slots.iter().map(|s| s.branch))
-        .map(|s| s.rhs as usize)
+}
+
+fn voltage_source_unknowns(assembly: &Assembly) -> impl Iterator<Item = usize> + '_ {
+    voltage_source_slots(assembly).map(|s| s.rhs as usize)
 }
 
 /// A restart at initialization or after a jump has no incoming slope.

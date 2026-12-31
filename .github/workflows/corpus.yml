@@ -53,6 +53,11 @@ on:
       - capsaicin/tests/bjt_support/**
       - capsaicin/tests/bjt_decks/**
       - capsaicin/tests/tran_plot/**
+      - capsaicin/src/newton/**
+      - capsaicin/src/transient/**
+      - capsaicin/tests/circuit_oracle.rs
+      - capsaicin/tests/circuit_decks/**
+      - capsaicin/tests/pdk_card/**
       - capsaicin-modelcard/**
       - capsaicin-netlist/**
       - Cargo.toml
@@ -81,6 +86,11 @@ on:
       - capsaicin/tests/bjt_support/**
       - capsaicin/tests/bjt_decks/**
       - capsaicin/tests/tran_plot/**
+      - capsaicin/src/newton/**
+      - capsaicin/src/transient/**
+      - capsaicin/tests/circuit_oracle.rs
+      - capsaicin/tests/circuit_decks/**
+      - capsaicin/tests/pdk_card/**
       - capsaicin-modelcard/**
       - capsaicin-netlist/**
       - Cargo.toml
@@ -177,6 +187,13 @@ jobs:
         run: |
           eval "$(cargo run -q -p capsaicin-corpus -- env --home "$CAPSAICIN_CORPUS_HOME")"
           CAPSAICIN_BJT_REQUIRE_PDK=1 cargo test -p capsaicin --test bjt_oracle
+
+      # The inverter, ring oscillator and op-amp of the circuit harness, on
+      # sky130 and gf180mcu, read their libraries the same way.
+      - name: Compare the PDK circuits against the oracle references
+        run: |
+          eval "$(cargo run -q -p capsaicin-corpus -- env --home "$CAPSAICIN_CORPUS_HOME")"
+          CAPSAICIN_CIRCUIT_REQUIRE_PDK=1 cargo test --release -p capsaicin --test circuit_oracle
 
       - name: Run every CI-gate deck
         run: cargo run -q -p capsaicin-corpus -- run --ci --home "$CAPSAICIN_CORPUS_HOME" --ngspice tools/oracle/ngspice --json corpus-report.json

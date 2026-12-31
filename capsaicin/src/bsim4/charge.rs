@@ -125,7 +125,7 @@ impl Dc {
     }
 
     /// Prepared card and equivalent n-channel voltages, before the D/S swap.
-    fn charges_n(
+    pub(super) fn charges_n(
         &self,
         inst: &Instance,
         vds: f64,
@@ -182,12 +182,24 @@ impl Dc {
         vbs: f64,
     ) -> Result<TerminalCharges, Unsupported> {
         let dc = self.for_current(inst)?;
-        let p = &dc.params;
-        if p.capmod != 2 {
+        if dc.params.capmod != 2 {
             return Err(Unsupported("a capacitance model other than capmod = 2"));
         }
         let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
-        let size = dc.dimensions(inst)?;
+        dc.overlap_n(inst, at.vds, at.vgs, at.vbs)
+    }
+
+    /// [`Dc::overlap_charges`] on a prepared card, at equivalent n-channel
+    /// voltages.
+    pub(super) fn overlap_n(
+        &self,
+        inst: &Instance,
+        vds: f64,
+        vgs: f64,
+        vbs: f64,
+    ) -> Result<TerminalCharges, Unsupported> {
+        let p = &self.params;
+        let size = self.dimensions(inst)?;
         // The oracle's model check zeroes a negative overlap coefficient, but
         // only for the sizes and analyses it sets up after the check has
         // first run, so one card gives two answers (`docs/bsim4.md`).
@@ -217,15 +229,15 @@ impl Dc {
             v * (fixed + p.cf) + (v - overlap - depletion) * lightly_doped
         };
         let scale = inst.m * inst.nf;
-        let source = side(at.vgs, p.cgso, p.cgsl, ckappas);
-        let drain = side(at.vgs - at.vds, p.cgdo, p.cgdl, ckappad);
+        let source = side(vgs, p.cgso, p.cgsl, ckappas);
+        let drain = side(vgs - vds, p.cgdo, p.cgdl, ckappad);
         let body = p.cgbo * size.leffcv;
         let (qs, qd) = (size.weffcv * source.value, size.weffcv * drain.value);
-        let qb = body * (at.vgs - at.vbs);
+        let qb = body * (vgs - vbs);
         let cs = scale * size.weffcv * source.slope;
         let cd = scale * size.weffcv * drain.slope;
         let cb = scale * body;
-        let scale = dc.sign() * scale;
+        let scale = self.sign() * scale;
         TerminalCharges {
             charge: [
                 -scale * qd,

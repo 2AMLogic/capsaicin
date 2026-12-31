@@ -344,7 +344,9 @@ quantity of the operating point in a `[field][lane]` layout. A refused lane
 holds NaN and its own refusal, and affects no other. Charge and gate-network
 evaluations use the separate `Dc` entry points. The
 [Newton block](newton.md#the-bsim4-block), `capsaicin::bsim4::MosfetBlock`,
-drives this evaluator in a DC operating point.
+drives this evaluator in the circuit analyses, and adds the charges of the
+`Dc` entry points to it
+([circuits against the oracle](#circuits-against-the-oracle)).
 
 On x86-64 with SSE2 and AArch64 with NEON, `Block::evaluate` processes
 two devices per group. It packs their body parameters at setup, subtracts
@@ -388,6 +390,61 @@ cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr --source gf180mc
 eval "$(cargo run -q -p capsaicin-corpus -- env)"
 CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test --release -p capsaicin --test bsim4_oracle
 ```
+
+## Circuits against the oracle
+
+`capsaicin/tests/circuit_oracle.rs` runs an inverter, a ring oscillator (a
+NAND gate and four inverters, started by an edge at its enable input) and a
+two-stage Miller op-amp in unity gain, each on sky130 `tt` and gf180mcu
+`typical` at 27 °C, against ngspice-47. The decks and the oracle's `.raw`
+files are in `capsaicin/tests/circuit_decks/`, which
+`update_expected.sh` there regenerates. Every `x` line is resolved through
+the PDK library by `capsaicin-modelcard` and the MOSFETs are one
+`MosfetBlock`. The decks run without a `.spiceinit`, so sky130 is binned by
+ngspice's default rule and not the HSPICE rule of its own settings.
+
+The tests read the PDKs through the variables of the corpus:
+
+```sh
+eval "$(cargo run -q -p capsaicin-corpus -- env)"
+CAPSAICIN_CIRCUIT_REQUIRE_PDK=1 cargo test --release -p capsaicin --test circuit_oracle
+```
+
+A sample passes when `|ours - oracle| <= atol + rtol * |oracle|`. Both
+simulators run at `reltol = 1e-5`, `vntol = 1e-7` V and `abstol = 1e-13` A.
+Both transient grids must reach the deck's stop time within a relative
+tolerance of `1e-12`. The generator checks the oracle's endpoint before
+replacing a reference. Samples are compared on the union of the two grids. The
+supply current is compared in transient as its integral, the charge the
+supply has delivered: each simulator's trapezoidal rule leaves the current
+alternating about its value with its own steps and phase.
+
+| Comparison | `atol` | `rtol` |
+|---|---:|---:|
+| Operating point and DC transfer, node voltages | 50 µV | 1e-4 |
+| Operating point and DC transfer, supply current | 1 nA | 1e-3 |
+| Transient node voltages, inverter | 1 mV | 1e-3 |
+| Transient node voltages, ring oscillator and op-amp | 2 mV | 1e-3 |
+| Supply charge, inverter | 2e-17 C | 1e-3 |
+| Supply charge, ring oscillator | 5e-17 C | 1e-3 |
+| Supply charge, op-amp | 1e-15 C | 1e-3 |
+
+The ring oscillators are also held edge by edge: each crossing of half the
+supply at the last stage within 1 ps of the oracle's. The inverter and ring
+decks cap the step at 0.5 ps, below which the difference of the two
+interpolated grids no longer dominates the comparison on their edges.
+
+With a substrate network (`rbodymod = 1` on sky130), the intrinsic and
+overlap charges use the intrinsic body. Each junction spans its channel
+node and its own body node, with the five resistances connecting those
+nodes to the bulk port. The AC test `tests/ac_decks/bsim4-substrate-ac.sp`
+compares both complex drain currents from 1 MHz to 1 GHz with ngspice-47
+at `1e-12` A absolute and `1e-5` relative tolerance. The two devices differ
+in whether the five 10 kΩ substrate resistors are enabled.
+
+A lane with `capmod` other than 2 or a gate resistance network is refused.
+The charges are quasi-static. The netlist parser does not yet
+read `M` lines or `.model` cards, so the test reads the decks itself.
 
 ## The DC core: feature set and status
 

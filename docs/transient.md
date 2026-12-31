@@ -234,7 +234,7 @@ system of half the length, and subtract the first response from the
 second: the proportional part cancels. In the predictor's history, add
 this change to the current solved at the corner. The published point retains its
 solved value, and the error norm checks every unknown on subsequent
-predicted steps.
+predicted steps, including voltage-source currents.
 
 With trapezoidal integration, the current of a capacitor directly across a
 source can alternate from step to step. The error estimate then cuts the
@@ -345,7 +345,19 @@ Newton update `J dx = b - J x` from absolute voltages: the iterate starts
 at the predictor, or at the last accepted point where a step has none,
 and the block's limiters and the current check of
 [`newton.md`](newton.md), with its allowance for the rounding of a large
-companion, decide when it has settled. The residual `b - J x`
+companion, decide when it has settled. A block row with a charge also
+allows `64 eps a0 sum_j |dQ_i/dV_j| max(|V_j|, V_min)` for the rounding of its
+charge terms, with the capacitances of terminals tied to one node summed
+first; its resistive terms add nothing there. `V_min` is
+`Block::charge_voltage_scale`: 1 V for a MOSFET, which holds charge at zero
+terminal voltage, and zero for other blocks. For those other blocks the sum
+is also at most `|Q_i|`, the charge evaluated: distinct nodes at one
+potential can give a charge of exactly zero, which has no rounding to
+allow. A constant offset has no capacitance and so changes nothing. For
+every block, the allowance is also at most `a0 |Q_i - Q_i,accepted|`. A
+stored charge that has not moved allows nothing, even when the device
+forms its charge from an internal voltage.
+The residual `b - J x`
 is formed with each capacitor, inductor, coupling and block term as a
 difference from the iterate, so a large companion of a very short step
 does not round a static current away. The accepted capacitor current is
@@ -378,8 +390,44 @@ available for a retry. The staging buffers are allocated once per run.
 
 **Error control.** With a predictor, the controller weighs the correction
 of every unknown, including each block node, and separately the first-order
-error of the [excess-phase states](bjt.md#excess-phase). At startup and after a
-restart it compares a backward Euler step with two half steps. The norm
+error of the [excess-phase states](bjt.md#excess-phase). When that estimate
+fails, some unknowns can get an additional allowance, in two cases. First,
+the instances of a block with `Block::capacitance_may_jump` (true for a
+MOSFET) whose capacitance moves by more than 1e-6 of itself over the step
+may draw a current that steps: the source and block currents that respond to
+one of them are allowed its response, and at a detected crossing the node
+voltages that respond too. Other instances add nothing to it. Second, an
+unknown that has alternated over the last three steps, as the trapezoidal
+rule carries a step on, is allowed the response of every such instance. For
+each response, take the voltage of one device terminal as the reference
+and perturb each other terminal voltage in turn. Perturb terminals tied
+to the same node together. The injected currents at all terminals are
+the signed capacitance column times the voltage perturbation divided by
+the step length `h`. For a changing capacitance, use its change and the
+step's change in relative voltage. For an alternating correction, use the
+trial capacitance and `vntol + reltol |V_j - V_ref|`. The step's Jacobian
+is factored once and solved for the full vector of currents from each
+perturbation. This lets a gate current and its return cancel at a local
+ammeter, or contribute in proportion to a partial return path. Take
+magnitudes after each solve and add them across the perturbations and
+devices. Series and controlled sources follow the current they carry or
+copy. Smooth blocks such as diodes use the ordinary weights. Along a smooth
+trajectory of a block that can jump, the allowance from changing
+capacitance shrinks in proportion to the step length.
+
+`Block::capacitance_crossing` checks the accepted and trial voltages of a
+failing step for a corner. In BSIM4 this includes the drain/source exchange and the
+[junction capacitance step](bsim4.md#the-source-and-drain-junction-capacitances-ngspice-47-2026-12-29).
+The controller shortens a failing step across a corner to at most the
+step ceiling times the square root of `reltol`, subject to time resolution,
+and restarts there. The current on the crossing step spans both sides.
+For prediction, twice the first half-step current less the whole-step
+current on the new side estimates the right-hand limit. The ammeter,
+MOSFET-gate and stepped-capacitance tests in `tests/transient_nonlinear.rs`
+cover these cases.
+
+At startup and after a restart the controller compares a
+backward Euler step with two half steps. The norm
 includes the built-in capacitor voltages and inductor currents, the
 terminal charges that enter the circuit equations and the
 [excess-phase states](bjt.md#excess-phase). For a block charge

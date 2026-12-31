@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use capsaicin::ac::AcAnalysis;
 use capsaicin::bsim4::{Dc, Instance, MosfetBlock, Params, Polarity};
 use capsaicin::mna::{Assembly, Circuit};
-use capsaicin::newton::{OperatingPoint, Options};
+use capsaicin::newton::{Block, Charges, OperatingPoint, Options};
 
 mod oracle_check;
 use oracle_check::{check_expected_file, check_operating_point};
@@ -151,16 +151,86 @@ fn compare_decks(options: &Options) {
     }
 }
 
-/// The block has no charges, and says so by failing the analysis that would
-/// need them.
+/// The capacitances of the block are the derivatives of its charges, and
+/// the charges of an instance sum to zero. `tests/circuit_oracle.rs` holds
+/// what they do in a circuit to the oracle.
 #[test]
-fn an_ac_analysis_refuses_the_block() {
+fn the_charges_of_the_block_are_conserved_and_differentiate_to_its_capacitances() {
+    for (polarity, sign) in [(Polarity::Nmos, 1.0), (Polarity::Pmos, -1.0)] {
+        let card = charge_card(polarity, &[]);
+        let instance = Instance::default();
+        let block = MosfetBlock::new([(&card, &instance)]).unwrap();
+        let terminals = block.terminals();
+        let at = |v: &[f64]| {
+            let mut out = Charges::new(terminals, 1);
+            block.evaluate_charge(v, &mut out);
+            assert!(out.is_finite(0));
+            out
+        };
+        // Drain, gate, source, bulk and the internal drain and source, which
+        // this card shorts to the ports, away from every kink of the model.
+        let v = [0.7, 0.9, 0.1, -0.2, 0.7, 0.1].map(|v| sign * v);
+        let here = at(&v);
+        let total: f64 = (0..terminals).map(|t| here.charge(t, 0)).sum();
+        assert!(total.abs() < 1e-25, "{total}");
+        assert!(here.charge(1, 0).abs() > 1e-17);
+        for column in 0..terminals {
+            let step = 1e-6;
+            let (mut above, mut below) = (v, v);
+            above[column] += step;
+            below[column] -= step;
+            let (above, below) = (at(&above), at(&below));
+            for row in 0..terminals {
+                let slope = (above.charge(row, 0) - below.charge(row, 0)) / (2.0 * step);
+                let capacitance = here.capacitance(row, column, 0);
+                assert!(
+                    (slope - capacitance).abs() < 1e-20,
+                    "{polarity:?} {row} {column}: {capacitance} against {slope}"
+                );
+            }
+        }
+    }
+}
+
+/// A charge model the block does not have is reported as charges that are
+/// not numbers, so that an analysis that needs them fails.
+#[test]
+fn an_ac_analysis_refuses_a_charge_model_the_block_lacks() {
+    for extra in [("capmod", 0.0), ("rgatemod", 1.0)] {
+        let card = charge_card(Polarity::Nmos, &[extra]);
+        let block = MosfetBlock::new([(&card, &Instance::default())]).unwrap();
+        let mut circuit = Circuit::new();
+        circuit
+            .voltage_source("vdd", "d", "0", 1.0)
+            .nonlinear("m1", block.connections(0, ["d", "d", "0", "0"], "m1"));
+        let assembly = circuit.assemble().unwrap();
+        let mut op = OperatingPoint::new(&assembly, &Options::default());
+        op.block(&block, &[0]).unwrap();
+        op.solve().unwrap();
+        let mut ac = AcAnalysis::around(&op).unwrap();
+        assert!(ac.sweep(&[1e3]).is_err(), "{extra:?}");
+    }
+}
+
+fn charge_card(polarity: Polarity, extra: &[(&str, f64)]) -> Dc {
+    let mut params = Params::with_polarity(polarity);
+    for &(name, value) in [("toxe", 4.0e-9), ("u0", 0.04), ("cjs", 1.0e-3)]
+        .iter()
+        .chain(extra)
+    {
+        assert!(params.set(name, value), "{name}");
+    }
+    Dc::new(params, polarity, 27.0)
+}
+
+#[test]
+fn an_ac_analysis_takes_the_charges_of_the_block() {
     let (assembly, block, instances) = build(&decks_dir().join("amplifiers.sp"));
     let mut op = OperatingPoint::new(&assembly, &Options::default());
     op.block(&block, &instances).unwrap();
     op.solve().unwrap();
     let mut ac = AcAnalysis::around(&op).unwrap();
-    assert!(ac.sweep(&[1e3]).is_err());
+    assert!(ac.sweep(&[1e3]).is_ok());
 }
 
 /// Re-derives the expected values from a live ngspice and checks that the
