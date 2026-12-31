@@ -2158,14 +2158,15 @@ below is the crate's own except where it cites the LRM.
   under a `sqrt`, as the forward mode keeps none. `abs`, `min` and `max`
   are a `Select` on the comparison of 4.3.1. `pow(x, y)` is
   `y * x ** (y - 1)` in `x` and `x ** y * ln(x)` in `y`, each under a
-  `Select` that gives zero where that partial vanishes, in the base at
-  `y == 0` and in the exponent at `x == 0` with `y > 0`. `ddt(x)` has the
-  derivative `ddt(dx/da)`: `ddx(ddt(q), V(a))` is a flow whose charge is `dq/dV(a)`,
-  and the forward mode refuses it as it refuses any `ddt`. The real
-  remainder has no derivative here: a `%` over reals under a `ddx` is
-  `unsupported_operation` at the remainder. A `Select` in the expression
+  `Select` that gives zero where the term vanishes. The base term is
+  zero at `y == 0`. At `x == 0`, the exponent term is zero for `y > 0`
+  or when both `y` and its slope with respect to the probe are zero.
+  `ddt(x)` has derivative `ddt(dx/da)`, so `ddx(ddt(q), V(a))` is a flow
+  whose charge is `dq/dV(a)`. The forward mode refuses it as it refuses
+  any `ddt`. The real remainder has no derivative here. A `%` over reals
+  under a `ddx` is `unsupported_operation` at the remainder. A `Select`
   keeps its condition and takes the derivative of each arm, so a `ddx`
-  inside an `if` is the derivative of the arm selected. A completed loop
+  inside an `if` is the derivative of the selected arm. A completed loop
   can supply a coefficient held fixed with respect to the probe. This
   requires the loop's entry values, test, updates and checks to be
   independent of that probe. When the derivative would need a live

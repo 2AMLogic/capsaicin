@@ -168,6 +168,13 @@ module zero_power(p, n);
   end
 endmodule
 
+module zero_power_ddx(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real k = 0.0;
+  analog I(p,n) <+ ddx(pow(0.0, k * V(p,n)), V(p));
+endmodule
+
 module logarithm(p, n);
   inout p, n;
   electrical p, n;

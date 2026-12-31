@@ -2163,6 +2163,43 @@ fn a_nonfinite_ddx_value_or_jacobian_is_an_error() {
     near(jacobian.flows[0].as_ref().unwrap().resistive[0], 4.0 / 9.0);
 }
 
+#[test]
+fn ddx_of_power_uses_the_bound_exponent_slope_at_zero_base() {
+    for expression in ["pow(0.0, k * V(p,n))", "0.0 ** (k * V(p,n))"] {
+        let mut model = module(&format!(
+            "parameter real k = 0.0; analog I(p,n) <+ ddx({expression}, V(p));"
+        ));
+        for voltage in [0.0, 1e-9] {
+            let jacobian = jacobian_at(&mut model, &[voltage], 300.0);
+            assert_eq!(jacobian.point.flows[0], Some(Value::Real(0.0)));
+            assert_eq!(jacobian.flows[0].as_ref().unwrap().resistive, [0.0]);
+        }
+        let parameters = model
+            .parameter_values(300.0, &[Some(Value::Real(1.0))])
+            .unwrap();
+        assert!(matches!(
+            model.operating_point(&Inputs::new(&[0.0], &parameters, 300.0)),
+            Err(EvalError::Domain(_))
+        ));
+        let jacobian = model
+            .jacobian(&Inputs::new(&[1e-9], &parameters, 300.0))
+            .unwrap();
+        assert_eq!(jacobian.point.flows[0], Some(Value::Real(0.0)));
+        assert_eq!(jacobian.flows[0].as_ref().unwrap().resistive, [0.0]);
+    }
+}
+
+#[test]
+fn ddx_of_power_keeps_the_curvature_of_a_stationary_exponent() {
+    let mut model = module("analog I(p,n) <+ ddx(pow(2.0, V(p,n) * V(p,n)), V(p));");
+    let jacobian = jacobian_at(&mut model, &[0.0], 300.0);
+    assert_eq!(jacobian.point.flows[0], Some(Value::Real(0.0)));
+    near(
+        jacobian.flows[0].as_ref().unwrap().resistive[0],
+        2.0 * std::f64::consts::LN_2,
+    );
+}
+
 /// The conventions of the forward mode at a singular point hold for the
 /// symbolic derivative: a subexpression that reads no voltage input has
 /// derivative zero, `pow` follows the real power operator, and `abs`, `min` and

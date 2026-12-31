@@ -40,8 +40,9 @@
 //! - `pow(x, y)` is `y * x ** (y - 1)` in `x`, which is zero when `y == 0`
 //!   as `x ** 0` is one for every `x`, and `x ** y * ln(x)` in `y`, which
 //!   is zero at `x == 0` for `y > 0`, where the power is zero (LRM Table
-//!   4-14). Each is a `Select` on that condition, so the chain rule reads
-//!   no `ln(0)` where the term vanishes.
+//!   4-14). At `(0, 0)`, the exponent term is also zero when the
+//!   exponent's slope is zero. A `Select` drops the logarithmic term in
+//!   those cases.
 //! - `ddt(x)` has the derivative `ddt(dx/da)`: the time derivative and the
 //!   derivative with respect to a potential commute. The result is a `ddt`
 //!   of a value that reads voltages, which the split takes as the charge
@@ -319,16 +320,31 @@ impl Builder<'_> {
             }
         };
         let in_exponent = dy.map(|dy| {
-            // x ** y * ln(x) is zero at x = 0 for y > 0, where the power is.
+            // At a zero base, drop the logarithmic term if the power is
+            // constant in the exponent or the zero exponent has zero
+            // slope. Keep the formula at positive bases so a stationary
+            // exponent can still contribute to higher derivatives.
             let zero = self.real(0.0);
-            let at_zero = self.comparison(BinaryOp::Equal, x, zero);
-            let positive = self.comparison(BinaryOp::Greater, y, zero);
-            let at_zero =
-                self.push_integer(NodeKind::Binary(BinaryOp::LogicalAnd, at_zero, positive));
+            let zero_base = self.comparison(BinaryOp::Equal, x, zero);
+            let positive_exponent = self.comparison(BinaryOp::Greater, y, zero);
+            let zero_exponent = self.comparison(BinaryOp::Equal, y, zero);
+            let zero_slope = self.comparison(BinaryOp::Equal, dy, zero);
+            let fixed_zero = self.push_integer(NodeKind::Binary(
+                BinaryOp::LogicalAnd,
+                zero_exponent,
+                zero_slope,
+            ));
+            let inactive = self.push_integer(NodeKind::Binary(
+                BinaryOp::LogicalOr,
+                positive_exponent,
+                fixed_zero,
+            ));
+            let skip =
+                self.push_integer(NodeKind::Binary(BinaryOp::LogicalAnd, zero_base, inactive));
             let logarithm = self.function(Function::Ln, vec![x]);
             let formula = self.binary(BinaryOp::Multiply, own, logarithm);
             let formula = self.binary(BinaryOp::Multiply, formula, dy);
-            self.select(at_zero, zero, formula)
+            self.select(skip, zero, formula)
         });
         self.sum(in_base, in_exponent)
     }

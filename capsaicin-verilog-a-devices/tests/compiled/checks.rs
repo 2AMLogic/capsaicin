@@ -55,6 +55,7 @@ pub mod eager_check;
 pub mod local_check;
 pub mod powerlaw;
 pub mod zero_power;
+pub mod zero_power_ddx;
 pub mod predicate_check;
 pub mod product;
 pub mod radial;
@@ -415,6 +416,33 @@ fn zero_to_zero_has_a_value_and_only_the_fixed_exponent_has_a_slope() {
     assert_eq!(out.current(0, 1), 1.0);
     assert!(out.conductance(0, 0, 1).is_nan());
     assert!(!out.is_finite(1));
+}
+
+#[test]
+fn zero_base_ddx_uses_bound_exponent_slopes() {
+    use zero_power_ddx::{ZeroPowerDdx, ZeroPowerDdxInstance};
+
+    let lanes: [&[f64]; 4] = [&[0.0, 0.0], &[1e-9, 0.0], &[0.0, 0.0], &[1e-9, 0.0]];
+    let gains = [0.0, 0.0, 1.0, 1.0];
+    let instances =
+        gains.map(|k: f64| ZeroPowerDdxInstance::bind(300.0, &[("k", k.into())]).unwrap());
+    let block = ZeroPowerDdx::from_instances(&instances).unwrap();
+    let mut reference = model("zero_power_ddx");
+    let parameters = gains.map(|k| {
+        reference
+            .parameter_values(300.0, &[Some(Value::Real(k))])
+            .unwrap()
+    });
+    compare(&mut reference, &block, &lanes, &parameters, Constants::LRM);
+
+    let mut out = Linearized::new(2, lanes.len());
+    block.evaluate(&layout(&lanes), 0.0, &mut out);
+    for lane in [0, 1, 3] {
+        assert!(out.is_finite(lane));
+        assert_eq!(out.current(0, lane), 0.0);
+        assert_eq!(out.conductance(0, 0, lane), 0.0);
+    }
+    assert!(!out.is_finite(2));
 }
 
 #[test]
