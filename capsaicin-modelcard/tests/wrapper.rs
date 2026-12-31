@@ -76,6 +76,83 @@ fn ground_and_global_nodes_take_precedence_over_formal_ports() {
 }
 
 #[test]
+fn only_globals_from_the_root_and_called_wrapper_override_ports() {
+    let wrapper = |directive: &str| {
+        format!(
+            ".subckt d a b\n{directive}N1 a b sheet\n.model sheet smoke_resistor r=2000\n.ends\n"
+        )
+    };
+    let outside = ".subckt other p q\n.global B\nR0 p q 1k\n.ends\n";
+    let lib = library("unused-global", &format!("*\n{outside}{}", wrapper("")));
+    let device = lib.resolve_wrapper(&Instance::subckt("d")).unwrap();
+    assert_eq!(device.nodes, [WrapperNode::Port(0), WrapperNode::Port(1)]);
+
+    for (name, root, local) in [
+        ("root-global", ".global B\n", ""),
+        ("active-global", "", ".global B\n"),
+    ] {
+        let lib = library(name, &format!("*\n{root}{}", wrapper(local)));
+        let device = lib.resolve_wrapper(&Instance::subckt("d")).unwrap();
+        assert_eq!(
+            device.nodes,
+            [WrapperNode::Port(0), WrapperNode::Global("b".into())]
+        );
+    }
+}
+
+#[test]
+fn binds_parenthesized_model_card_parameters() {
+    for (name, params) in [
+        ("parenthesized", "(r=2000)"),
+        ("continued", "(\n+ r = {1000*sqrt(4)}\n+ )"),
+    ] {
+        let lib = library(
+            name,
+            &format!(
+                "*\n.subckt d a b\nN1 a b sheet\n.model sheet smoke_resistor {params}\n.ends\n"
+            ),
+        );
+        let device = lib.resolve_wrapper(&Instance::subckt("d")).unwrap();
+        assert_eq!(device.model_type, "smoke_resistor");
+        assert_eq!(device.model_params.get("r"), Some(&2000.0), "{name}");
+    }
+}
+
+#[test]
+fn reports_unparsed_model_text_at_the_card() {
+    for (name, card, column) in [
+        ("unparsed", "smoke_resistor (extra r=2000)", 30),
+        ("unclosed", "smoke_resistor (r=2000", 29),
+        ("adjacent", "smoke_resistor(r=2000)", 14),
+    ] {
+        let lib = library(
+            name,
+            &format!("*\n.subckt d a b\nN1 a b sheet\n.model sheet {card}\n.ends\n"),
+        );
+        let error = lib.resolve_wrapper(&Instance::subckt("d")).unwrap_err();
+        assert_eq!(error.message(), "unparsed text on `.model sheet`");
+        let location = error.location().unwrap();
+        assert_eq!((location.line, location.column), (4, column), "{name}");
+    }
+}
+
+#[test]
+fn counts_elements_included_by_the_inc_alias() {
+    let extra = std::env::temp_dir().join(format!("wrapper-{}-extra.lib", std::process::id()));
+    std::fs::write(&extra, "R2 a b 2k\n").unwrap();
+    let lib = library(
+        "include-alias",
+        &format!(
+            "*\n.subckt d a b\nN1 a b sheet\n.InC \"{}\"\n.model sheet smoke_resistor r=2000\n.ends\n",
+            extra.file_name().unwrap().to_str().unwrap()
+        ),
+    );
+    std::fs::remove_file(&extra).unwrap();
+    let error = resolve(&lib, Instance::subckt("d"));
+    assert!(error.contains("2 elements"), "{error}");
+}
+
+#[test]
 fn refuses_what_it_does_not_bind() {
     let lib = library("refuse", CAP);
     let unknown = resolve(&lib, Instance::subckt("cap").with("nf", 2.0));

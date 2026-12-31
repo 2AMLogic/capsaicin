@@ -85,7 +85,7 @@ pub(crate) struct ScopeData {
 pub struct Library {
     scopes: Vec<ScopeData>,
     globals: Globals,
-    global_nodes: Vec<Box<str>>,
+    global_nodes: Vec<GlobalNode>,
     scale: f64,
     bin_rule: BinRule,
     stats: LoadStats,
@@ -539,20 +539,33 @@ impl Library {
         &self.globals
     }
 
-    /// Ground (including ngspice's default alias) and nodes declared
-    /// global can have connections outside the current subcircuit.
+    /// The series-resistor walk conservatively excludes ground and any
+    /// node declared global, since it may be reached through other calls.
     pub(crate) fn is_global_node(&self, node: &str) -> bool {
         node == "0"
             || node.eq_ignore_ascii_case("gnd")
             || self
                 .global_nodes
                 .iter()
-                .any(|global| global.eq_ignore_ascii_case(node))
+                .any(|global| global.name.eq_ignore_ascii_case(node))
+    }
+
+    pub(crate) fn is_wrapper_global_node(&self, scope: ScopeId, node: &str) -> bool {
+        self.global_nodes.iter().any(|global| {
+            (global.scope == ScopeId::ROOT || global.scope == scope)
+                && global.name.eq_ignore_ascii_case(node)
+        })
     }
 }
 
 impl ScopeId {
     pub(crate) const ROOT: ScopeId = ScopeId(0);
+}
+
+#[derive(Debug)]
+struct GlobalNode {
+    name: Box<str>,
+    scope: ScopeId,
 }
 
 /// A resolved parameter and, when it depends on a draw, its value with the draw shifted.
@@ -720,7 +733,7 @@ struct Loader {
     search: IncludeSearch,
     scopes: Vec<ScopeData>,
     scope_stack: Vec<ScopeId>,
-    global_nodes: Vec<Box<str>>,
+    global_nodes: Vec<GlobalNode>,
     scale: Option<(ParamValue, Location)>,
     stats: LoadStats,
     warnings: Vec<Warning>,
@@ -899,7 +912,9 @@ impl Loader {
                 self.scopes[current.0].params.extend(pairs.iter().cloned());
             }
             Statement::Global(nodes, _) => {
-                self.global_nodes.extend(nodes.iter().cloned());
+                let scope = *self.scope_stack.last().unwrap();
+                self.global_nodes
+                    .extend(nodes.iter().cloned().map(|name| GlobalNode { name, scope }));
             }
             Statement::Model(card) => {
                 let current = *self.scope_stack.last().unwrap();
@@ -954,6 +969,7 @@ impl Loader {
                     });
                     // Every scope created after this one is inside it.
                     self.scopes.truncate(id.0);
+                    self.global_nodes.retain(|global| global.scope < id);
                 } else {
                     let _ = self.scopes[parent.0].subckts.entry(closed).or_insert(id);
                 }

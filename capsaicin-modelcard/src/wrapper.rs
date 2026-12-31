@@ -10,12 +10,14 @@
 //!
 //! What the shape does not cover is an error, never a default: an argument
 //! the subcircuit does not declare, a second element, a nested call, a
-//! `.option scale`, a repeated name, an expression that does not evaluate
-//! to a finite number, a conditional block or `.func` definition in the
-//! subcircuit or at the top level, or a value that follows `temper`.
+//! `.option scale`, a repeated name, unparsed model card text, an expression
+//! that does not evaluate to a finite number, a conditional block or `.func`
+//! definition in the subcircuit or at the top level, or a value that follows
+//! `temper`.
 //! Expressions require declarations for `pi`, `e`, `time` and `hertz`.
-//! Ground and global nodes retain their identities even when named as
-//! formal ports. Parameters that depend on a draw take their nominal values
+//! Ground and nodes declared global at the top level or in the called
+//! wrapper retain their identities even when named as formal ports.
+//! Parameters that depend on a draw take their nominal values
 //! and are named in [`WrapperDevice::statistical`], even where the draws
 //! would cancel or be multiplied by zero.
 
@@ -131,6 +133,9 @@ pub(crate) fn resolve_wrapper(lib: &Library, instance: &Instance) -> Result<Wrap
         .ok_or_else(|| {
             Error::new(format!("undefined model `{target}`")).at(element.location.clone())
         })?;
+    if let Some(at) = &card.unparsed {
+        return Err(Error::new(format!("unparsed text on `.model {target}`")).at(at.clone()));
+    }
 
     // The call is the outermost one: its `m` is the argument of a declared
     // `m`, and there is no multiplier above it.
@@ -173,7 +178,7 @@ pub(crate) fn resolve_wrapper(lib: &Library, instance: &Instance) -> Result<Wrap
             let node = node.to_ascii_lowercase();
             if node == "0" || node == "gnd" {
                 WrapperNode::Ground
-            } else if lib.is_global_node(&node) {
+            } else if lib.is_wrapper_global_node(id, &node) {
                 WrapperNode::Global(node)
             } else if let Some(port) = scope
                 .ports

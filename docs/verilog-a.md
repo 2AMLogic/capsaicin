@@ -1428,8 +1428,12 @@ declare, an unknown selector, a value outside the model's range, a
 mismatch draw, a conditional block or `.func` definition in the wrapper or
 at the library's top level, a parameter that follows `temper`, or a
 parameter the block does not have is an error. References to `pi`, `e`,
-`time` and `hertz` require explicit parameter declarations. Ground and
-`.global` nodes keep their identities when a wrapper names them as ports.
+`time` and `hertz` require explicit parameter declarations. The resolver
+reads `.inc` as `.include` and binds model assignments in a parenthesized
+list following the model type. It reports unparsed card text at its source
+location. Ground and nodes declared `.global` at the library's top level or
+in the called wrapper keep their identities when a wrapper names them as
+ports.
 
 Coverage is nominal `res_typ` and `cap_typ` at -40, 27 and 125 °C:
 
