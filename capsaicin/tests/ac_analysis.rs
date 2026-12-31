@@ -639,6 +639,32 @@ fn a_capacitance_is_stamped_in_the_row_of_its_charge_and_the_column_of_its_volta
 }
 
 #[test]
+fn a_refined_sweep_solves_the_same_system() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source_ac("v1", "in", "0", 0.0, Ac::ONE)
+        .resistor("r1", "in", "n1", 10.0)
+        .inductor("l1", "n1", "out", 100e-6)
+        .capacitor("c1", "out", "0", 100e-9);
+    let assembly = circuit.assemble().unwrap();
+    let frequencies = decades(1.0, 1e6);
+    let sweep = |analysis: AcAnalysis| {
+        let mut analysis = analysis;
+        analysis.sweep(&frequencies).unwrap()
+    };
+    let plain = sweep(AcAnalysis::new(&assembly).unwrap());
+    let refined = sweep(AcAnalysis::new(&assembly).unwrap().refined());
+    for point in 0..frequencies.len() {
+        for (a, b) in plain.point(point).iter().zip(refined.point(point)) {
+            assert!(
+                (*a - *b).magnitude() <= 1e-12 * (1.0 + a.magnitude()),
+                "{a:?} {b:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_linear_circuit_sweeps_as_before_with_and_without_an_operating_point() {
     let mut circuit = Circuit::new();
     circuit

@@ -20,7 +20,9 @@ takes; the W and L a card or PSP gives a line that has none; and that a
 model's parameter on an `N` line and a missing model are refused. The list of
 what an `N` line takes is compared with the model's `devhelp`.
 
-A nonexistent corner and rfmode=1 must each be refused with a diagnostic.
+A nonexistent corner must be refused with a diagnostic, and so must rfmode=1
+here: it resolves to a `pspnqs103va` card, which this quasi-static block does
+not bind (tools/oracle/sg13-nqs does).
 The command fails if a case or a value is missing or a comparison exceeds
 its tolerance. Vendor inputs, generated code and binaries stay in a
 temporary directory.
@@ -151,11 +153,11 @@ def statement(notes):
     return "\n".join(lines) + "\n"
 
 
-def held_source(rust):
+def held_source(rust, module="PSP103VA"):
     """A module that lists every numeric parameter a generated instance
     holds, by its Verilog-A name."""
     [body] = re.findall(
-        r"^pub struct PSP103VAInstance \{\n(.*?)^\}", rust, re.MULTILINE | re.DOTALL
+        rf"^pub struct {module}Instance \{{\n(.*?)^\}}", rust, re.MULTILINE | re.DOTALL
     )
     fields = re.findall(
         r"/// Parameter `(\w+)`, (?:real|integer)\b.*\n(?:\s*(?:///|#).*\n)*"
@@ -178,8 +180,12 @@ def build(
     rev,
     harness=TESTS / "sg13_mos/compare.rs",
     command="tools/oracle/sg13-mos",
+    module="PSP103VA",
+    model="psp103.va",
 ):
-    """The crate of the generated block with `harness` as its program."""
+    """The crate of the generated block of `module`, from the PSP file `model`,
+    with `harness` as its program. Whatever the module, the harness finds it
+    as `psp_device::psp103va`, under the quasi-static names."""
     lock = (HERE / "osdi.lock").read_text()
     version = re.search("^PSP_VERSION=(.+)$", lock, re.MULTILINE)[1]
     notice = work / "statement"
@@ -201,20 +207,25 @@ def build(
         + "[lints.rust]\nnon_snake_case='allow'\n"
     )
     shutil.copyfile(ROOT / "Cargo.lock", crate / "Cargo.lock")
+    stem = module.lower()
+    alias = "" if module == "PSP103VA" else (
+        f"pub mod psp103va {{\n    pub use super::{stem}::"
+        f"{{{module} as PSP103VA, {module}Instance as PSP103VAInstance}};\n}}\n"
+    )  # fmt: skip
     (src / "lib.rs").write_text(
-        "pub mod psp103va;\npub use capsaicin_verilog_a_devices::support;\n"
+        f"pub mod {stem};\n{alias}pub use capsaicin_verilog_a_devices::support;\n"
     )
     shutil.copyfile(harness, src / "main.rs")
     shutil.copyfile(TESTS / "psp_block/common.rs", src / "common.rs")
     (crate / "rustfmt.toml").touch()
-    block = src / "psp103va.rs"
+    block = src / f"{stem}.rs"
     with block.open("w") as rust:
         subprocess.run(
             ["cargo", "run", "-q", "--manifest-path", ROOT / "Cargo.toml",
              "-p", "capsaicin-verilog-a", "--example", "emit", "--",
              f"-I{PSP}", f"-I{DISCIPLINE.parent}", "--repository", repo,
              "--revision", rev, "--command", command,
-             "--notice", notice, "--module", "PSP103VA", PSP / "psp103.va"],
+             "--notice", notice, "--module", module, PSP / model],
             cwd=source,
             stdout=rust,
             check=True,
@@ -230,7 +241,7 @@ def build(
         ],
         check=True,
     )
-    (src / "held.rs").write_text(held_source(block.read_text()))
+    (src / "held.rs").write_text(held_source(block.read_text(), module))
     target = crate / "target"
     subprocess.run(
         ["cargo", "build", "-q", "--manifest-path", crate / "Cargo.toml"],
@@ -714,7 +725,7 @@ def measure(work, checkout):
             raise ValueError(f"{wrapper}: a perturbed current passed")
         refused(exe, source, wrapper, inputs, "mos_nope", ["no `.lib mos_nope`"])
         refused(exe, source, wrapper, {**inputs, "rfmode": 1}, "mos_tt",
-                ["rfmode = 1", "pspnqs103va"])  # fmt: skip
+                ["pspnqs103va", "tools/oracle/sg13-nqs"])  # fmt: skip
     multipliers(work, exe, ngspice, osdi)
     selections(work, exe, ngspice, osdi)
     print(f"{SCALED} under .option scale={SCALE}:", flush=True)

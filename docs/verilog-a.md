@@ -2738,8 +2738,9 @@ Limits:
   has no solution at the switching point, and the transient fails there.
 - Event control is not parsed, so the LRM's ramp generator, which resets
   from `@(timer)`, does not lower.
-- The full PSP non-quasi-static module is not yet generated or validated
-  (#250).
+- The full PSP non-quasi-static module is generated and compared only where
+  [`tools/oracle/sg13-nqs`](../tools/oracle/README.md#sg13g2-non-quasi-static-psp-wrappers)
+  does, in DC and AC (#662); it is not compared in transient (#250).
 
 `guards.va` holds the release of a reset, initial conditions that read
 another integral, untaken arms and tolerances that read inputs.
@@ -2990,8 +2991,9 @@ all zero.
 
 ##### Not supported or not validated
 
-- **Non-quasi-static** (`psp103_nqs.va`) and **self-heating** (`psp103t.va`):
-  not generated.
+- **Non-quasi-static** (`psp103_nqs.va`) is not part of this matrix; SG13G2's
+  cards of it are compared by `tools/oracle/sg13-nqs`. **Self-heating**
+  (`psp103t.va`) is not generated.
 - **Noise:** not compared, and capsaicin has no noise analysis for the block.
 - **Transient:** none in the matrix. One SG13G2 inverter is compared
   ([library devices and a circuit](../tools/oracle/README.md#sg13g2-psp-library-devices-and-inverter)).
@@ -3004,7 +3006,8 @@ all zero.
   [`tools/oracle/sg13-psp`](../tools/oracle/README.md#sg13g2-psp-library-devices-and-inverter)
   compares the quasi-static MOSFET, clamp and MOS capacitor wrappers and an
   inverter (#661), and lists the cases it leaves. Their non-quasi-static
-  cards are #662.
+  cards are compared by
+  [`tools/oracle/sg13-nqs`](../tools/oracle/README.md#sg13g2-non-quasi-static-psp-wrappers).
 
 #### The BSIM-CMG DC block
 

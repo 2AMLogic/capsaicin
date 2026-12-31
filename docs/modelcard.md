@@ -339,8 +339,13 @@ model declares, and lists those it does not declare;
 `PspDevice::complete_arguments` makes such a parameter an error. The clamp
 (`nmoscl_2`, `nmoscl_4`) and MOS capacitor (`sg13_moscap_n`,
 `sg13_moscap_p`) wrappers bind the same way, their terminals wired to two
-ports. A card of the
-non-quasi-static model, as `rfmode=1` selects, is an error. What is checked
+ports. `rfmode=1`
+selects a card of the non-quasi-static model, `pspnqs103va`, which binds to
+the block of `PSPNQS103VA` rather than `PSP103VA`: the caller reads the
+card's kind from `resolved.kind`. The four MOSFET wrappers and both clamps
+are checked that way
+([non-quasi-static wrappers](../tools/oracle/README.md#sg13g2-non-quasi-static-psp-wrappers));
+the MOS capacitor wrappers have no `rfmode`. What is checked
 against ngspice is in
 [the oracle's README](../tools/oracle/README.md#sg13g2-mosfet-wrappers)
 and, for wider cases,

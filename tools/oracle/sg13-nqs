@@ -1,0 +1,524 @@
+#!/usr/bin/env python3
+"""Compare the SG13G2 non-quasi-static PSP wrappers, those `rfmode=1` selects,
+with pinned ngspice in DC and over an AC frequency sweep.
+
+usage: tools/oracle/sg13-nqs [--pdk CHECKOUT]
+
+Cards and model are both read at PSP_REF of osdi.lock. `psp103_nqs.va` is
+compiled twice into a temporary directory: by capsaicin's compiler to the
+block `PSPNQS103VA`, and by the pinned OpenVAF to the OSDI file ngspice loads.
+Each wrapper of the case table is bound from the unmodified `mos_tt` library
+with `rfmode=1`, at two geometries and temperatures.
+
+* Selection: the model's name and kind, the terminal mapping and every model
+  and instance argument are compared with ngspice's expansion of the wrapper
+  and its parameter queries, and with the values the generated device holds.
+* The DC current into each port, and the real and imaginary parts of every
+  entry of the port admittance matrix at every frequency of FREQUENCIES.
+  ngspice's side is its own analysis of the PDK's wrapper, one copy for each
+  driven port.
+
+Three checks show that the comparison discriminates: ngspice's `rfmode=0`
+response of the same wrapper and conditions must differ from its `rfmode=1`
+response by more than the tolerance; a generated device with `SWNQS` forced
+to 0 must fail; and a perturbed value of every kind must fail.
+
+The command fails if a case or a value is missing, a selection differs or a
+comparison exceeds its tolerance. Vendor inputs, generated code and binaries
+stay in a temporary directory.
+"""
+
+import argparse
+import importlib.machinery
+import importlib.util
+import math
+import os
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def helper(name):
+    """Another command of this directory, as a module."""
+    loader = importlib.machinery.SourceFileLoader(
+        name.replace("-", "_"), str(HERE / name)
+    )
+    module = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader(loader.name, loader)
+    )
+    loader.exec_module(module)
+    return module
+
+
+sg13_psp = helper("sg13-psp")
+sg13_mos = sg13_psp.sg13_mos
+require, output, printed = sg13_psp.require, sg13_psp.output, sg13_psp.printed
+ROOT, MODELS, PSP = sg13_mos.ROOT, sg13_mos.MODELS, sg13_mos.PSP
+HARNESS = sg13_mos.TESTS / "sg13_nqs/compare.rs"
+MODULE, VA, KIND = "PSPNQS103VA", "psp103_nqs.va", "pspnqs103va"
+
+# Hertz. From a frequency at which the channel follows the drive to ones at
+# which it does not.
+FREQUENCIES = (1e6, 1e8, 1e9, 5e9, 2e10, 1e11)
+
+# wrapper: (corner file, voltage class of its cards, card, ports, biases).
+# A bias is a voltage for each port in the `.subckt` order.
+MOSFET = ("d", "g", "s", "b")
+CLAMP_PORTS = ("vdd", "vss")
+CLAMP_BIASES = ((0, 0), (0.6, 0), (1.2, 0), (1.3, 0.1))
+WRAPPERS = {
+    "sg13_lv_nmos": ("cornerMOSlv", "lv", "sg13g2_lv_nmos_psp_rf", MOSFET,
+                     sg13_psp.NMOS_LV),
+    "sg13_lv_pmos": ("cornerMOSlv", "lv", "sg13g2_lv_pmos_psp_rf", MOSFET,
+                     sg13_psp.PMOS_LV),
+    "sg13_hv_nmos": ("cornerMOShv", "hv", "sg13g2_hv_nmos_psp_rf", MOSFET,
+                     sg13_psp.NMOS_HV),
+    "sg13_hv_pmos": ("cornerMOShv", "hv", "sg13g2_hv_pmos_psp_rf", MOSFET,
+                     sg13_psp.PMOS_HV),
+    "nmoscl_2": ("cornerMOSlv", "lv", "nmoscl_psp_rf", CLAMP_PORTS,
+                 CLAMP_BIASES),
+    "nmoscl_4": ("cornerMOSlv", "lv", "nmoscl_psp_rf", CLAMP_PORTS,
+                 CLAMP_BIASES),
+}  # fmt: skip
+
+
+def runs(w, l, other_w, other_l):
+    """(degrees C, inputs besides rfmode): the two cases of a MOSFET."""
+    return (
+        (27, {"w": w, "l": l}),
+        (125, {"w": other_w, "l": other_l, "ng": 4, "m": 2}),
+    )
+
+
+RUNS = {
+    "sg13_lv_nmos": runs(5e-6, 0.13e-6, 10e-6, 0.5e-6),
+    "sg13_lv_pmos": runs(5e-6, 0.13e-6, 10e-6, 0.5e-6),
+    "sg13_hv_nmos": runs(5e-6, 0.45e-6, 10e-6, 1e-6),
+    "sg13_hv_pmos": runs(5e-6, 0.4e-6, 10e-6, 1e-6),
+    "nmoscl_2": ((27, {}), (125, {"m": 2})),
+    "nmoscl_4": ((27, {}), (125, {"m": 3})),
+}
+# Every wrapper the two tables must hold.
+REQUIRED = ("sg13_lv_nmos", "sg13_lv_pmos", "sg13_hv_nmos", "sg13_hv_pmos",
+            "nmoscl_2", "nmoscl_4")  # fmt: skip
+
+# Two values pass when their difference is at most the absolute allowance of
+# the kind plus RELTOL of the larger magnitude. The real and the imaginary
+# part of an admittance are each a value.
+RELTOL = 1e-3
+ABSTOL = {"I": 1e-15, "Re": 1e-15, "Im": 1e-15}  # A, S, S
+KINDS = {"I": "current", "Re": "Re Y", "Im": "Im Y"}
+
+
+def share(got, want, kind):
+    """The difference as a share of the tolerance."""
+    if not (math.isfinite(got) and math.isfinite(want)):
+        return math.inf
+    return abs(got - want) / (ABSTOL[kind] + RELTOL * max(abs(got), abs(want)))
+
+
+def require_cases():
+    require(
+        tuple(WRAPPERS) == REQUIRED == tuple(RUNS),
+        f"the cases are {tuple(WRAPPERS)} and {tuple(RUNS)}, not {REQUIRED}",
+    )
+    require(len(FREQUENCIES) > 1 and list(FREQUENCIES) == sorted(FREQUENCIES),
+            "the frequencies are not a sweep")  # fmt: skip
+    for wrapper, (_, _, _, ports, biases) in WRAPPERS.items():
+        require(biases and all(len(b) == len(ports) for b in biases),
+                f"{wrapper}: a bias")  # fmt: skip
+        (first, a), (second, b) = RUNS[wrapper]
+        require(first != second and a != b, f"{wrapper}: no second case")
+
+
+def expected_keys(wrapper):
+    ports = WRAPPERS[wrapper][3]
+    keys = {("I", p) for p in ports}
+    keys |= {
+        (part, f"{row},{column}", f)
+        for part in ("Re", "Im")
+        for row in ports
+        for column in ports
+        for f in range(len(FREQUENCIES))
+    }
+    return keys
+
+
+def describe_key(key):
+    if key[0] == "I":
+        return f"current into {key[1]}"
+    return f"{KINDS[key[0]]}[{key[1]}] at {FREQUENCIES[key[2]]:g} Hz"
+
+
+def differences(got, want):
+    """The share of the tolerance of every entry."""
+    require(got.keys() == want.keys() and want, "missing values")
+    return {
+        key: share(got[key], value, key[0])
+        for key, value in want.items()
+    }
+
+
+def compare_ports(label, got, want):
+    """The largest share of a tolerance by kind; fails above 1."""
+    worst = dict.fromkeys(KINDS, 0.0)
+    for key, at in differences(got, want).items():
+        require(
+            at <= 1,
+            f"{label}: {describe_key(key)} = {got[key]!r}, ngspice {want[key]!r}",
+        )
+        worst[key[0]] = max(worst[key[0]], at)
+    return worst
+
+
+def perturbation_is_seen(label, want):
+    """The largest value of each kind off by ten tolerances must fail."""
+    for kind, atol in ABSTOL.items():
+        large = max((k for k in want if k[0] == kind), key=lambda k: abs(want[k]))
+        require(
+            RELTOL * abs(want[large]) > atol,
+            f"{label}: no {KINDS[kind]} well above its allowance",
+        )
+        off = {**want, large: want[large] * (1 + 10 * RELTOL)}
+        try:
+            compare_ports(label, off, want)
+        except ValueError:
+            pass
+        else:
+            raise ValueError(f"{label}: a perturbed {KINDS[kind]} passed")
+
+
+def capsaicin_run(exe, library, wrapper, celsius, inputs, corner="mos_tt", env=None):
+    biases = WRAPPERS[wrapper][4]
+    cmd = [exe, library, corner, wrapper, str(celsius)]
+    cmd.append(";".join(",".join(map(repr, b)) for b in biases))
+    cmd.append(",".join(map(repr, FREQUENCIES)))
+    cmd += sg13_psp.assignments(inputs)
+    return subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, **(env or {})},
+    )
+
+
+def capsaicin_values(proc, label):
+    """What the harness printed: the values at each bias, and the binding."""
+    require(proc.returncode == 0, f"{label}: {proc.stderr}")
+    values, rows = {}, []
+    for row in proc.stdout.splitlines():
+        key, *rest = row.split()
+        if not key.isdigit():
+            rows.append(row)
+            continue
+        one = values.setdefault(int(key), {})
+        if rest[0] == "I":
+            one["I", rest[1]] = float(rest[2])
+        else:
+            _, entry, f, re_part, im_part = rest
+            one["Re", entry, int(f)] = float(re_part)
+            one["Im", entry, int(f)] = float(im_part)
+    return values, sg13_mos.bound("\n".join(rows))
+
+
+def deck_head(title, library, celsius, osdi):
+    return [
+        title,
+        f'.lib "{library}" mos_tt',
+        f".temp {celsius}",
+        ".options reltol=1e-9 abstol=1e-14 vntol=1e-12",
+    ], [".control", *(f"pre_osdi {path}" for path in osdi), "set numdgt=15"]
+
+
+def ngspice_values(run, ngspice, osdi, library, wrapper, celsius, inputs):
+    """ngspice's values at each bias: a deck for each, with one copy of the
+    wrapper for each driven port."""
+    _, _, _, ports, biases = WRAPPERS[wrapper]
+    run.mkdir()
+    out = {}
+    for b, bias in enumerate(biases):
+        deck, control = deck_head(f"SG13G2 {wrapper}", library, celsius, osdi)
+        sources = []
+        for j in range(len(ports)):
+            nodes = [f"n{j}_{i}" for i in range(len(ports))]
+            deck += [
+                f"v{node} {node} 0 dc {volts!r} ac {int(i == j)}"
+                for i, (node, volts) in enumerate(zip(nodes, bias))
+            ]
+            deck.append(
+                f"x{j} {' '.join(nodes)} {wrapper} "
+                + " ".join(sg13_psp.assignments(inputs))
+            )
+            sources += [f"i(v{node})" for node in nodes]
+        control += ["op", *(f"print {name}" for name in sources)]
+        for f in FREQUENCIES:
+            control.append(f"ac lin 1 {f!r} {f!r}")
+            control += [f"print real({name}) imag({name})" for name in sources]
+        text = "\n".join(deck + control + ["quit", ".endc", ".end"]) + "\n"
+        log = sg13_psp.ngspice_batch(run / f"bias{b}", ngspice, text)
+        values = {}
+        for name, value in re.findall(r"^(\S+) = (\S+)$", log, re.MULTILINE):
+            values.setdefault(name, []).append(float(value))
+        one = out[b] = {}
+        for i, row in enumerate(ports):
+            # Into the port: minus the current of its source.
+            [current] = values[f"i(vn0_{i})"]
+            one["I", row] = -current
+            for j, column in enumerate(ports):
+                source = f"i(vn{j}_{i})"
+                for part, function in (("Re", "real"), ("Im", "imag")):
+                    sweep = values[f"{function}({source})"]
+                    require(len(sweep) == len(FREQUENCIES), f"{source}: the sweep")
+                    for f, value in enumerate(sweep):
+                        one[part, f"{row},{column}", f] = -value
+    return out
+
+
+def query_run(run, ngspice, deck):
+    """As `ngspice_batch`, for parameter queries: asking the instance for a
+    model's parameter, or the reverse, is an error ngspice goes on from."""
+    run.mkdir()
+    (run / "deck.sp").write_text(deck)
+    proc = subprocess.run(
+        [ngspice, "-n", "-b", "deck.sp"],
+        cwd=run,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    require(proc.returncode == 0, f"{run}/deck.sp\n{proc.stdout}{proc.stderr}")
+    return proc.stdout
+
+
+def selection(run, ngspice, osdi, source, library, wrapper, celsius, inputs, ours):
+    """Hold what capsaicin selected and bound to ngspice's expansion of the
+    wrapper and its parameter queries. Returns how many arguments agree."""
+    _, voltage, card, ports, biases = WRAPPERS[wrapper]
+    mos, model = ours["mos"], ours["model"]
+    require(ours["kind"] == KIND, f"{wrapper}: capsaicin selects a {ours['kind']}")
+    require(model.split(":")[-1] == card, f"{wrapper}: capsaicin selects {model}")
+
+    def ngspice_commands(name, commands, runner):
+        deck, control = deck_head(f"SG13G2 {wrapper}", library, celsius, osdi)
+        deck += [f"v{p} {p} 0 {v!r}" for p, v in zip(ports, biases[0])]
+        deck.append(
+            f"x1 {' '.join(ports)} {wrapper} "
+            + " ".join(sg13_psp.assignments(inputs))
+        )
+        deck = deck + control + commands + ["quit", ".endc", ".end"]
+        return runner(run / name, ngspice, "\n".join(deck) + "\n")
+
+    ngspice_commands(
+        "expand", ["listing expand > cards.txt", "op"], sg13_psp.ngspice_batch
+    )
+    listing = (run / "expand/cards.txt").read_text()
+    [line] = re.findall(rf": ({re.escape(mos)} .*)$", listing, re.MULTILINE)
+    fields = re.sub(r"\s*=\s*", "=", line).split()
+    require(fields[1:5] == ours["ports"], f"{wrapper}: nodes {fields[1:5]}")
+    require(fields[5] == model, f"{wrapper}: ngspice selects {fields[5]}, not {model}")
+    expanded = {k: float(v) for k, v in (f.split("=") for f in fields[6:])}
+    mine = {k: v for k, v in ours["line"].items() if k != "m"}
+    require(
+        mine.keys() == expanded.keys(),
+        f"{wrapper}: instance arguments {sorted(mine)} against {sorted(expanded)}",
+    )
+    for name, want in expanded.items():
+        require(
+            sg13_mos.close(mine[name], want, sg13_mos.ARGUMENT_TOL),
+            f"{wrapper}: instance {name} = {mine[name]!r}, ngspice {want!r}",
+        )
+
+    card_type, names = sg13_mos.raw_card(source, voltage, card)
+    require(card_type == KIND, f"{wrapper}: the card is a {card_type}")
+    require(
+        names == ours["card"].keys(),
+        f"{wrapper}: card names differ: {sorted(names ^ ours['card'].keys())}",
+    )
+    # The instance's value where the line has the name, else the card's.
+    queries = [f"print @{mos}[_mfactor]"]
+    for name in sorted(names | mine.keys()):
+        queries += [f"print @{mos}[{name}]", f"print @{model}[{name}]"]
+    values = printed(ngspice_commands("query", ["op", *queries], query_run))
+    require(
+        values.get(f"@{mos}[_mfactor]") == float(ours["mfactor"]),
+        f"{wrapper}: $mfactor differs",
+    )
+    effective = {}
+    for name in sorted(names | mine.keys()):
+        ask = (
+            [f"@{mos}[{name}]"]
+            if name in mine
+            else [f"@{model}[{name}]", f"@{mos}[{name}]"]
+        )
+        answers = [values[q] for q in ask if q in values]
+        require(answers, f"{wrapper}: ngspice has no parameter {name}")
+        effective[name] = answers[0]
+    sg13_mos.compare_held(wrapper, ours["held"], effective)
+    require(effective["swnqs"] == 5, f"{wrapper}: swnqs = {effective['swnqs']}")
+    require(values[f"@{model}[type]"] == int(ours["polarity"]), f"{wrapper}: polarity")
+    require(not ours["unused"], f"{wrapper}: unused inputs {ours['unused']}")
+    return len(names | mine.keys())
+
+
+def instance_parameters(work, ngspice, nqs, ours):
+    """capsaicin's list of what an `N` line takes against the model's."""
+    run = work / "devhelp"
+    deck = [
+        "devhelp",
+        f".model card {KIND} type=1",
+        "vd d 0 0",
+        "N1 d d d d card",
+        ".control",
+        f"pre_osdi {nqs}",
+        f"devhelp {KIND}",
+        "quit",
+        ".endc",
+        ".end",
+    ]
+    text = sg13_psp.ngspice_batch(run, ngspice, "\n".join(deck) + "\n")
+    [_, table] = text.split("Instance Parameters")
+    rows = re.findall(r"^\s*\d+\s+(\S+)\s+(?:in|inout)\s", table, re.MULTILINE)
+    theirs = {r.lower() for r in rows} - {"m", "_mfactor"}
+    require(
+        theirs == set(ours),
+        f"instance parameters differ: {sorted(theirs ^ set(ours))}",
+    )
+    print(f"{len(theirs)} instance parameters of {KIND} agree with devhelp")
+
+
+def quasi_static_is_seen(label, qs, nqs):
+    """ngspice's `rfmode=0` response against its `rfmode=1` one: the
+    admittance entry furthest apart must be beyond the tolerance."""
+    shares = {
+        (*key, bias): at
+        for bias in nqs
+        for key, at in differences(qs[bias], nqs[bias]).items()
+        if key[0] != "I"
+    }
+    found = max(shares, key=shares.get)
+    *key, bias = found
+    require(shares[found] > 1, f"{label}: rfmode=0 is within the tolerance of rfmode=1")
+    print(
+        f"{label}: rfmode=0 differs, {describe_key(tuple(key))}, bias {bias}: "
+        f"{qs[bias][tuple(key)]:.6e} against {nqs[bias][tuple(key)]:.6e} S, "
+        f"{shares[found]:.3g} tolerances",
+        flush=True,
+    )
+
+
+def refused(exe, path, wrapper, inputs, corner, needed):
+    proc = capsaicin_run(exe, path, wrapper, 27, inputs, corner)
+    require(
+        proc.returncode == 1 and all(n in proc.stderr for n in needed),
+        f"{wrapper} {corner} {inputs} was not refused as expected:\n{proc.stderr}",
+    )
+    print("refused:", proc.stderr.strip(), flush=True)
+
+
+def compare(work, exe, ngspice, nqs, psp103, source):
+    worst = {}
+    for wrapper, (library, _, _, _, biases) in WRAPPERS.items():
+        path = source / MODELS / f"{library}.lib"
+        for n, (celsius, inputs) in enumerate(RUNS[wrapper]):
+            rf = {**inputs, "rfmode": 1}
+            label = f"{wrapper} {celsius} {inputs}"
+            run = work / f"{wrapper}-{n}"
+            run.mkdir()
+            proc = capsaicin_run(exe, path, wrapper, celsius, rf)
+            got, info = capsaicin_values(proc, label)
+            count = selection(
+                run, ngspice, [nqs], source, path, wrapper, celsius, rf, info
+            )
+            want = ngspice_values(
+                run / "nqs", ngspice, [nqs], path, wrapper, celsius, rf
+            )
+            require(
+                got.keys() == want.keys() == set(range(len(biases))),
+                f"{label}: a bias is missing",
+            )
+            row = worst.setdefault(wrapper, dict.fromkeys(KINDS, 0.0))
+            for at, bias in enumerate(biases):
+                require(
+                    want[at].keys() == expected_keys(wrapper),
+                    f"{label} at {bias}: missing values",
+                )
+                found = compare_ports(f"{label} at {bias}", got[at], want[at])
+                row.update({k: max(row[k], v) for k, v in found.items()})
+                if at == 1:  # a bias with the device conducting
+                    perturbation_is_seen(f"{label} at {bias}", want[at])
+            print(
+                f"{label}: {info['model']} ({info['kind']}), ports "
+                f"{' '.join(info['ports'])}, {count} arguments, {len(biases)} "
+                f"biases and {len(FREQUENCIES)} frequencies agree",
+                flush=True,
+            )
+            qs = ngspice_values(
+                run / "qs", ngspice, [psp103], path, wrapper, celsius,
+                {**inputs, "rfmode": 0},
+            )  # fmt: skip
+            quasi_static_is_seen(label, qs, want)
+            if n == 0:
+                off = capsaicin_run(
+                    exe, path, wrapper, celsius, rf, env={"SG13_NQS_SWNQS": "0"}
+                )
+                without, _ = capsaicin_values(off, f"{label} with SWNQS=0")
+                largest = max(
+                    at
+                    for bias in want
+                    for at in differences(without[bias], want[bias]).values()
+                )
+                require(largest > 1, f"{label}: the block passes with SWNQS=0")
+                print(
+                    f"{label}: with SWNQS=0 the block misses by {largest:.3g} "
+                    "tolerances",
+                    flush=True,
+                )
+        if wrapper == REQUIRED[0]:
+            instance_parameters(work, ngspice, nqs, info["instance_parameter"])
+        refused(exe, path, wrapper, {"rfmode": 0}, "mos_tt", ["psp103va"])
+        refused(exe, path, wrapper, {"rfmode": 1}, "mos_nope", ["no `.lib mos_nope`"])
+    for wrapper, row in worst.items():
+        print(
+            f"{wrapper}: largest share of the tolerance "
+            + ", ".join(f"{KINDS[k]} {v:.2e}" for k, v in row.items()),
+            flush=True,
+        )
+
+
+def measure(work, checkout):
+    require_cases()
+    source, repo, rev = sg13_mos.passives().pin(work, checkout, sg13_mos.INPUTS)
+    exe = sg13_mos.build(
+        work, source, repo, rev, HARNESS, "tools/oracle/sg13-nqs", MODULE, VA
+    )
+    nqs = work / "psp103_nqs.osdi"
+    openvaf = output(HERE / "osdi", "--compiler")
+    subprocess.run(
+        [openvaf, "--target_cpu", "generic", "-D__NGSPICE__", "-o", nqs, VA],
+        cwd=source / PSP,
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    ngspice = output(HERE / "ngspice", "--path")
+    psp103 = output(HERE / "osdi", "--path", "psp103")
+    compare(work, exe, ngspice, nqs, psp103, source)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--pdk", type=Path, help="a checkout of the IHP PDK at PSP_REF")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="sg13-nqs.") as work:
+        work = Path(work).resolve()
+        require(not work.is_relative_to(ROOT), "set TMPDIR outside the repository")
+        measure(work, args.pdk and args.pdk.resolve())
+
+
+if __name__ == "__main__":
+    main()

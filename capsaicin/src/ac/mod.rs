@@ -9,6 +9,13 @@
 //! ([`SparseLu::needs_new_pivots`]), or when one of them is exactly zero at
 //! the new frequency.
 //!
+//! [`AcAnalysis::refined`] follows each solve with one step of iterative
+//! refinement, off by default. Factors chosen by threshold pivoting can lose
+//! digits in the small parts of a badly scaled solution, such as the real
+//! part of a gate admittance beside a much larger imaginary one with the
+//! non-quasi-static PSP model; the step recovers them there. It does not
+//! lower the roundoff floor of an ill-conditioned system.
+//!
 //! A linear circuit needs no operating point first. A circuit with
 //! nonlinear instances is analysed around one it has converged to
 //! ([`AcAnalysis::around`]): every block is evaluated once, at the
@@ -115,6 +122,9 @@ pub struct AcAnalysis<'a, S: SparseLu<Value = Complex> = ComplexLeftLooking> {
     /// point, which each frequency stamps; empty for a linear circuit.
     small_signal: SmallSignal,
     matrix: Matrix<Complex>,
+    /// For [`AcAnalysis::refined`], the residual of the first solution and
+    /// the correction it gives.
+    refinement: Option<[Vec<Complex>; 2]>,
     symbolic: S::Symbolic,
     numeric: Option<S::Numeric>,
 }
@@ -184,6 +194,17 @@ impl<'a, S: SparseLu<Value = Complex>> AcAnalysis<'a, S> {
         Self::analysed(operating_point.assembly(), small_signal)
     }
 
+    /// Follows every solve with one step of iterative refinement: the
+    /// residual of the solution is solved with the same factors and added to
+    /// it. The buffers are allocated here, so the solves still allocate
+    /// nothing.
+    #[must_use]
+    pub fn refined(mut self) -> Self {
+        let zeros = vec![Complex::ZERO; self.assembly.dimension()];
+        self.refinement = Some([zeros.clone(), zeros]);
+        self
+    }
+
     fn analysed(assembly: &'a Assembly, small_signal: SmallSignal) -> Result<Self, AcError> {
         let mna = assembly.pattern();
         let pattern = Pattern::new(
@@ -199,6 +220,7 @@ impl<'a, S: SparseLu<Value = Complex>> AcAnalysis<'a, S> {
             assembly,
             small_signal,
             matrix: assembly.matrix(),
+            refinement: None,
             symbolic,
             numeric: None,
         })
@@ -252,6 +274,20 @@ impl<'a, S: SparseLu<Value = Complex>> AcAnalysis<'a, S> {
             ),
         };
         S::solve(numeric, self.matrix.rhs_values(), out);
+        if let Some([residual, correction]) = &mut self.refinement {
+            let pattern = self.assembly.pattern();
+            residual.copy_from_slice(self.matrix.rhs_values());
+            for (column, &x) in pattern.column_ptr().windows(2).zip(out.iter()) {
+                let entries = column[0] as usize..column[1] as usize;
+                for (&row, &value) in pattern.rows()[entries.clone()].iter().zip(&values[entries]) {
+                    residual[row as usize] -= value * x;
+                }
+            }
+            S::solve(numeric, residual, correction);
+            for (x, &correction) in out.iter_mut().zip(correction.iter()) {
+                *x += correction;
+            }
+        }
         if !finite(out) {
             return Err(not_finite);
         }

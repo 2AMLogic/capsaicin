@@ -652,7 +652,8 @@ inverter.
   an internal node's time constant, is below what 1 MHz resolves.
 - Errors common to both compilers, or in PSP itself, are not seen.
 
-**Not covered.** `rfmode=1` (non-quasi-static, #662); the mismatch and
+**Not covered.** `rfmode=1` (non-quasi-static:
+[its own section](#sg13g2-non-quasi-static-psp-wrappers)); the mismatch and
 statistical sections; `ss`, `ff`, `sf` and `fs` for a clamp beyond the runs
 above; `pre_layout=0`; `trise` other than 0; `as`, `ad`, `ps` and `pd` given
 by the instance; `.option scale` (checked for one MOSFET by `sg13-mos`);
@@ -675,6 +676,95 @@ tolerance (1 is the limit):
 |---|---|---|
 | DC | output 3.6e-4, supply current 2.8e-5 | not recorded |
 | Transient | output 0.088, input current 0.13, supply current 0.069 | 1.9e-5 V, 1.7e-8 A, 8.1e-9 A |
+
+## SG13G2 non-quasi-static PSP wrappers
+
+```bash
+tools/oracle/sg13-nqs
+```
+
+`rfmode=1` makes SG13G2's MOSFET and ESD clamp wrappers select a
+`pspnqs103va` card. [`sg13-nqs`](sg13-nqs) binds the unmodified `mos_tt`
+wrapper through `capsaicin-modelcard` to the block capsaicin's compiler
+generates from `psp103_nqs.va`, and compares it with ngspice running the
+pinned OpenVAF's build of the same file. Both read `PSP_REF` of `osdi.lock`;
+the sources, generated code and binaries stay in a temporary directory.
+`--pdk CHECKOUT` takes a local checkout at that revision.
+
+**Verified selectors** (all `rfmode=1`, `mos_tt`, `pre_layout=1`). Lengths and
+widths are in µm, temperatures in °C.
+
+| Wrapper | Card | Runs |
+|---|---|---|
+| `sg13_lv_nmos`, `sg13_lv_pmos` | `sg13g2_lv_nmos_psp_rf`, `sg13g2_lv_pmos_psp_rf` | 27, W/L 5/0.13, `ng=1`; 125, 10/0.5, `ng=4 m=2` |
+| `sg13_hv_nmos`, `sg13_hv_pmos` | `sg13g2_hv_nmos_psp_rf`, `sg13g2_hv_pmos_psp_rf` | 27, 5/0.45 (p: 5/0.4); 125, 10/1, `ng=4 m=2` |
+| `nmoscl_2`, `nmoscl_4` | `nmoscl_psp_rf` | 27, default geometry; 125, `m=2` and `m=3` |
+
+Each run is solved at four biases, those of the command's `WRAPPERS` table.
+
+**What is compared.**
+
+- *Selection:* the card's name and type, the D/G/S/B mapping, and every card
+  and `N` line argument against ngspice's expansion and parameter queries and
+  against the values the generated device holds. `swnqs` is 5. The model's
+  instance parameters are compared with its `devhelp`.
+- *DC:* the current into each port, from that port's voltage source.
+- *AC:* every entry `Y[row, column]` of the port admittance matrix, the
+  current into port `row` for a 1 V phasor on port `column` with the other
+  ports at AC ground, at 1 MHz, 100 MHz, 1 GHz, 5 GHz, 20 GHz and 100 GHz.
+  The real and imaginary parts are compared separately. ngspice's side is its
+  own analysis of the PDK's wrapper, one copy for each driven port.
+
+**Tolerances.** Two values pass when
+`|got - want| <= absolute + 1e-3 max(|got|, |want|)`, with an absolute
+allowance of 1e-15 A for a current and 1e-15 S for each part of an admittance.
+ngspice runs with `reltol=1e-9 abstol=1e-14 vntol=1e-12`, capsaicin with
+`reltol=1e-12 abstol=1e-14 vntol=1e-12`.
+
+**What shows that the check discriminates.** For every run, ngspice's
+`rfmode=0` response of the same wrapper and conditions is compared with its
+`rfmode=1` response, and the command prints the entry furthest apart. For
+example, `sg13_lv_nmos` at 125 °C: `Re Y[d,s]` at 100 GHz, bias 3, is
+-1.83e-3 S quasi-static and 1.94e-3 S non-quasi-static. A generated device
+with `SWNQS` forced to 0 fails each wrapper's first run (for the clamps by
+little, 1.09 and 1.38 tolerances; for the MOSFETs by more than 700), and a
+value perturbed by ten relative tolerances fails.
+
+**Refused.** The non-quasi-static binding refuses `rfmode=0` (a `psp103va`
+card) and a corner section that does not exist; the quasi-static harnesses of
+`sg13-mos` and `sg13-psp` refuse a `pspnqs103va` card, naming it.
+
+**Refinement of the AC solve.** The harness asks for one step of iterative
+refinement (`AcAnalysis::refined`, in
+[`capsaicin::ac`](../../capsaicin/src/ac/mod.rs)), which is off by default.
+Without it small real parts are wrong on this model: `Re Y[g,g]` of `sg13_hv_nmos` (W/L 10/1, `ng=4 m=2`, 125 °C,
+d at 3.3 V) at 1 MHz was 2.581e-11 S against ngspice's 2.566e-11 S, beside an
+imaginary part of 2.6e-7 S, and did not follow the square of the frequency as
+ngspice's did. A caller that needs such parts of this model has to ask for
+the refinement too. It is not the default because it moves results within the
+roundoff floor of other circuits: with it, one `Im Y` of
+`tools/oracle/sg13-passives` went from within its 1e-8 tolerance to 1.33
+times it.
+
+**Not covered.** The other corners, mismatch and statistical sections;
+`pre_layout=0`; `trise` other than 0; `as`, `ad`, `ps` and `pd` given by the
+instance; transient and noise; circuits of more than one device; biases,
+geometries, temperatures and frequencies outside those above. The clamps and
+MOSFETs share the compiled block; the MOS capacitor wrappers have no
+`rfmode`.
+
+**One record, 2026-12-31.** x86-64 Linux, one thread per solve, ngspice-47,
+PSP 103.8.2 by OpenVAF-r v24.0.2mob; command `tools/oracle/sg13-nqs`. The
+largest share of a tolerance (1 is the limit):
+
+| Wrapper | Current | Re Y | Im Y |
+|---|---:|---:|---:|
+| `sg13_lv_nmos` | 3.7e-4 | 3.9e-4 | 3.1e-8 |
+| `sg13_lv_pmos` | 2.9e-3 | 3.1e-4 | 1.1e-8 |
+| `sg13_hv_nmos` | 2.8e-2 | 3.7e-3 | 8.4e-8 |
+| `sg13_hv_pmos` | 6.9e-3 | 2.9e-3 | 1.4e-7 |
+| `nmoscl_2` | 6.9e-9 | 1.9e-7 | 4.1e-12 |
+| `nmoscl_4` | 1.7e-8 | 9.7e-8 | 4.4e-12 |
 
 ## SG13G2 HBT block
 
