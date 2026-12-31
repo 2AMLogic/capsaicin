@@ -175,6 +175,37 @@ module zero_power_ddx(p, n);
   analog I(p,n) <+ ddx(pow(0.0, k * V(p,n)), V(p));
 endmodule
 
+// The raw contribution and its explicit derivative, with distinct instance
+// bindings sharing the same block.
+module power_at_origin(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real b = 0.0, k = 0.0;
+  parameter integer mode = 0;
+  real v, exponent;
+  integer i;
+  analog begin
+    v = V(p,n);
+    case (mode)
+      0: I(p,n) <+ pow(b, k * sqrt(abs(v)));
+      1: I(p,n) <+ ddx(pow(b, k * sqrt(abs(v))), V(p));
+      2: I(p,n) <+ v * pow(0.0, v*v);
+      3: I(p,n) <+ ddx(v * pow(0.0, v*v), V(p));
+      4: I(p,n) <+ pow(b, v*v);
+      5: I(p,n) <+ ddx(pow(b, v*v), V(p));
+      6: begin
+        i = 0;
+        exponent = 0.0;
+        while (i < 1 && v > 0.0) begin
+          exponent = exponent + 1.0;
+          i = i + 1;
+        end
+        I(p,n) <+ pow(b, exponent);
+      end
+    endcase
+  end
+endmodule
+
 module logarithm(p, n);
   inout p, n;
   electrical p, n;

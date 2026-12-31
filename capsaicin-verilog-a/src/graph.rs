@@ -798,6 +798,31 @@ impl Graph {
         &self.nodes[id.0]
     }
 
+    /// The value of a node that is a literal, through a conversion of an
+    /// integer literal.
+    pub(crate) fn numeric_literal(&self, id: NodeId) -> Option<f64> {
+        match &self.node(id).kind {
+            NodeKind::Real(x) => Some(*x),
+            NodeKind::Integer(i) => Some(f64::from(*i)),
+            NodeKind::ToReal(a) => match &self.node(*a).kind {
+                NodeKind::Integer(i) => Some(f64::from(*i)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The base and exponent of either spelling of a real power.
+    pub(crate) fn power_operands(&self, id: NodeId) -> Option<(NodeId, NodeId)> {
+        match &self.node(id).kind {
+            NodeKind::Binary(BinaryOp::Power, x, y) if self.node(id).ty == Type::Real => {
+                Some((*x, *y))
+            }
+            NodeKind::Call(Function::Pow, args) => Some((args[0], args[1])),
+            _ => None,
+        }
+    }
+
     /// Every node, in order.
     pub fn nodes(&self) -> &[Node] {
         &self.nodes
@@ -1348,8 +1373,15 @@ impl Evaluation<'_> {
             let value = self.graph.evaluate_node(node, get, inputs, id)?;
             if let Some(direction) = &self.direction {
                 let slope = |id: NodeId| &self.slopes[id.0];
-                let slope =
-                    crate::diff::slope_node(self.graph, &value, get, slope, direction, inputs, id)?;
+                let slope = crate::diff::slope_node(
+                    self.graph,
+                    &value,
+                    |id| self.values[id.0].as_ref(),
+                    slope,
+                    direction,
+                    inputs,
+                    id,
+                )?;
                 self.slopes[id.0] = slope;
             }
             self.values[id.0] = Some(value);

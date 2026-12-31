@@ -41,8 +41,8 @@
 //!   as `x ** 0` is one for every `x`, and `x ** y * ln(x)` in `y`, which
 //!   is zero at `x == 0` for `y > 0`, where the power is zero (LRM Table
 //!   4-14). At `(0, 0)`, the exponent term is also zero when the
-//!   exponent's slope is zero. A `Select` drops the logarithmic term in
-//!   those cases.
+//!   exponent is fixed with respect to the probe after binding. A `Select`
+//!   drops it in those cases.
 //! - `ddt(x)` has the derivative `ddt(dx/da)`: the time derivative and the
 //!   derivative with respect to a potential commute. The result is a `ddt`
 //!   of a value that reads voltages, which the split takes as the charge
@@ -55,7 +55,7 @@
 //!
 //! [`docs/sources.md`]: https://github.com/2AMLogic/capsaicin/blob/main/docs/sources.md
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::ast::{BinaryOp, Site, UnaryOp};
 use crate::graph::{Function, Graph, Input, NodeId, NodeKind, Type};
@@ -165,32 +165,11 @@ fn voltage_direction(model: &Model, index: usize, net: usize) -> Option<f64> {
 /// and updated values of its placeholders. A placeholder of an enclosing
 /// loop still being lowered has no graph node describing its updates yet.
 fn loop_reads_probe(model: &Model, root: NodeId, net: usize) -> bool {
-    let mut seen = HashSet::new();
-    let mut carried = HashSet::new();
-    let mut defined = HashSet::new();
-    let mut stack = vec![root];
-    while let Some(id) = stack.pop() {
-        if !seen.insert(id) {
-            continue;
-        }
-        let kind = &model.graph.node(id).kind;
-        match kind {
-            NodeKind::Input(Input::Voltage(index))
-                if voltage_direction(model, *index, net).is_some() =>
-            {
-                return true;
-            }
-            NodeKind::Carried { .. } => {
-                carried.insert(id);
-            }
-            NodeKind::Loop(this) => {
-                defined.extend(this.carried.iter().map(|item| item.placeholder));
-            }
-            _ => {}
-        }
-        kind.each_operand(|operand| stack.push(operand));
-    }
-    !carried.is_subset(&defined)
+    crate::activity::loop_reads(
+        &model.graph,
+        root,
+        &|input| matches!(input, Input::Voltage(i) if voltage_direction(model, i, net).is_some()),
+    )
 }
 
 fn is_zero(graph: &Graph, id: NodeId) -> bool {
@@ -232,23 +211,12 @@ impl Builder<'_> {
         self.built[&(operand, self.net)]
     }
 
-    /// The value of a node that is a literal, through a conversion of an
-    /// integer literal.
-    fn literal(&self, id: NodeId) -> Option<f64> {
-        match &self.model.graph.node(id).kind {
-            NodeKind::Real(x) => Some(*x),
-            NodeKind::Integer(i) => Some(f64::from(*i)),
-            NodeKind::ToReal(a) => match &self.model.graph.node(*a).kind {
-                NodeKind::Integer(i) => Some(f64::from(*i)),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
     /// A real operation over literals is folded to its literal.
     fn binary(&mut self, op: BinaryOp, a: NodeId, b: NodeId) -> NodeId {
-        if let (Some(x), Some(y)) = (self.literal(a), self.literal(b)) {
+        if let (Some(x), Some(y)) = (
+            self.model.graph.numeric_literal(a),
+            self.model.graph.numeric_literal(b),
+        ) {
             let folded = match op {
                 BinaryOp::Add => x + y,
                 BinaryOp::Subtract => x - y,
@@ -270,7 +238,7 @@ impl Builder<'_> {
     }
 
     fn negate(&mut self, a: NodeId) -> NodeId {
-        match self.literal(a) {
+        match self.model.graph.numeric_literal(a) {
             Some(x) => self.real(-x),
             None => self.push(NodeKind::Unary(UnaryOp::Minus, a)),
         }
@@ -305,10 +273,72 @@ impl Builder<'_> {
         })
     }
 
+    fn product(&mut self, a: NodeId, c: NodeId) -> Option<NodeId> {
+        let derivative = match (self.d(a), self.d(c)) {
+            (None, None) => return None,
+            (Some(only), None) => self.binary(BinaryOp::Multiply, only, c),
+            (None, Some(only)) => self.binary(BinaryOp::Multiply, only, a),
+            (Some(da), Some(dc)) => {
+                let in_a = self.binary(BinaryOp::Multiply, da, c);
+                let in_c = self.binary(BinaryOp::Multiply, dc, a);
+                self.binary(BinaryOp::Add, in_a, in_c)
+            }
+        };
+        if let Some((base, factor)) = crate::diff::removable_power_product(&self.model.graph, a, c)
+        {
+            let ordinary = self.push_integer(NodeKind::Binary(BinaryOp::LogicalOr, base, factor));
+            let zero = self.real(0.0);
+            Some(self.select(ordinary, derivative, zero))
+        } else {
+            Some(derivative)
+        }
+    }
+
+    fn exponent_activity(&mut self, y: NodeId, net: Option<usize>) -> NodeId {
+        use crate::activity::{Activity, Bit, Test};
+        let (plan, active) = Activity::exponent(&self.model.graph, y, |input| match input {
+            Input::Voltage(i) => {
+                net.is_none_or(|net| voltage_direction(self.model, i, net).is_some())
+            }
+            Input::Flow(_) => net.is_none(),
+            _ => false,
+        });
+        if let Bit::Constant(value) = active {
+            return self.push_integer(NodeKind::Integer(i32::from(value)));
+        }
+        let mut nodes = Vec::with_capacity(plan.tests.len());
+        let no = self.push_integer(NodeKind::Integer(0));
+        let yes = self.push_integer(NodeKind::Integer(1));
+        let literal = |b| if b { yes } else { no };
+        for test in plan.tests {
+            let bit = |b: Bit| b.resolve(&nodes, literal);
+            let kind = match test {
+                Test::Differs(id, value) => {
+                    let other = if self.model.graph.node(id).ty == Type::Integer {
+                        self.push_integer(NodeKind::Integer(value))
+                    } else {
+                        self.real(f64::from(value))
+                    };
+                    NodeKind::Binary(BinaryOp::NotEqual, id, other)
+                }
+                Test::And(a, b) => NodeKind::Binary(BinaryOp::LogicalAnd, bit(a), bit(b)),
+                Test::Or(a, b) => NodeKind::Binary(BinaryOp::LogicalOr, bit(a), bit(b)),
+                Test::Select(c, a, b) => NodeKind::Select {
+                    condition: c,
+                    then: bit(a),
+                    otherwise: bit(b),
+                },
+                Test::SimparamAbsent(name) => NodeKind::SimparamAbsent { name },
+            };
+            nodes.push(self.push_integer(kind));
+        }
+        active.resolve(&nodes, literal)
+    }
+
     /// The derivative of `own = x ** y`, by the convention of this module.
     fn power(&mut self, x: NodeId, y: NodeId, own: NodeId) -> Option<NodeId> {
         let (dx, dy) = (self.d(x), self.d(y));
-        let in_base = match (self.literal(y), dx) {
+        let in_base = match (self.model.graph.numeric_literal(y), dx) {
             // x ** 0 is one for every x, so it has no derivative in x.
             (Some(0.0), _) | (_, None) => None,
             (Some(_), Some(dx)) => Some(self.in_base(x, y, dx)),
@@ -320,31 +350,34 @@ impl Builder<'_> {
             }
         };
         let in_exponent = dy.map(|dy| {
-            // At a zero base, drop the logarithmic term if the power is
-            // constant in the exponent or the zero exponent has zero
-            // slope. Keep the formula at positive bases so a stationary
-            // exponent can still contribute to higher derivatives.
             let zero = self.real(0.0);
             let zero_base = self.comparison(BinaryOp::Equal, x, zero);
             let positive_exponent = self.comparison(BinaryOp::Greater, y, zero);
-            let zero_exponent = self.comparison(BinaryOp::Equal, y, zero);
-            let zero_slope = self.comparison(BinaryOp::Equal, dy, zero);
-            let fixed_zero = self.push_integer(NodeKind::Binary(
+            let vanishes = self.push_integer(NodeKind::Binary(
                 BinaryOp::LogicalAnd,
-                zero_exponent,
-                zero_slope,
-            ));
-            let inactive = self.push_integer(NodeKind::Binary(
-                BinaryOp::LogicalOr,
+                zero_base,
                 positive_exponent,
-                fixed_zero,
             ));
-            let skip =
-                self.push_integer(NodeKind::Binary(BinaryOp::LogicalAnd, zero_base, inactive));
+            let active = self.exponent_activity(y, Some(self.net));
+            // At a regular base keep mixed derivatives: in d(a*b)/da the
+            // coefficient b can be zero at this bias yet vary along b.
+            // Only an instance-fixed guard can discard the term everywhere.
+            let active = if self.model.graph.node(active).constant {
+                active
+            } else {
+                let any_voltage = self.exponent_activity(y, None);
+                let positive_base = self.comparison(BinaryOp::Greater, x, zero);
+                self.push_integer(NodeKind::Select {
+                    condition: positive_base,
+                    then: any_voltage,
+                    otherwise: active,
+                })
+            };
             let logarithm = self.function(Function::Ln, vec![x]);
             let formula = self.binary(BinaryOp::Multiply, own, logarithm);
             let formula = self.binary(BinaryOp::Multiply, formula, dy);
-            self.select(skip, zero, formula)
+            let varying = self.select(vanishes, zero, formula);
+            self.select(active, varying, zero)
         });
         self.sum(in_base, in_exponent)
     }
@@ -561,16 +594,7 @@ fn differentiate(
         }
         NodeKind::Binary(BinaryOp::Add, a, c) => b.sum(b.d(*a), b.d(*c)),
         NodeKind::Binary(BinaryOp::Subtract, a, c) => b.difference(b.d(*a), b.d(*c)),
-        NodeKind::Binary(BinaryOp::Multiply, a, c) => match (b.d(*a), b.d(*c)) {
-            (None, None) => None,
-            (Some(only), None) => Some(b.binary(BinaryOp::Multiply, only, *c)),
-            (None, Some(only)) => Some(b.binary(BinaryOp::Multiply, only, *a)),
-            (Some(da), Some(dc)) => {
-                let in_a = b.binary(BinaryOp::Multiply, da, *c);
-                let in_c = b.binary(BinaryOp::Multiply, dc, *a);
-                Some(b.binary(BinaryOp::Add, in_a, in_c))
-            }
-        },
+        NodeKind::Binary(BinaryOp::Multiply, a, c) => b.product(*a, *c),
         NodeKind::Binary(BinaryOp::Divide, a, c) => match (b.d(*a), b.d(*c)) {
             (None, None) => None,
             (Some(only), None) => Some(b.binary(BinaryOp::Divide, only, *c)),

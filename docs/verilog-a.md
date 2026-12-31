@@ -2081,10 +2081,21 @@ below is the crate's own except where it cites the LRM.
   is 0 for `pow(0, 2.0)` and 1 for `pow(0, 1.0)`.
   At `(0, 0)` both `pow` and real `**` have base partial zero because
   a fixed zero exponent gives 1 for every base. The exponent partial is
-  undefined. For a current `pow(0, V)`, ngspice measures 1 A at 0 V
-  and 0 A at 1 nV, and reports a small-signal slope of 0 S at 0 V.
-  Because the value jumps, capsaicin reports `NonFiniteDerivative` and
-  the generated lane is nonfinite when the exponent has nonzero slope.
+  undefined. In separate one-device probes with ngspice 47 and
+  openvaf-r v24.0.2mob, `pow(b, V(p,n))` with real parameter `b = 0`
+  gives 1 A at 0 V and 0 A at 1 nV. Literal `pow(0.0, V(p,n))`
+  gives 0 A at both biases. Both probes give 0 S at 0 V.
+  Capsaicin uses the same power value for either spelling. If the
+  exponent varies with the probe, the value jumps at zero and the
+  Jacobian reports `NonFiniteDerivative`, even for the stationary
+  exponent `v*v`, where `v = V(p,n)`. The dependence check follows
+  the selected expression and treats a loop that reads the probe
+  conservatively. A zero parameter multiplying the exponent makes it
+  fixed for that instance. For example, `pow(b, k*sqrt(abs(v)))` with
+  `b = k = 0` gives 1 A and 0 S, including at 0 V. The complete
+  product `v * pow(0.0, v*v)` has a removable singularity. At zero
+  bias its current and conductance are both zero, as in the literal-base
+  oracle deck.
   The product and quotient rules,
   `atan`, `atan2` and `hypot` use a common binary scale for sums of products
   and recover the rounding error of one product with a fused multiply-add.
@@ -2160,7 +2171,7 @@ below is the crate's own except where it cites the LRM.
   `y * x ** (y - 1)` in `x` and `x ** y * ln(x)` in `y`, each under a
   `Select` that gives zero where the term vanishes. The base term is
   zero at `y == 0`. At `x == 0`, the exponent term is zero for `y > 0`
-  or when both `y` and its slope with respect to the probe are zero.
+  or when the bound exponent is independent of the probe.
   `ddt(x)` has derivative `ddt(dx/da)`, so `ddx(ddt(q), V(a))` is a flow
   whose charge is `dq/dV(a)`. The forward mode refuses it as it refuses
   any `ddt`. The real remainder has no derivative here. A `%` over reals

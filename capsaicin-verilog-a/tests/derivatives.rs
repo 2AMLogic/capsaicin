@@ -2190,6 +2190,52 @@ fn ddx_of_power_uses_the_bound_exponent_slope_at_zero_base() {
 }
 
 #[test]
+fn a_bound_zero_gain_drops_the_singular_exponent_derivative() {
+    for (expression, current) in [
+        ("pow(b, k * sqrt(abs(V(p,n))))", 1.0),
+        ("ddx(pow(b, k * sqrt(abs(V(p,n)))), V(p))", 0.0),
+    ] {
+        let mut model = module(&format!(
+            "parameter real b = 0, k = 0; analog I(p,n) <+ {expression};"
+        ));
+        for voltage in [-1e-9, 0.0, 1e-9] {
+            let jacobian = jacobian_at(&mut model, &[voltage], 300.0);
+            assert_eq!(jacobian.point.flows[0], Some(Value::Real(current)));
+            assert_eq!(jacobian.flows[0].as_ref().unwrap().resistive, [0.0]);
+        }
+    }
+}
+
+#[test]
+fn a_zero_base_power_of_a_square_carries_no_current_through_its_zero() {
+    for expression in [
+        "v * pow(0.0, v*v)",
+        "ddx(v * pow(0.0, v*v), V(p))",
+        "(0.0 ** pow(v, 2)) * v",
+        "ddx((0.0 ** (v ** 2)) * v, V(p))",
+    ] {
+        let mut model = module(&format!(
+            "real v; analog begin v = V(p,n); I(p,n) <+ {expression}; end"
+        ));
+        for voltage in [-1e-9, 0.0, 1e-9] {
+            let jacobian = jacobian_at(&mut model, &[voltage], 300.0);
+            assert_eq!(jacobian.point.flows[0], Some(Value::Real(0.0)));
+            assert_eq!(jacobian.flows[0].as_ref().unwrap().resistive, [0.0]);
+        }
+    }
+}
+
+#[test]
+fn a_nonzero_bound_base_keeps_the_product_rule_at_zero() {
+    let mut model = module(
+        "parameter real b = 2; real v; analog begin v = V(p,n); I(p,n) <+ v * pow(b,v*v); end",
+    );
+    let j = jacobian_at(&mut model, &[0.0], 300.0);
+    assert_eq!(j.point.flows[0], Some(Value::Real(0.0)));
+    assert_eq!(j.flows[0].as_ref().unwrap().resistive, [1.0]);
+}
+
+#[test]
 fn ddx_of_power_keeps_the_curvature_of_a_stationary_exponent() {
     let mut model = module("analog I(p,n) <+ ddx(pow(2.0, V(p,n) * V(p,n)), V(p));");
     let jacobian = jacobian_at(&mut model, &[0.0], 300.0);
@@ -2198,6 +2244,14 @@ fn ddx_of_power_keeps_the_curvature_of_a_stationary_exponent() {
         jacobian.flows[0].as_ref().unwrap().resistive[0],
         2.0 * std::f64::consts::LN_2,
     );
+}
+
+#[test]
+fn a_zero_coefficient_on_another_net_keeps_the_mixed_derivative() {
+    let mut model = four_nets("analog I(a,c) <+ ddx(pow(2.0, V(p,n) * V(a,c)), V(p));");
+    let j = jacobian_at(&mut model, &[0.0, 0.0], 300.0);
+    let a = model.net("a").unwrap();
+    near(j.conductance[a][a], std::f64::consts::LN_2);
 }
 
 /// The conventions of the forward mode at a singular point hold for the

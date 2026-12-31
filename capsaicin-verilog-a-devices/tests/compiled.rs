@@ -132,6 +132,7 @@ fn execute_freshly_emitted_devices() {
         ("product", "product"),
         ("powerlaw", "powerlaw"),
         ("zero_power", "zero_power"),
+        ("power_at_origin", "power_at_origin"),
         ("zero_power_ddx", "zero_power_ddx"),
         ("logarithm", "logarithm"),
         ("bypass", "bypass"),

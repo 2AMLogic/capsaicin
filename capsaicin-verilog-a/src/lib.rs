@@ -171,6 +171,7 @@
 //! derivatives and the diagnostics of each are documented in
 //! `docs/verilog-a.md`.
 
+mod activity;
 pub mod ast;
 pub mod config;
 pub mod derivative;

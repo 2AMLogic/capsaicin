@@ -101,7 +101,7 @@
 //!
 //! [`EmitError::Split`]: EmitError::Split
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 use std::collections::HashMap;
 
@@ -1351,6 +1351,45 @@ impl Emitter<'_> {
         kept
     }
 
+    /// Rust for the exponent's dependence on this net after binding.
+    fn exponent_activity(&self, y: NodeId, net: usize) -> Option<String> {
+        use crate::activity::{Activity, Bit, Test};
+        let (plan, active) = Activity::exponent(&self.model.graph, y, |input| match input {
+            Input::Voltage(i) => {
+                let v = &self.model.voltages[i];
+                v.plus == net || v.minus == Some(net)
+            }
+            Input::Flow(i) => self.model.nets.len() + i == net,
+            _ => false,
+        });
+        let name = |bit| match bit {
+            Bit::Constant(b) => b.to_string(),
+            Bit::Test(i) => format!("a{i}"),
+        };
+        if let Bit::Constant(b) = active {
+            return b.then(|| "true".to_string());
+        }
+        let nonzero = |id| format!("{id} != {}", zero_of(self.model.graph.node(id).ty));
+        let mut code = String::from("{ ");
+        for (i, test) in plan.tests.iter().enumerate() {
+            let expr = match *test {
+                Test::Differs(id, value) => format!("f64::from({id}) != {value}.0"),
+                Test::And(a, b) => format!("{} && {}", name(a), name(b)),
+                Test::Or(a, b) => format!("{} || {}", name(a), name(b)),
+                Test::Select(c, a, b) => {
+                    format!("if {} {{ {} }} else {{ {} }}", nonzero(c), name(a), name(b))
+                }
+                Test::SimparamAbsent(ref name) => format!(
+                    "!support::has_simparameter(&self.simparams, {})",
+                    self.simparam_name(name, Context::Evaluate)
+                ),
+            };
+            write!(code, "let a{i} = {expr}; ").unwrap();
+        }
+        write!(code, "{} }}", name(active)).unwrap();
+        Some(code)
+    }
+
     /// The derivative of `id` with respect to the potential of `net`, by the
     /// rules of the derivative stage in plain arithmetic: `None` where it is
     /// zero by construction. `slopes` holds the derivatives found so far.
@@ -1386,6 +1425,17 @@ impl Emitter<'_> {
         };
         let zero = |slope: Option<String>| slope.unwrap_or_else(|| "0.0".to_owned());
         let node = self.model.graph.node(id);
+        let power = |a, b, da: Option<String>, db: Option<String>| {
+            let (x, y, result) = (real(a), real(b), value(id));
+            match self.exponent_activity(b, net) {
+                None => da.map(|da| format!("support::power_slope({x}, {y}, {result}, {da}, 0.0)")),
+                Some(active) => Some(format!(
+                    "support::bound_power_slope({x}, {y}, {result}, {}, {}, {active})",
+                    zero(da),
+                    zero(db)
+                )),
+            }
+        };
         let text = match &node.kind {
             NodeKind::Input(Input::Voltage(k)) => {
                 let voltage = &self.model.voltages[*k];
@@ -1427,7 +1477,16 @@ impl Emitter<'_> {
                     value(*a),
                     value(*b)
                 )),
-            },
+            }
+            .map(|slope| {
+                if let Some((base, factor)) =
+                    crate::diff::removable_power_product(&self.model.graph, *a, *b)
+                {
+                    format!("if {base} == 0.0 && {factor} == 0.0 {{ 0.0 }} else {{ {slope} }}")
+                } else {
+                    slope
+                }
+            }),
             NodeKind::Binary(BinaryOp::Divide, a, b) => match d(*b) {
                 None => over(d(*a), value(*b)),
                 Some(db) => Some(format!(
@@ -1437,14 +1496,7 @@ impl Emitter<'_> {
                     zero(d(*a))
                 )),
             },
-            NodeKind::Binary(BinaryOp::Power, a, b) => Some(format!(
-                "support::power_slope({}, {}, {}, {}, {})",
-                real(*a),
-                real(*b),
-                value(id),
-                zero(d(*a)),
-                zero(d(*b))
-            )),
+            NodeKind::Binary(BinaryOp::Power, a, b) => power(*a, *b, d(*a), d(*b)),
             NodeKind::Binary(..) => None,
             NodeKind::Call(function, args) => {
                 let x = real(args[0]);
@@ -1479,18 +1531,7 @@ impl Emitter<'_> {
                             varies,
                         )
                     }
-                    Function::Pow => {
-                        let (y, dy) = (y(), dy());
-                        let varies = dx.is_some() || dy.is_some();
-                        either(
-                            format!(
-                                "support::power_slope({x}, {y}, {own}, {}, {})",
-                                zero(dx),
-                                zero(dy)
-                            ),
-                            varies,
-                        )
-                    }
+                    Function::Pow => power(args[0], args[1], dx, dy()),
                     Function::Sin => term(dx, format!("{x}.cos()")),
                     Function::Cos => term(dx, format!("-{x}.sin()")),
                     Function::Tan => term(dx, format!("1.0 + {own} * {own}")),

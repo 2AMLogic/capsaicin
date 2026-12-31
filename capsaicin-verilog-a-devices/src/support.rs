@@ -25,6 +25,16 @@ pub use capsaicin_verilog_a::{
     graph::{Domain, Simparam},
 };
 
+/// A stationary exponent can still cross the discontinuity at (0, 0).
+/// A fixed exponent contributes no tangent even when a subterm is singular.
+pub fn bound_power_slope(x: f64, y: f64, own: f64, dx: f64, dy: f64, exponent_varies: bool) -> f64 {
+    if x == 0.0 && y == 0.0 && exponent_varies {
+        f64::NAN
+    } else {
+        power_slope(x, y, own, dx, if exponent_varies { dy } else { 0.0 })
+    }
+}
+
 /// Mark an invalid operating point for Newton, retaining any infinities
 /// already produced by an overflowing branch.
 pub fn invalidate_lane(out: &mut capsaicin::newton::Linearized, lane: usize) {
