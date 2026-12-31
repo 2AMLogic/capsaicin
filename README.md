@@ -15,9 +15,11 @@ integrates linear circuits in time with trapezoidal or Gear-2 steps
 (`capsaicin::transient`), checked against the same oracle. The Gummel-Poon
 bipolar transistor (`capsaicin::bjt`, [`docs/bjt.md`](docs/bjt.md)) is a
 device block checked against ngspice in DC, AC and transient.
-BSIM4 devices solve DC
-operating points as a block (`capsaicin::bsim4::MosfetBlock`, without
-charges). The BSIM4 DC core (`capsaicin::bsim4`) checks threshold voltage, drain
+BSIM4 devices are a block
+(`capsaicin::bsim4::MosfetBlock`) in DC, AC and transient: an inverter, a
+ring oscillator and a two-stage op-amp on sky130 and gf180mcu
+[match ngspice](docs/bsim4.md#circuits-against-the-oracle), built by the
+test from their decks, as the netlist parser does not yet read MOSFETs. The BSIM4 DC core (`capsaicin::bsim4`) checks threshold voltage, drain
 current and conductances for supported n- and p-channel configurations
 against ngspice on the committed decks. Its coverage and remaining gaps
 are tracked in [the BSIM4 feature table](docs/bsim4.md#the-dc-core-feature-set-and-status).

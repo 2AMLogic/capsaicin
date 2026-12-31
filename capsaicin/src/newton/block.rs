@@ -738,6 +738,16 @@ pub trait Block {
     ) {
     }
 
+    /// Whether a capacitance of the block can jump as its voltage moves,
+    /// the charge staying continuous.
+    ///
+    /// The current of a voltage source then jumps with it at any step
+    /// length, so the transient step control of a circuit that holds such a
+    /// block does not weigh the currents of voltage sources.
+    fn capacitance_may_jump(&self) -> bool {
+        false
+    }
+
     /// Whether the instances carry a charge, which
     /// [`evaluate_charge`](Self::evaluate_charge) then writes. `false` by
     /// default, for a block that is resistive only.

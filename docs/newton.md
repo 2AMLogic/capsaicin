@@ -118,10 +118,12 @@ both junctions rewrite the bulk on either polarity and are limited
 together, and on a p-channel card the *highest* request wins. One block
 holds both polarities.
 
-**It has no charges.** It reports NaN for them, so an AC or transient
-analysis of a circuit that holds it fails instead of answering without the
-device's capacitances. The charges of [`bsim4.md`](bsim4.md) are not yet
-stamped.
+**Charges.** `evaluate_charge` writes the intrinsic charges of chapter 7,
+the overlap and fringing charges and the two junction depletion charges of
+[`bsim4.md`](bsim4.md#circuits-against-the-oracle), with their derivatives,
+at the intrinsic bias. A lane with `capmod` other than 2 or a gate
+resistance network reports NaN charges, so an AC or transient analysis of a
+circuit that holds it fails.
 
 **Against the oracle** (`capsaicin/tests/newton_bsim4_oracle.rs`, decks and
 expected files under `capsaicin/tests/newton_bsim4_decks/`). The test reads

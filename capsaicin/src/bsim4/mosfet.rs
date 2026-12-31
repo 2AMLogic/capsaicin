@@ -35,7 +35,7 @@ impl std::fmt::Display for SetupError {
 
 impl std::error::Error for SetupError {}
 
-/// BSIM4 instances evaluated together in a DC operating point.
+/// BSIM4 instances evaluated together in the circuit analyses.
 ///
 /// The block has six terminals: the drain, gate, source and bulk ports and,
 /// after them, the nodes between the drain and source resistances and the
@@ -50,9 +50,16 @@ impl std::error::Error for SetupError {}
 /// with a substrate network they approximate those at the ports, which
 /// affects the path of the iteration and not its solution.
 ///
-/// **The block has no charges.** It reports NaN for them, so that an AC or
-/// transient analysis of a circuit that holds it fails instead of answering
-/// without the device's capacitances.
+/// The charges are the intrinsic ones of [`Dc::terminal_charges`], those of
+/// [`Dc::overlap_charges`] and those of [`Dc::junction_charges`], at the
+/// intrinsic bias. With a substrate network the junction charges are taken
+/// between the channel nodes and the bulk port: the network's resistances
+/// are not in series with them. A lane whose charge model is not covered
+/// (`capmod` other than 2 or a gate
+/// resistance network) reports NaN charges, so that an AC or transient
+/// analysis of a circuit that holds it fails instead of answering without
+/// them. The non-quasi-static selectors are not card parameters here: the
+/// charges are quasi-static.
 ///
 /// A bias the evaluator refuses gives NaN currents, which the iteration
 /// reports as not finite.
@@ -182,6 +189,71 @@ impl MosfetBlock {
         nodes.push(inner(drain, ports[DRAIN], "drain"));
         nodes.push(inner(source, ports[SOURCE], "source"));
         nodes
+    }
+}
+
+impl MosfetBlock {
+    /// Writes the charges and capacitances of `lane` at the terminal
+    /// voltages `v`: the intrinsic charges of chapter 7, the gate overlap and
+    /// fringing charges and the two junction depletion charges, all at the
+    /// intrinsic bias.
+    fn stamp_charge(
+        &self,
+        lane: usize,
+        v: [f64; TERMINALS],
+        out: &mut Charges,
+    ) -> Result<(), Unsupported> {
+        let (dc, instance) = self.devices.device(lane)?;
+        if dc.params.capmod != 2 {
+            return Err(Unsupported("a capacitance model other than capmod = 2"));
+        }
+        // Its equations are not here, and it changes the waveforms.
+        if dc.params.rgatemod != 0 {
+            return Err(Unsupported("the charges behind a gate resistance network"));
+        }
+        let source = v[INNER_SOURCE];
+        let at = dc.intrinsic_biases(
+            instance,
+            v[INNER_DRAIN] - source,
+            v[GATE] - source,
+            v[BULK] - source,
+        )?;
+        let intrinsic = dc.charges_n(instance, at.vds, at.vgs, at.vbs)?;
+        let overlap = dc.overlap_n(instance, at.vds, at.vgs, at.vbs)?;
+        let junctions = dc.scaled_junction_charges(instance, at.junctions)?;
+
+        // The order of `TerminalCharges`: drain, gate, source, body.
+        const NODES: [usize; 4] = [INNER_DRAIN, GATE, INNER_SOURCE, BULK];
+        let mut charge = [0.0; TERMINALS];
+        let mut capacitance = [[0.0; TERMINALS]; TERMINALS];
+        for part in [intrinsic, overlap] {
+            for (i, &row) in NODES.iter().enumerate() {
+                charge[row] += part.charge[i];
+                for (j, &column) in NODES.iter().enumerate() {
+                    capacitance[row][column] += part.capacitance[i][j];
+                }
+            }
+        }
+        for (node, junction) in [INNER_SOURCE, INNER_DRAIN].into_iter().zip(junctions) {
+            let q = dc.sign() * junction.charge;
+            charge[BULK] += q;
+            charge[node] -= q;
+            for (row, column, sign) in [
+                (BULK, BULK, 1.0),
+                (BULK, node, -1.0),
+                (node, BULK, -1.0),
+                (node, node, 1.0),
+            ] {
+                capacitance[row][column] += sign * junction.capacitance;
+            }
+        }
+        for (row, (q, slopes)) in charge.into_iter().zip(capacitance).enumerate() {
+            out.set_charge(row, lane, q);
+            for (column, slope) in slopes.into_iter().enumerate() {
+                out.set_capacitance(row, column, lane, slope);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -399,12 +471,22 @@ impl newton::Block for MosfetBlock {
         true
     }
 
-    fn evaluate_charge(&self, _v: &[f64], out: &mut Charges) {
+    /// The junction capacitance of a card with a negative component jumps at
+    /// zero bias (`docs/bsim4.md`), as sky130's does.
+    fn capacitance_may_jump(&self) -> bool {
+        true
+    }
+
+    fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {
         out.clear();
-        for lane in 0..out.lanes() {
-            for terminal in 0..TERMINALS {
-                out.set_charge(terminal, lane, f64::NAN);
-                out.set_capacitance(terminal, terminal, lane, f64::NAN);
+        let lanes = out.lanes();
+        for lane in 0..lanes {
+            let at: [f64; TERMINALS] = std::array::from_fn(|t| v[t * lanes + lane]);
+            if self.stamp_charge(lane, at, out).is_err() {
+                for terminal in 0..TERMINALS {
+                    out.set_charge(terminal, lane, f64::NAN);
+                    out.set_capacitance(terminal, terminal, lane, f64::NAN);
+                }
             }
         }
     }

@@ -8,13 +8,22 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- `capsaicin::bsim4::MosfetBlock` carries the intrinsic, overlap and
+  junction charges of BSIM4, so AC and transient analyses run on circuits
+  with MOSFETs. An inverter, a ring oscillator and a two-stage op-amp on
+  sky130 and gf180mcu match ngspice-47 on committed decks in operating point,
+  DC transfer and transient (#124).
+- `capsaicin::newton::Block::capacitance_may_jump` is a new method, false by
+  default. In a transient analysis of a circuit with a block that answers
+  true, as `MosfetBlock` does, the step control does not weigh the currents
+  of voltage sources: a junction capacitance that jumps at zero bias made
+  them jump at any step length and ended the run with `StepTooSmall` (#124).
 - `capsaicin_modelcard::Asap7Corner` reads the 24 ASAP7 r1p7 FinFET
   cards. The BSIM-CMG oracle check binds each card and compares the four
   signed terminal currents of both TT RVT devices with ngspice (#675).
 - `capsaicin::bsim4::MosfetBlock` solves DC operating points of circuits
   with BSIM4 devices, with internal nodes for the drain and source
-  resistances, and matches ngspice-47 on committed circuit decks. It has no
-  charges yet, so AC and transient analyses of such a circuit fail (#123).
+  resistances, and matches ngspice-47 on committed circuit decks (#123).
 - `capsaicin::newton::Limiter::PolarJunction` limits the bulk junctions of
   p-channel devices as those of n-channel ones. It is a new variant of a
   public enum (#123).

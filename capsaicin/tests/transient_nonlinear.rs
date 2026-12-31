@@ -1834,3 +1834,84 @@ fn a_huge_conductance_still_converges_at_an_exact_solution() {
     point.block(&block, &[0]).unwrap();
     point.solve().unwrap();
 }
+
+/// A capacitance that steps from 1 pF to 2 pF at 1 V, as a junction's steps
+/// at zero bias: the charge is continuous and its derivative is not.
+struct Stepped;
+
+impl Block for Stepped {
+    fn terminals(&self) -> usize {
+        2
+    }
+
+    fn evaluate(&self, _v: &[f64], _gmin: f64, out: &mut Linearized) {
+        out.clear();
+    }
+
+    fn has_charge(&self) -> bool {
+        true
+    }
+
+    fn capacitance_may_jump(&self) -> bool {
+        true
+    }
+
+    fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {
+        let lanes = out.lanes();
+        for lane in 0..lanes {
+            let voltage = v[lane] - v[lanes + lane];
+            let c = if voltage < 1.0 { 1e-12 } else { 2e-12 };
+            let charge = c * voltage - if voltage < 1.0 { 0.0 } else { 1e-12 };
+            for (row, column, sign) in [(0, 0, 1.0), (0, 1, -1.0), (1, 0, -1.0), (1, 1, 1.0)] {
+                out.set_capacitance(row, column, lane, sign * c);
+            }
+            out.set_charge(0, lane, charge);
+            out.set_charge(1, lane, -charge);
+        }
+    }
+}
+
+/// A ramp across a block whose capacitance steps: the current of the source
+/// steps with it, however short the time step, so a step control that
+/// weighs that current against its prediction never gets past the point.
+#[test]
+fn a_capacitance_step_across_a_source_does_not_stall_the_step_control() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 0.0)
+        .nonlinear("c1", ["in", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    // 1 V/us, so the capacitance steps at 1 us.
+    let ramp = Waveform::pulse(
+        0.0,
+        2.0,
+        Some(0.0),
+        Some(2e-6),
+        Some(1e-6),
+        Some(1e-6),
+        Some(10e-6),
+        1e-8,
+        2e-6,
+    )
+    .unwrap();
+    let sources = Sources::new([("v1", ramp)]);
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut tran = Tran::new(1e-8, 2e-6);
+        tran.method = method;
+        let blocks: [(&dyn Block, &[usize]); 1] = [(&Stepped, &[0])];
+        let result =
+            TransientAnalysis::with_blocks(&assembly, tran, &sources, &Default::default(), &blocks)
+                .unwrap()
+                .run()
+                .unwrap();
+        let current = result.signal("i(v1)").unwrap();
+        // The charge the source delivered: 1 pC below the step, 2 pC above.
+        let delivered: f64 = result
+            .times()
+            .windows(2)
+            .zip(current.windows(2))
+            .map(|(t, i)| -0.5 * (t[1] - t[0]) * (i[0] + i[1]))
+            .sum();
+        assert!((delivered - 3e-12).abs() < 3e-14, "{method:?}: {delivered}");
+    }
+}

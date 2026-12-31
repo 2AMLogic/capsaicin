@@ -234,7 +234,8 @@ system of half the length, and subtract the first response from the
 second: the proportional part cancels. In the predictor's history, add
 this change to the current solved at the corner. The published point retains its
 solved value, and the error norm checks every unknown on subsequent
-predicted steps.
+predicted steps, except the voltage-source currents where a
+[device block](#circuits-with-device-blocks) says its capacitance may jump.
 
 With trapezoidal integration, the current of a capacitor directly across a
 source can alternate from step to step. The error estimate then cuts the
@@ -378,8 +379,20 @@ available for a retry. The staging buffers are allocated once per run.
 
 **Error control.** With a predictor, the controller weighs the correction
 of every unknown, including each block node, and separately the first-order
-error of the [excess-phase states](bjt.md#excess-phase). At startup and after a
-restart it compares a backward Euler step with two half steps. The norm
+error of the [excess-phase states](bjt.md#excess-phase). One case leaves
+unknowns out. A block whose capacitance can jump while its charge stays
+continuous (`Block::capacitance_may_jump`, as `MosfetBlock` answers for the
+BSIM4 junction capacitance at zero bias,
+[`bsim4.md`](bsim4.md#the-source-and-drain-junction-capacitances-ngspice-47-2026-12-29))
+makes the currents of voltage sources jump at any step length. In a circuit
+with such a block, the currents of independent and controlled voltage
+sources are not weighed: they are algebraic, with no history of their own,
+and weighing them cuts the step to the floor of the time where a drain
+crosses its supply (`tests/transient_nonlinear.rs`). The states of the
+circuit still bound the step. A source current there keeps the alternation
+the trapezoidal rule leaves in it; its integral does not alternate.
+
+At startup and after a restart the controller compares a backward Euler step with two half steps. The norm
 includes the built-in capacitor voltages and inductor currents, the
 terminal charges that enter the circuit equations and the
 [excess-phase states](bjt.md#excess-phase). For a block charge

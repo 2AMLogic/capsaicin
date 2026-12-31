@@ -662,6 +662,10 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     /// Which unknowns are flows of a block, weighed and predicted as the
     /// currents of voltage sources are.
     flows: Vec<bool>,
+    /// Which unknowns the predictor correction of [`Self::error`] leaves
+    /// out: the currents of voltage sources where a block's capacitance may
+    /// jump.
+    unweighed: Vec<bool>,
     /// The right-hand side of the Newton update, `b - J x`.
     newton_rhs: Vec<f64>,
     /// The update of one Newton iteration.
@@ -868,6 +872,15 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         for group in &groups {
             group.placed.mark_flows(&mut flows);
         }
+        // Where a device capacitance jumps, the current of a source jumps
+        // with it at any step length: no cut of the step can meet a test on
+        // it.
+        let mut unweighed = vec![false; assembly.dimension()];
+        if blocks.iter().any(|(block, _)| block.capacitance_may_jump()) {
+            for branch in voltage_source_unknowns(assembly) {
+                unweighed[branch] = true;
+            }
+        }
         if placed.iter().any(Option::is_none) {
             let unplaced = placed
                 .iter()
@@ -935,6 +948,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             groups,
             integrals: Vec::new(),
             flows,
+            unweighed,
             newton_rhs: vec![0.0; n],
             update: vec![0.0; n],
             newton_options,
@@ -1838,7 +1852,12 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         let mut sum = 0.0;
         let mut largest = 0.0;
         let mut worst = None;
+        let mut count = 0_usize;
         for i in 0..self.solved.len() {
+            if self.unweighed[i] {
+                continue;
+            }
+            count += 1;
             let weight =
                 if let Some(&(_, tolerance)) = self.integrals.iter().find(|&&(at, _)| at == i) {
                     self.tran.reltol * self.state.x[i].abs() + h * tolerance
@@ -1857,8 +1876,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 worst = Some(i);
             }
         }
-        let count = self.solved.len().max(1) as f64;
-        (factor * (sum / count).sqrt(), worst)
+        (factor * (sum / count.max(1) as f64).sqrt(), worst)
     }
 
     fn worst_name(&self, index: Option<usize>) -> String {

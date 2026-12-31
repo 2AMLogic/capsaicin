@@ -438,13 +438,13 @@ use capsaicin::bsim4::{
     Block, Dc, Field, Instance, OperatingPoint, Outputs, Params, Polarity, Release,
     TerminalCharges, Unsupported,
 };
-use capsaicin_modelcard::{
-    BinRule, Instance as Call, Library, LibraryBuilder, ResolvedInstance, SeriesResistance,
-};
+use capsaicin_modelcard::{BinRule, Instance as Call, Library, LibraryBuilder, SeriesResistance};
 use capsaicin_netlist::parse_signed_number;
 
 mod bsim4_grid;
 mod bsim4_port;
+mod pdk_card;
+use pdk_card::{resolved, Series};
 
 fn decks_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/bsim4_decks")
@@ -854,8 +854,6 @@ fn require_pdk() -> bool {
     std::env::var_os("CAPSAICIN_BSIM4_REQUIRE_PDK").is_some_and(|value| !value.is_empty())
 }
 
-type Series = [Option<SeriesResistance>; 4];
-
 /// One MOSFET of a device of the deck, as the oracle resolves it: the
 /// `.model` of an `m` line, or the bin and the evaluated card of a call of
 /// a wrapper. A line may hold more than one: a cell that puts two wrappers
@@ -1028,66 +1026,6 @@ fn resolve_call(
         .resolve(call)
         .unwrap_or_else(|e| panic!("{deck_name}: {name}: {e}"));
     resolved(deck_name, name, temp, fet)
-}
-
-/// The DC core's card and instance of one MOSFET the reader resolved.
-fn resolved(
-    deck_name: &str,
-    name: &str,
-    temp: f64,
-    fet: ResolvedInstance,
-) -> (Params, Polarity, Instance, String, Series) {
-    assert_eq!(fet.level, Some(54.0), "{deck_name}: level");
-    assert!(!fet.statistical, "{deck_name}: {name} is statistical");
-    let polarity = match fet.kind.as_str() {
-        "nmos" => Polarity::Nmos,
-        "pmos" => Polarity::Pmos,
-        other => panic!("{deck_name}: model type {other}"),
-    };
-    let mut params = Params::with_polarity(polarity);
-    // The oracle runs the 4.5.0 code for `version = 4.5` and its 4.6.5
-    // code for every release of the 4.6 line; without `version` it runs
-    // 4.8.3, a model the DC core does not build (`docs/bsim4.md`). The
-    // release is set first, so an omitted `ud` takes its default.
-    let version = fet
-        .param("version")
-        .unwrap_or_else(|| panic!("{deck_name}: the card declares no version"));
-    assert!(
-        params.set("version", version),
-        "{deck_name}: version {version} is outside the DC core"
-    );
-    // A PDK card carries the capacitance, noise, junction and tunnelling
-    // parameters too; the DC core reads what it implements and the rest
-    // does not reach the channel current.
-    for (name, value) in &fet.params {
-        if !params.set(name, *value) && *value != 0.0 {
-            if let Some(base) = name.strip_prefix(['l', 'w', 'p']) {
-                assert!(
-                    !Params::names().any(|param| param == base),
-                    "{deck_name}: unhandled geometry coefficient {name}"
-                );
-            }
-        }
-    }
-    let mut instance = Instance {
-        temp,
-        ..Instance::default()
-    };
-    for (name, value) in &fet.instance_params {
-        assert!(
-            instance.set(name, *value),
-            "{deck_name}: {name} is outside the DC core"
-        );
-    }
-    instance.w = fet.w;
-    instance.l = fet.l;
-    (
-        params,
-        polarity,
-        instance,
-        fet.ngspice_name(name),
-        fet.series,
-    )
 }
 
 fn expected_text(path: &Path) -> String {

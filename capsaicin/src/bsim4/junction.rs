@@ -333,10 +333,19 @@ impl Dc {
     ) -> Result<[JunctionCharge; 2], Unsupported> {
         let dc = self.for_current(inst)?;
         let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
+        dc.scaled_junction_charges(inst, at.junctions)
+    }
+
+    /// [`Dc::junction_charges`] on a prepared card, at the source and drain
+    /// junction voltages of the equivalent n-channel device.
+    pub(super) fn scaled_junction_charges(
+        &self,
+        inst: &Instance,
+        junctions: [f64; 2],
+    ) -> Result<[JunctionCharge; 2], Unsupported> {
         let charge = |side, v: f64| {
-            let parts = dc.depletions(inst, side)?;
             let mut total = JunctionCharge::default();
-            for part in parts {
+            for part in self.depletions(inst, side)? {
                 let one = part.at(v);
                 total.charge += inst.m * one.charge;
                 total.capacitance += inst.m * one.capacitance;
@@ -344,8 +353,8 @@ impl Dc {
             Ok::<_, Unsupported>(total)
         };
         Ok([
-            charge(Side::Source, at.junctions[0])?,
-            charge(Side::Drain, at.junctions[1])?,
+            charge(Side::Source, junctions[0])?,
+            charge(Side::Drain, junctions[1])?,
         ])
     }
 
