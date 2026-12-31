@@ -60,7 +60,8 @@ oracle, no unmeasured performance claims, and measure before optimizing.
   PDKs' cards (#120) is complete, with the exceptions that page lists.
   The charge and capacitance comparison (#121) covers all 80,145 catalogue
   tuples, the 30 single-MOSFET sky130 RF cores and the 171 RF cells wired
-  directly to their ports. RF cells with internal nodes wait for a circuit
+  directly to their ports. For RF cells with internal nodes, the intrinsic
+  comparison is still open (#121) and the port comparison waits for a circuit
   solve (#607).
 - **Sweep engine (#20), phase 1 done.** The job model
   ([`docs/sweeps.md`](docs/sweeps.md)), Monte Carlo semantics and sampling

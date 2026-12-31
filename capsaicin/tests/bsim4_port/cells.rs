@@ -5,8 +5,8 @@
 //! same row and column.
 
 use super::rf::{
-    intrinsic_oracle, judge, misses, port_names, responses, rf_network, FetOracle,
-    CONDUCTANCE_FLOOR,
+    charge_keys, intrinsic_oracle, judge, misses, port_names, responses, rf_network, FetOracle,
+    Judged, CONDUCTANCE_FLOOR,
 };
 use super::*;
 use std::collections::BTreeMap;
@@ -800,6 +800,37 @@ fn add(sum: &mut [Matrix; 4], part: &[Matrix; 4], ports: [usize; 4]) {
     }
 }
 
+/// One wrapper of a cell at a point: the cell ports its terminals are wired
+/// to, its network and the oracle's intrinsic matrices.
+struct Part {
+    ports: [usize; 4],
+    network: Network,
+    fet: FetOracle,
+}
+
+/// The whole reference calculation of a cell at a point, for a candidate
+/// whose intrinsic capacitances are `scale` times this code's.
+fn judge_cell(parts: &[Part], raw: &[Matrix; 4], scale: f64) -> Judged {
+    let none = [[[0.0; 4]; 4]; 4];
+    let mut sum = Judged {
+        ours: none,
+        printed: none,
+        change: none,
+        adjusted: none,
+    };
+    for part in parts {
+        let candidate = part.fet.candidate.map(|row| row.map(|c| scale * c));
+        let judged = judge(&part.network, candidate, &none, &part.fet.oracle);
+        add(&mut sum.ours, &judged.ours, part.ports);
+        add(&mut sum.printed, &judged.printed, part.ports);
+        add(&mut sum.change, &judged.change, part.ports);
+    }
+    sum.adjusted = std::array::from_fn(|w| {
+        std::array::from_fn(|i| std::array::from_fn(|j| raw[w][i][j] + sum.change[w][i][j]))
+    });
+    sum
+}
+
 #[test]
 fn a_pinned_sky130_rf_cell_matches_the_oracle_at_its_ports() {
     let directory = decks_dir().join("charge_ac");
@@ -838,17 +869,14 @@ fn a_pinned_sky130_rf_cell_matches_the_oracle_at_its_ports() {
         &fs::read_to_string(&charge_path).unwrap(),
         &deck,
     );
-    let charge_rows: HashMap<(String, String), f64> =
-        expected(&expected_text(&charge_path.with_extension("expected")))
-            .into_iter()
-            .map(|(m, k, v)| ((m, k), v))
-            .collect();
-    // Every observable of every copy, once.
-    assert_eq!(
-        charge_rows.len(),
-        numbers.len() * (5 * 7 + 12),
-        "{charge_name}"
-    );
+    // Every observable of every copy, once: a map would hide a second row.
+    let charge_rows = expected(&expected_text(&charge_path.with_extension("expected")));
+    let keys = charge_keys(numbers.values().copied());
+    assert_keys(charge_name, &charge_rows, keys);
+    let charge_rows: HashMap<(String, String), f64> = charge_rows
+        .into_iter()
+        .map(|(m, k, v)| ((m, k), v))
+        .collect();
     let charge = |device: &str, key: &str| -> f64 {
         *charge_rows
             .get(&(device.to_string(), key.to_string()))
@@ -891,12 +919,7 @@ fn a_pinned_sky130_rf_cell_matches_the_oracle_at_its_ports() {
         // The adjustment rule is BSIM4.5's alone.
         let release = |fet: &Resolved| fet.params.release == Release::Bsim45;
         assert!(fets.iter().all(release), "{name}: {device}");
-        let mut ours = [[[0.0; 4]; 4]; 4];
-        let mut printed = ours;
-        let mut change = ours;
-        let mut refined = ours;
-        let mut off = ours;
-        let mut disagrees = false;
+        let mut parts = Vec::new();
         for (wired, fet) in cells[cell].iter().zip(&fets) {
             let bias = wrapper_bias(wired, volts);
             let copy = format!("x{}", numbers[&point_of(wired, volts)]);
@@ -914,26 +937,35 @@ fn a_pinned_sky130_rf_cell_matches_the_oracle_at_its_ports() {
                 Network::for_grid(single, &checked, &wired.subckt, "tt", bias, internal)
                     .unwrap_or_else(|e| panic!("{name}: {device}: {e}"))
             };
-            let FetOracle {
-                candidate,
-                oracle,
-                fine,
-                disagrees: here,
-                ..
-            } = intrinsic_oracle(&network, &charge, sign, &copy, charge_name, rtol);
-            disagrees |= here;
-            let none = [[[0.0; 4]; 4]; 4];
-            let judged = judge(&network, candidate, &none, &oracle);
-            add(&mut ours, &judged.ours, wired.ports);
-            add(&mut printed, &judged.printed, wired.ports);
-            add(&mut change, &judged.change, wired.ports);
-            add(
-                &mut refined,
-                &responses(&network, fine.derivative),
-                wired.ports,
-            );
-            let perturbed = responses(&network, candidate.map(|row| row.map(|c| 1.05 * c)));
-            add(&mut off, &perturbed, wired.ports);
+            let fet = intrinsic_oracle(&network, &charge, sign, &copy, charge_name, rtol);
+            parts.push(Part {
+                ports: wired.ports,
+                network,
+                fet,
+            });
+        }
+
+        let disagrees = parts.iter().any(|part| part.fet.disagrees);
+        // Raw AC by matrix; `port_names` covers every entry it reads.
+        let mut raw = [[[0.0; 4]; 4]; 4];
+        for (which, i, j, entry) in port_names() {
+            raw[which][i][j] = value[&(device.clone(), entry)];
+        }
+        let judged = judge_cell(&parts, &raw, 1.0);
+        // The whole reference calculation again with a candidate 5 % off:
+        // no reference may move by a bit.
+        let off = judge_cell(&parts, &raw, 1.05);
+        let bits = |m: &[Matrix; 4]| m.map(|w| w.map(|row| row.map(f64::to_bits)));
+        for (suffix, a, b) in [
+            ("printed", &off.printed, &judged.printed),
+            ("adjusted", &off.adjusted, &judged.adjusted),
+        ] {
+            assert_eq!(bits(a), bits(b), "{name}: {device}: {suffix}");
+        }
+        let mut refined = [[[0.0; 4]; 4]; 4];
+        for part in &parts {
+            let fine = responses(&part.network, part.fet.fine.derivative);
+            add(&mut refined, &fine, part.ports);
         }
 
         for (which, i, j, entry) in port_names() {
@@ -943,22 +975,28 @@ fn a_pinned_sky130_rf_cell_matches_the_oracle_at_its_ports() {
                 CAPACITANCE_FLOOR
             };
             let what = format!("{name} @{device}[{entry}]");
-            let raw = value[&(device.clone(), entry.clone())];
-            let here = ours[which][i][j];
+            let raw = raw[which][i][j];
+            let here = judged.ours[which][i][j];
             if !misses(here, raw, floor, rtol, &what) {
                 continue;
             }
             // Raw AC plus the change the derivative of the oracle's charges
             // makes in place of its printed terms.
-            let change = change[which][i][j];
-            let printed = printed[which][i][j];
-            let adjusted = raw + change;
+            let change = judged.change[which][i][j];
+            let printed = judged.printed[which][i][j];
+            let adjusted = judged.adjusted[which][i][j];
+            // The reference in use is the one a perturbed candidate gets.
+            assert_eq!(
+                adjusted.to_bits(),
+                off.adjusted[which][i][j].to_bits(),
+                "{what}: the reference depends on the candidate"
+            );
             let confirmed = disagrees
                 && change != 0.0
                 && (change - (refined[which][i][j] - printed)).abs() <= 0.1 * change.abs()
                 && error(printed, raw, floor) <= rtol
                 && error(here, adjusted, floor) <= rtol
-                && error(off[which][i][j], adjusted, floor) > rtol;
+                && error(off.ours[which][i][j], adjusted, floor) > rtol;
             let line = format!("{device} {entry} raw {raw:.6e} adjusted {adjusted:.6e}");
             if report || !confirmed {
                 eprintln!("{what}: {line} printed {printed:.6e} here {here:.6e}");

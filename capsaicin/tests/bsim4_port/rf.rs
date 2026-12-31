@@ -244,6 +244,28 @@ fn charge_deck() -> Vec<String> {
     lines
 }
 
+/// Every observable of the five copies of each numbered device of a charge
+/// deck.
+pub(super) fn charge_keys(devices: impl Iterator<Item = usize>) -> Vec<(String, String)> {
+    let mut keys = Vec::new();
+    for n in devices {
+        for suffix in ["l", "m", "h", "j", "k"] {
+            let device = format!("x{n}{suffix}");
+            for kind in ["qd", "qg", "qs", "qb", "vds", "vgs", "vbs"] {
+                keys.push((device.clone(), kind.to_string()));
+            }
+            if suffix == "m" {
+                for i in ["d", "g", "b", "s"] {
+                    for j in ["d", "g", "b"] {
+                        keys.push((device.clone(), format!("c{i}{j}")));
+                    }
+                }
+            }
+        }
+    }
+    keys
+}
+
 /// The entries of the three port matrices: capacitance at each frequency and
 /// conductance at the second.
 pub(super) fn port_names() -> Vec<(usize, usize, usize, String)> {
@@ -293,7 +315,7 @@ pub(super) struct Judged {
     pub(super) ours: [Matrix; 4],
     pub(super) printed: [Matrix; 4],
     pub(super) change: [Matrix; 4],
-    adjusted: [Matrix; 4],
+    pub(super) adjusted: [Matrix; 4],
 }
 
 pub(super) fn judge(
@@ -510,27 +532,14 @@ fn a_pinned_sky130_rf_wrapper_matches_the_oracle_at_its_ports() {
         &charge_deck(),
     );
     let charge_rows = expected(&expected_text(&charge_path.with_extension("expected")));
-    let mut charge_keys = Vec::new();
     let mut ac_keys = Vec::new();
     for (n, ..) in points() {
-        for suffix in ["l", "m", "h", "j", "k"] {
-            let device = format!("x{n}{suffix}");
-            for kind in ["qd", "qg", "qs", "qb", "vds", "vgs", "vbs"] {
-                charge_keys.push((device.clone(), kind.to_string()));
-            }
-            if suffix == "m" {
-                for i in ["d", "g", "b", "s"] {
-                    for j in ["d", "g", "b"] {
-                        charge_keys.push((device.clone(), format!("c{i}{j}")));
-                    }
-                }
-            }
-        }
         for (.., entry) in port_names() {
             ac_keys.push((format!("x{n}"), entry));
         }
     }
-    assert_keys(charge_name, &charge_rows, charge_keys);
+    let keys = charge_keys(points().map(|(n, ..)| n));
+    assert_keys(charge_name, &charge_rows, keys);
     let charge = oracle_values(&charge_rows, charge_name);
     let reference = path.with_extension("expected");
     let text = expected_text(&reference);

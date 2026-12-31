@@ -1310,10 +1310,19 @@ the test `a_pinned_sky130_rf_cell`.
 only the gate is a port. In `rf_pfet_01v8_mcM04W5p00L0p15` the four
 wrappers share an internal bulk node and the bulk port is disconnected.
 Both cells need that internal circuit solved, as do `rf_nfet_20v0_nvt_aup`
-and `rf_nfet_20v0_zvt_withptap`, whose drains meet a node inside, and the
+and `rf_nfet_20v0_zvt_withptap`, whose two drains are port `D` and whose two
+gates share a node inside that no port reaches, and the
 layout check cells `rf_aura_blocking`, `rf_aura_drc_flag_check` and
 `rf_aura_lvs_drc`, built of `aF` cells.
-[#607](https://github.com/2AMLogic/capsaicin/issues/607)
+Their port comparison is deferred to
+[#607](https://github.com/2AMLogic/capsaicin/issues/607).
+
+The intrinsic comparison of these 22 subcircuits is not deferred and is not
+done: no deck takes the four charges and 16 derivatives of their wrappers at
+the internal biases ngspice solves. It needs no circuit solve here wherever
+ngspice supplies the bias, and stays open under
+[#121](https://github.com/2AMLogic/capsaicin/issues/121). This includes the
+wrapper `pfet_01v8_mvt`, whose charges no RF deck holds.
 
 The fifteen `aF` cells loaded by the library entry point put resistors and
 capacitors around a wrapper. Their port comparison needs those elements
