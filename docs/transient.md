@@ -345,7 +345,9 @@ Newton update `J dx = b - J x` from absolute voltages: the iterate starts
 at the predictor, or at the last accepted point where a step has none,
 and the block's limiters and the current check of
 [`newton.md`](newton.md), with its allowance for the rounding of a large
-companion, decide when it has settled. The residual `b - J x`
+companion, decide when it has settled. A block row with a charge also
+allows `64 eps a0 (|Q_i| + sum_j |dQ_i/dV_j V_j|)` for the rounding of its
+charge terms; its resistive terms add nothing there. The residual `b - J x`
 is formed with each capacitor, inductor, coupling and block term as a
 difference from the iterate, so a large companion of a very short step
 does not round a static current away. The accepted capacitor current is
@@ -379,12 +381,19 @@ available for a retry. The staging buffers are allocated once per run.
 **Error control.** With a predictor, the controller weighs the correction
 of every unknown, including each block node, and separately the first-order
 error of the [excess-phase states](bjt.md#excess-phase). When a branch
-current dominates a failed estimate, a source directly supplying a moving
-terminal charge gets an additional current allowance. For each such terminal
-on either end of the source, sum
+current dominates a failed estimate, a source supplying a moving charge of
+a block whose capacitance can jump (`Block::capacitance_may_jump`, true for
+a MOSFET) gets an additional current allowance. Sources tied together in
+series carry one current and are treated alike, so an ideal ammeter changes
+nothing. For each such terminal, sum
 `|dQ_i/dV_j| (vntol + reltol |V_j|) / h` over the terminal voltages.
 The sum converts the voltage tolerance into charge over the step. Other
-branches keep their usual weights.
+branches, and the charges of smooth blocks such as a diode, keep the usual
+weights.
+
+The allowance is not limited to the step at a corner: the trapezoidal rule
+carries the current's step on as an alternation. A smooth step of a MOSFET
+charge therefore also gets it when its current fails the ordinary test.
 
 `Block::capacitance_crossing` checks the accepted and trial voltages for
 a corner. In BSIM4 this includes the drain/source exchange and the

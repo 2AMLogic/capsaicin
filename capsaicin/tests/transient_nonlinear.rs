@@ -1914,6 +1914,10 @@ impl Block for Stepped {
         true
     }
 
+    fn capacitance_may_jump(&self) -> bool {
+        true
+    }
+
     fn capacitance_crossing(&self, before: &[f64], after: &[f64]) -> bool {
         let lanes = before.len() / 2;
         let below = |v: &[f64], lane: usize| v[lane] - v[lanes + lane] < 1.0;
@@ -1940,11 +1944,6 @@ impl Block for Stepped {
 /// weighs that current against its prediction never gets past the point.
 #[test]
 fn a_capacitance_step_across_a_source_does_not_stall_the_step_control() {
-    let mut circuit = Circuit::new();
-    circuit
-        .voltage_source("v1", "in", "0", 0.0)
-        .nonlinear("c1", ["in", "0"]);
-    let assembly = circuit.assemble().unwrap();
     // 1 V/us, so the capacitance steps at 1 us.
     let ramp = Waveform::pulse(
         0.0,
@@ -1959,7 +1958,18 @@ fn a_capacitance_step_across_a_source_does_not_stall_the_step_control() {
     )
     .unwrap();
     let sources = Sources::new([("v1", ramp)]);
-    for method in [Method::Trapezoidal, Method::Gear2] {
+    for (method, probe) in [Method::Trapezoidal, Method::Gear2]
+        .into_iter()
+        .flat_map(|method| [(method, false), (method, true)])
+    {
+        let mut circuit = Circuit::new();
+        circuit.voltage_source("v1", "in", "0", 0.0);
+        // An ideal ammeter in series carries the same step of current.
+        if probe {
+            circuit.voltage_source("vsense", "in", "cap", 0.0);
+        }
+        circuit.nonlinear("c1", [if probe { "cap" } else { "in" }, "0"]);
+        let assembly = circuit.assemble().unwrap();
         let mut tran = Tran::new(1e-8, 2e-6);
         tran.method = method;
         let blocks: [(&dyn Block, &[usize]); 1] = [(&Stepped, &[0])];
@@ -1976,6 +1986,74 @@ fn a_capacitance_step_across_a_source_does_not_stall_the_step_control() {
             .zip(current.windows(2))
             .map(|(t, i)| -0.5 * (t[1] - t[0]) * (i[0] + i[1]))
             .sum();
-        assert!((delivered - 3e-12).abs() < 3e-14, "{method:?}: {delivered}");
+        assert!(
+            (delivered - 3e-12).abs() < 3e-14,
+            "{method:?}, probe {probe}: {delivered}"
+        );
+    }
+}
+
+/// The ammeter in series with the capacitance itself, on a smooth
+/// waveform: a block's charge must not loosen the error control of the
+/// current that supplies it.
+#[test]
+fn a_smooth_charge_current_keeps_its_error_control() {
+    let mut circuit = Circuit::new();
+    circuit
+        .current_source("i1", "0", "out", 0.0)
+        .resistor("r1", "out", "0", 1.0)
+        .voltage_source("vsense", "out", "sense", 0.0)
+        .nonlinear("c1", ["sense", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let block = Charge { c: 1e-9, k: 0.0 };
+    let (tau, w) = (1e-9, TAU * 1e9);
+    let wt = w * tau;
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut tran = Tran::new(10e-12, 100e-9);
+        tran.tmax = Some(2e-9);
+        tran.method = method;
+        let sine = Waveform::sin(0.0, 10e-9, Some(1e9), None, None, None, tran.tstop).unwrap();
+        let sources = Sources::new([("i1", sine)]);
+        let blocks: [(&dyn Block, &[usize]); 1] = [(&block, &[0])];
+        let result =
+            TransientAnalysis::with_blocks(&assembly, tran, &sources, &Default::default(), &blocks)
+                .unwrap()
+                .run()
+                .unwrap();
+        let worst = result
+            .times()
+            .iter()
+            .zip(result.signal("i(vsense)").unwrap())
+            .map(|(&t, measured)| {
+                let resistor = 10e-9 / (1.0 + wt * wt)
+                    * ((w * t).sin() - wt * (w * t).cos() + wt * (-t / tau).exp());
+                (measured - (10e-9 * (w * t).sin() - resistor)).abs()
+            })
+            .fold(0.0, f64::max);
+        assert!(worst < 2e-10, "{method:?}: ammeter error {worst:e} A");
+    }
+}
+
+/// The transient's current test must not accept the circuit with no
+/// solution either, whether it starts from `uic` values or not.
+#[test]
+fn large_opposite_conductances_do_not_hide_a_missing_transient_solution() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "p", "0", 1.0)
+        .nonlinear("none", ["p", "p", "x", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let initial = InitialConditions {
+        nodes: vec![("p".into(), 1.0), ("x".into(), 1.0005)],
+        ..Default::default()
+    };
+    for uic in [false, true] {
+        let mut tran = Tran::new(1e-9, 10e-9);
+        tran.uic = uic;
+        let blocks: [(&dyn Block, &[usize]); 1] = [(&NoRoot, &[0])];
+        let result =
+            TransientAnalysis::with_blocks(&assembly, tran, &Sources::default(), &initial, &blocks)
+                .and_then(|mut analysis| analysis.run());
+        assert!(result.is_err(), "uic = {uic}");
     }
 }

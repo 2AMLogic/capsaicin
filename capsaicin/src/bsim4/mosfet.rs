@@ -545,6 +545,10 @@ impl newton::Block for MosfetBlock {
         true
     }
 
+    fn capacitance_may_jump(&self) -> bool {
+        true
+    }
+
     /// The intrinsic charge swaps drain and source at zero channel bias.
     /// Negative junction components enter only on the forward side of zero.
     fn capacitance_crossing(&self, before: &[f64], after: &[f64]) -> bool {

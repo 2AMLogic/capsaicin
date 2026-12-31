@@ -639,6 +639,9 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     /// A capacitance corner ended the last step. Its published current
     /// spans the corner, so the predictor needs a right-sided estimate.
     after_crossing: bool,
+    /// For each node, the lowest node that voltage sources tie it to,
+    /// itself if none does. Sources in series carry one current.
+    islands: Vec<u32>,
     inductor_impedance: Vec<f64>,
     inductor_history: Vec<f64>,
     coupling_impedance: Vec<f64>,
@@ -926,6 +929,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             staged_capacitor_voltage: vec![0.0; capacitors],
             flat_before: true,
             after_crossing: false,
+            islands: source_islands(assembly),
             inductor_impedance: vec![0.0; inductors],
             inductor_history: vec![0.0; inductors],
             coupling_impedance: vec![0.0; assembly.couplings.len()],
@@ -1892,29 +1896,34 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         else {
             return 0.0;
         };
+        let island = |slot: u32| {
+            (slot != NO_SLOT)
+                .then(|| self.islands[self.assembly.pattern().row_of_slot(slot) as usize])
+        };
+        let ends = [island(slots.pb), island(slots.mb)];
         let mut tolerance = 0.0;
-        for slot in [slots.pb, slots.mb] {
-            if slot == NO_SLOT {
+        // A smooth charge, such as a diode's, earns no allowance.
+        for group in &self.groups {
+            let placed = &group.placed;
+            if !placed.block.capacitance_may_jump() {
                 continue;
             }
-            let node = self.assembly.pattern().row_of_slot(slot);
-            for group in &self.groups {
-                let placed = &group.placed;
-                let charges = group.trial.charges();
-                for lane in 0..placed.lanes {
-                    for row in 0..placed.terminals {
-                        if placed.node(lane, row) != node
-                            || group.trial.derivative(row, lane) == 0.0
-                        {
-                            continue;
-                        }
-                        for col in 0..placed.terminals {
-                            let at = placed.node(lane, col);
-                            if at != NO_SLOT {
-                                let v = self.solved[at as usize];
-                                let voltage = self.tran.vntol + self.tran.reltol * v.abs();
-                                tolerance += charges.capacitance(row, col, lane).abs() * voltage;
-                            }
+            let charges = group.trial.charges();
+            for lane in 0..placed.lanes {
+                for row in 0..placed.terminals {
+                    let node = placed.node(lane, row);
+                    if node == NO_SLOT
+                        || !ends.contains(&Some(self.islands[node as usize]))
+                        || group.trial.derivative(row, lane) == 0.0
+                    {
+                        continue;
+                    }
+                    for col in 0..placed.terminals {
+                        let at = placed.node(lane, col);
+                        if at != NO_SLOT {
+                            let v = self.solved[at as usize];
+                            let voltage = self.tran.vntol + self.tran.reltol * v.abs();
+                            tolerance += charges.capacitance(row, col, lane).abs() * voltage;
                         }
                     }
                 }
@@ -2294,6 +2303,24 @@ fn left_of(t: f64) -> f64 {
 /// The index of `name` in `names`.
 fn position(names: &[String], name: &str) -> Option<usize> {
     names.iter().position(|candidate| candidate == name)
+}
+
+/// [`TransientAnalysis::islands`] of an assembly.
+fn source_islands(assembly: &Assembly) -> Vec<u32> {
+    let mut islands: Vec<u32> = (0..assembly.node_count() as u32).collect();
+    let row = |slot| assembly.pattern().row_of_slot(slot) as usize;
+    for slots in voltage_source_slots(assembly) {
+        if slots.pb == NO_SLOT || slots.mb == NO_SLOT {
+            continue;
+        }
+        let (p, m) = (islands[row(slots.pb)], islands[row(slots.mb)]);
+        for island in &mut islands {
+            if *island == p.max(m) {
+                *island = p.min(m);
+            }
+        }
+    }
+    islands
 }
 
 /// Branch-current unknowns of independent and controlled voltage sources.

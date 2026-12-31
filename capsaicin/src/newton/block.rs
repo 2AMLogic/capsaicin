@@ -738,6 +738,14 @@ pub trait Block {
     ) {
     }
 
+    /// Whether a capacitance of the block can jump while its charge stays
+    /// continuous. The transient then allows the current of a source that
+    /// supplies this block's charge for the step it takes at such a corner,
+    /// which no shorter step reduces. A smooth block keeps the default.
+    fn capacitance_may_jump(&self) -> bool {
+        false
+    }
+
     /// Whether the step from `before` to `after` crosses a discontinuity
     /// of a capacitance with continuous charge. Both slices hold terminal
     /// voltages in the same layout as [`Self::evaluate_charge`]. A crossing

@@ -453,15 +453,19 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                                 .newton_options
                                 .residual_tolerance(row >= group.placed.first_flow());
                             // The companion subtracts two independently evaluated charges.
-                            // At very short steps their rounding alone can exceed abstol.
-                            let q = group.trial.charges().charge(row, lane);
-                            base + 64.0 * f64::EPSILON * (c.a0 * q).abs()
-                                + rounding_floor(
-                                    group.trial.linearized(),
-                                    &group.expansion,
-                                    row,
-                                    lane,
-                                )
+                            // At very short steps their rounding alone can exceed abstol,
+                            // as can that of the voltages a charge is formed from. Only
+                            // charge terms: a resistive term adds nothing here, and
+                            // [`predict_currents`] covers its voltage rounding.
+                            let charges = group.trial.charges();
+                            let terms: f64 = (0..terminals)
+                                .map(|col| {
+                                    let v = group.expansion[col * lanes + lane];
+                                    (charges.capacitance(row, col, lane) * v).abs()
+                                })
+                                .sum();
+                            let q = charges.charge(row, lane);
+                            base + 64.0 * f64::EPSILON * c.a0.abs() * (q.abs() + terms)
                         }
                     };
                 }
