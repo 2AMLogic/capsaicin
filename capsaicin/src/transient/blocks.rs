@@ -27,8 +27,10 @@ use crate::solver::{FactorizeError, SparseLu};
 use std::mem::swap;
 
 use super::charge::{ChargeHistory, Companion, Trial};
-use super::TransientAnalysis;
-use super::{slope_change, voltage_source_unknowns, Coefficients, Rule, StepStart, TranError};
+use super::{
+    slope_change, solve_sparse, voltage_source_unknowns, Coefficients, Rule, SparseSolveError,
+    StepStart, TranError, TransientAnalysis,
+};
 
 /// The unknowns that `flows` marks as a block's flows.
 pub(super) fn flow_unknowns(flows: &[bool]) -> impl Iterator<Item = usize> + '_ {
@@ -494,48 +496,26 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// A singular Jacobian or a value that is not finite fails the trial;
     /// a solver that cannot allocate its workspace fails the run.
     pub(super) fn solve_update(&mut self) -> Result<Option<Reason>, TranError> {
-        let values = self.matrix.values();
-        if !values.iter().chain(&self.newton_rhs).all(|v| v.is_finite()) {
-            return Ok(Some(Reason::NonFinite { instance: None }));
-        }
-        let failure = match &mut self.numeric {
-            Some(factors) => {
-                if S::refactor(&self.symbolic, factors, values).is_err()
-                    || S::needs_new_pivots(factors)
-                {
-                    S::repivot(&self.symbolic, factors, values).err()
-                } else {
-                    None
-                }
+        match solve_sparse::<S>(
+            &self.symbolic,
+            &mut self.numeric,
+            self.matrix.values(),
+            &self.newton_rhs,
+            &mut self.update,
+        ) {
+            Ok(()) => Ok(None),
+            Err(SparseSolveError::NotFinite) => Ok(Some(Reason::NonFinite { instance: None })),
+            Err(SparseSolveError::Factor(FactorizeError::Singular { column })) => {
+                let unknown = S::original_column(&self.symbolic, column);
+                Ok(Some(Reason::Singular { unknown }))
             }
-            empty => match S::factor(&self.symbolic, values) {
-                Ok(factors) => {
-                    *empty = Some(factors);
-                    None
-                }
-                Err(error) => Some(error),
-            },
-        };
-        if let Some(error) = failure {
-            self.numeric = None;
-            if error == FactorizeError::OutOfMemory {
-                return Err(TranError::OutOfMemory);
+            Err(SparseSolveError::Factor(FactorizeError::OutOfMemory)) => {
+                Err(TranError::OutOfMemory)
             }
-            // One system cannot have a wrong batch length.
-            let FactorizeError::Singular { column } = error else {
+            Err(SparseSolveError::Factor(FactorizeError::BatchLength { .. })) => {
                 unreachable!("one system has one value set")
-            };
-            let unknown = S::original_column(&self.symbolic, column);
-            return Ok(Some(Reason::Singular { unknown }));
+            }
         }
-        let Some(factors) = self.numeric.as_mut() else {
-            unreachable!("a factored Jacobian has numeric factors")
-        };
-        S::solve(factors, &self.newton_rhs, &mut self.update);
-        if !self.update.iter().all(|v| v.is_finite()) {
-            return Ok(Some(Reason::NonFinite { instance: None }));
-        }
-        Ok(None)
     }
 
     /// Applies the update and checks every unknown at its own tolerance.

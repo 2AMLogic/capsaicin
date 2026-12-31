@@ -7,6 +7,33 @@ use crate::newton::{Block, Charges, Linearized};
 const H: f64 = 1e-6;
 
 #[test]
+fn a_failed_repivot_discards_the_factors_before_the_next_solve() {
+    let mut circuit = Circuit::new();
+    circuit.resistor("r", "a", "0", 2.0);
+    let assembly = circuit.assemble().unwrap();
+    let mut analysis = TransientAnalysis::new(
+        &assembly,
+        Tran::new(H, H),
+        &Sources::default(),
+        &InitialConditions::default(),
+    )
+    .unwrap();
+    assert!(analysis.numeric.is_some());
+
+    analysis.matrix.clear();
+    assert_eq!(
+        analysis.solve(H),
+        Err(super::TranError::Singular { time: H })
+    );
+    assert!(analysis.numeric.is_none());
+
+    assembly.stamp_dc_passives(&mut analysis.matrix);
+    analysis.matrix.add_rhs(0, 3.0);
+    analysis.solve(H).unwrap();
+    assert_eq!(analysis.solved, [6.0]);
+}
+
+#[test]
 fn an_ic_can_supply_the_only_dc_constraint_on_a_capacitor() {
     let mut circuit = Circuit::new();
     circuit.capacitor("c1", "stored", "0", 1e-9);
