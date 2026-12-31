@@ -335,6 +335,25 @@ and others), and which further parameter-activated features the cards
 exercise, is for the model-card reader and the single-device oracle harness
 to inventory.
 
+## The block evaluator
+
+`capsaicin::bsim4::Block` (#122) holds many instances, each with its card
+scaled to it, and evaluates them in one call. It takes terminal voltages in
+the `[terminal][lane]` layout (drain, gate, source, bulk) and writes each
+quantity of the operating point in a `[field][lane]` layout. A refused lane
+holds NaN and its own refusal, and affects no other.
+
+The lanes run one after another through the equations of `Dc::evaluate`.
+`capsaicin/tests/bsim4_oracle.rs` holds every field of every lane to
+`Dc::evaluate` bit for bit, and every refusal to the same message, on the
+devices of every committed deck at three fixed biases, so the block agrees
+with ngspice where the single-device comparisons below show that the DC core
+does. It evaluates the DC quantities only: no charges, and no gate network.
+
+There is no SIMD path yet. [`profile/bsim4-eval.md`](profile/bsim4-eval.md)
+records where the time of an evaluation goes and what that says about the
+next step.
+
 ## The DC core: feature set and status
 
 **Status (2026-12-29, #120).** The drain current and conductances of the DC

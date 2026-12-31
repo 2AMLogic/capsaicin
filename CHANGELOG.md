@@ -8,6 +8,11 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- `capsaicin::bsim4::Block` evaluates many BSIM4 instances from and to
+  struct-of-arrays buffers, doing each instance's bias-independent setup
+  once. Every lane equals `Dc::evaluate` bit for bit. It is scalar: the
+  [profile](docs/profile/bsim4-eval.md) that precedes SIMD work is
+  committed with it (#122).
 - The Gummel-Poon bipolar transistor supports forward excess phase in AC
   and transient. The two SKY130 5.5 V NPN cards and the 11 V NPN card now
   load and match ngspice-47 in DC and AC (#618).

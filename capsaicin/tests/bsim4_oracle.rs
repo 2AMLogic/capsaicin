@@ -435,7 +435,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use capsaicin::bsim4::{
-    Dc, Instance, OperatingPoint, Params, Polarity, Release, TerminalCharges, Unsupported,
+    Block, Dc, Field, Instance, OperatingPoint, Outputs, Params, Polarity, Release,
+    TerminalCharges, Unsupported,
 };
 use capsaicin_modelcard::{
     BinRule, Instance as Call, Library, LibraryBuilder, ResolvedInstance, SeriesResistance,
@@ -5972,4 +5973,75 @@ fn the_body_column_in_saturation_is_the_derivative_of_the_oracle_s_charges() {
             check("charge_body", &middle.name, &column, got, want, floor, 1e-5);
         }
     }
+}
+
+/// The block evaluator (`Block`) on every device of every deck, against
+/// `Dc::evaluate`, which the comparisons above hold to the oracle: the same
+/// bits in every field, and the same refusal. The biases are a fixed pair in
+/// every lane, not the deck's, so that they include both drain directions
+/// and a reverse body bias on each card. The decks repeat a device at many
+/// biases; each distinct card and instance is compared once.
+#[test]
+fn the_block_evaluator_equals_the_single_device_evaluation_on_every_deck() {
+    let mut loaded = Libraries::new();
+    let mut seen = HashSet::new();
+    let (mut evaluated, mut refused) = (0usize, 0usize);
+    for path in decks() {
+        let deck_name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let deck = parse(&path);
+        let library = load_library(&deck, &deck_name, &mut loaded);
+        if deck.library.is_some() && library.is_none() {
+            assert!(!require_pdk(), "{deck_name} requires its pinned PDK");
+            continue;
+        }
+        let mut fets = resolve_deck(&deck, library, &deck_name);
+        let checked = checked_geometries(&deck, &fets);
+        fets.retain(|fet| {
+            let card = dc_for_device(fet, &checked);
+            seen.insert(format!("{card:?}{:?}", fet.instance))
+        });
+        let cards: Vec<Dc> = fets
+            .iter()
+            .map(|fet| dc_for_device(fet, &checked))
+            .collect();
+        let block = Block::new(cards.iter().zip(fets.iter().map(|fet| &fet.instance)));
+        let lanes = fets.len();
+        let mut out = Outputs::new(lanes);
+        for [vds, vgs, vbs] in [[1.8, 0.9, -0.5], [-0.6, 1.2, -1.0]] {
+            let mut v = vec![0.0; 4 * lanes];
+            for (i, fet) in fets.iter().enumerate() {
+                let sign = match fet.polarity {
+                    Polarity::Nmos => 1.0,
+                    Polarity::Pmos => -1.0,
+                };
+                v[i] = sign * vds;
+                v[lanes + i] = sign * vgs;
+                v[3 * lanes + i] = sign * vbs;
+            }
+            block.evaluate(&v, &mut out);
+            for (i, (dc, fet)) in cards.iter().zip(&fets).enumerate() {
+                let single = dc.evaluate(&fet.instance, v[i], v[lanes + i], v[3 * lanes + i]);
+                let what = format!("{deck_name}: {} at {vds} {vgs} {vbs}", fet.oracle);
+                match (&single, out.point(i)) {
+                    (Ok(want), Ok(got)) => {
+                        evaluated += 1;
+                        for &field in Field::ALL {
+                            assert_eq!(
+                                field.of(&got).to_bits(),
+                                field.of(want).to_bits(),
+                                "{what}: {field:?}"
+                            );
+                        }
+                    }
+                    (Err(want), Err(got)) => {
+                        refused += 1;
+                        assert_eq!(&got, want, "{what}");
+                    }
+                    (_, got) => panic!("{what}: {single:?} against {got:?}"),
+                }
+            }
+        }
+    }
+    println!("block evaluator: {evaluated} points equal, {refused} refused alike");
+    assert!(evaluated > 0 || std::env::var_os("CAPSAICIN_BSIM4_DECK").is_some());
 }
