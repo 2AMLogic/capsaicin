@@ -2,6 +2,7 @@
 """Compare the generated SG13G2 R3_CMC and MOSVAR blocks with pinned ngspice."""
 
 import argparse
+import cmath
 import itertools
 import math
 import os
@@ -358,7 +359,7 @@ def compare(reference, results, title, tol=None):
         kind = key[3] if tol is None else key[-1]
         atol, rtol = (tol or TOL)[kind]
         got = results[key]
-        if not math.isfinite(got) or not math.isfinite(want):
+        if not cmath.isfinite(got) or not cmath.isfinite(want):
             raise ValueError(f"{key}: non-finite value")
         delta = abs(got - want)
         share = delta / (atol + rtol * abs(want))

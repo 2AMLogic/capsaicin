@@ -89,10 +89,34 @@ def generate(work, source, repo, rev):
     shutil.copyfile(ROOT / "Cargo.lock", crate / "Cargo.lock")
     shutil.copyfile(COMPARE, src / "main.rs")
     shutil.copyfile(COMPARE.with_name("pdk.rs"), src / "pdk.rs")
+    shutil.copyfile(COMPARE.with_name("dynamics.rs"), src / "dynamics.rs")
     (crate / "rustfmt.toml").touch()
     shutil.copytree(include, source / "include")
     for module, flags in [(MODULE, []), ("vbic13_5t", ["-DfiveTerminal"])]:
         compile_module(work, source, repo, rev, compiler, crate, module, flags)
+
+    # Add read-only operating-point outputs to a separate OpenVAF build.
+    # The circuit comparisons use the original model in both compilers.
+    probe = source / SOURCE.with_name("vbic_charge_probe.va")
+    contents = (source / SOURCE).read_text()
+    head, end = contents.rsplit("endmodule", 1)
+    probes = (HERE / "decks/sg13-hbt-probes.vams").read_text()
+    probe.write_text(head + probes + "\nendmodule" + end)
+    subprocess.run(
+        [
+            compiler,
+            "--target_cpu",
+            "generic",
+            "-DfiveTerminal",
+            "-I",
+            "include",
+            "-o",
+            work / "vbic_charge_probe.osdi",
+            probe,
+        ],
+        cwd=source,
+        check=True,
+    )
 
     subprocess.run(
         ["cargo", "build", "-q", "--manifest-path", crate / "Cargo.toml"],
@@ -149,7 +173,7 @@ def measure(work, args):
     exe = generate(work, source, repo, rev)
     ngspice = output(HERE / "ngspice", "--path")
     synthetic(work, exe, ngspice)
-    wrappers(work, exe.with_name("sg13-hbt-pdk"), ngspice, args.corpus_home)
+    wrappers(work, exe.with_name("sg13-hbt-pdk"), ngspice, args.corpus_home, args.switch_load)
 
 
 def synthetic(work, exe, ngspice):
@@ -463,7 +487,7 @@ def temperature_override(work, exe, ngspice, lib):
         )
 
 
-def wrappers(work, exe, ngspice, corpus_home):
+def wrappers(work, exe, ngspice, corpus_home, switch_load):
     lib = card_library(work, corpus_home)
     # Retain the original notice alongside any derived numerical card in a
     # kept deck. The corpus checkout also carries the full upstream LICENSE.
@@ -529,6 +553,194 @@ def wrappers(work, exe, ngspice, corpus_home):
         native, block, "shipped level-9 wrappers vs generated block", LEVEL9
     )
     temperature_override(work, exe, ngspice, lib)
+    dynamics(work, exe, ngspice, lib, notice, switch_load)
+
+
+# Both the card pin and the independent model binding are exercised at each
+# temperature. The expansion of tf printed by ngspice has six significant digits.
+CHARGE_TOL = {
+    "Vbei": (1e-12, 1e-9),
+    "Vbci": (1e-12, 1e-9),
+    "If": (1e-15, 1e-9),
+    "Tff": (1e-20, 3e-6),
+    "Qbi": (1e-23, 3e-6),
+    "Qei": (1e-23, 3e-6),
+    **{
+        f"C{row}_{col}": (1e-25, 3e-6)
+        for row in ("bi", "ei")
+        for col in ("bi", "ci", "ei")
+    },
+}
+AC_TOL = {
+    "Vb": (1e-12, 0),
+    "Vc": (1e-12, 0),
+    "Ib_dc": (1e-12, 1e-9),
+    "Ic_dc": (1e-12, 1e-9),
+    "Ic": (1e-13, 3e-6),
+    "Ib": (1e-13, 3e-6),
+    "fT": (0.0, 3e-6),
+}
+SWITCH_TOL = {
+    "Vb": (5e-7, 0),
+    "Vc": (5e-7, 0),
+    "Ib": (1e-10, 5e-4),
+    "Ic": (1e-10, 1e-4),
+}
+
+
+def check_charges(work, cmd, ngspice, temp, device, ikf):
+    # xf2 is the forward transport current in A at DC (1 V/A).
+    internal = {"If": "v(nq#xf2)", "Vbei": "v(nq#bi,nq#ei)", "Vbci": "v(nq#bi,nq#ci)"}
+    probes = [internal.get(k, f"@nq[probe_{k.lower()}]") for k in CHARGE_TOL]
+    observed = []
+    for vb in (0.75, 1.0):
+        run = work / f"charge-{temp}-{vb}"
+        oracle_point(
+            run,
+            ngspice,
+            temp,
+            ("bias", 1.0, vb, 0),
+            False,
+            **device,
+            PRELOAD="pre_osdi ../vbic_charge_probe.osdi",
+            CAPTURE="wrdata charge.txt " + " ".join(probes),
+        )
+        [[_, *row]] = passives.table(run, "charge.txt", 1 + len(probes))
+        ref = dict(zip(CHARGE_TOL, row, strict=True))
+        got = block_values(cmd, "charge", 1.0, vb, 0, "selft=0")
+        frozen_q = got.pop("Qbi_frozen")
+        frozen_c = got.pop("Cbi_bi_frozen")
+        label = f"{temp} C, Vbe={vb} V"
+        passives.compare(
+            {(k,): v for k, v in ref.items()},
+            {(k,): v for k, v in got.items()},
+            f"{label} VBIC 1.3 intrinsic charge",
+            CHARGE_TOL,
+        )
+        if not math.isclose(frozen_q, got["Qbi"], rel_tol=1e-12):
+            raise ValueError(f"{label}: freezing the local transit time changed Qbi")
+        if not math.isfinite(frozen_c):
+            raise ValueError(f"{label}: nonfinite frozen derivative")
+        if vb == 1.0:
+            floor, rel = CHARGE_TOL["Cbi_bi"]
+            if abs(frozen_c - ref["Cbi_bi"]) <= floor + rel * abs(ref["Cbi_bi"]):
+                raise ValueError(
+                    f"{label}: frozen transit time passed the Jacobian tolerance"
+                )
+            print(f"{label}: Cbi_bi {got['Cbi_bi']:.6g} F, frozen {frozen_c:.6g} F")
+        observed.append(got)
+        print(
+            f"{label}: Vbei={got['Vbei']:.7g} V, Vbci={got['Vbci']:.7g} V, "
+            f"If={got['If']:.7g} A, effective Tf={got['Tff']:.7g} s"
+        )
+    low, high = observed
+    if not (0 < low["If"] < ikf < high["If"] and high["Tff"] > 1.01 * low["Tff"]):
+        raise ValueError(
+            f"{temp} C: the controls did not span the forward knee and change Tf"
+        )
+
+
+def ac_results(run, label):
+    # Compare complex currents directly. Use their magnitudes only for gain.
+    [bias] = passives.table(run, "bias.txt", 4)
+    values = {
+        ("dc", k): v for k, v in zip(("Vb", "Vc", "Ib_dc", "Ic_dc"), bias, strict=True)
+    }
+    print(
+        f"{label}: Vb={bias[0]:g} V, Vc={bias[1]:g} V, Ib={bias[2]:.7g} A, Ic={bias[3]:.7g} A"
+    )
+    gains = []
+    rows = passives.table(run, "ac.txt", 5)
+    if len(rows) != 41:
+        raise ValueError(f"{label}: expected 41 AC points, found {len(rows)}")
+    for index, (hz, cr, ci, br, bi) in enumerate(rows):
+        nominal = 1e8 * 10 ** (index / 10)
+        if not math.isclose(hz, nominal, rel_tol=1e-12):
+            raise ValueError(f"{label}: unexpected frequency {hz} at sample {index}")
+        ic, ib = complex(cr, ci), complex(br, bi)
+        values[nominal, "Ic"], values[nominal, "Ib"] = ic, ib
+        if ib == 0 or ic == 0:
+            raise ValueError(f"{label}: undefined log current gain at {hz} Hz")
+        gains.append((hz, math.log(abs(ic)) - math.log(abs(ib))))
+    for (f0, g0), (f1, g1) in itertools.pairwise(gains):
+        if g0 > 0 >= g1:
+            ft = f0 * (f1 / f0) ** (g0 / (g0 - g1))
+            print(f"{label}: fT={ft:.8g} Hz bracketed by {f0:.6g} and {f1:.6g} Hz")
+            values["crossing", "fT"] = ft
+            return values
+    raise ValueError(f"{label}: no bracketed downward unity-current-gain crossing")
+
+
+def switch_results(run, label):
+    rows = passives.table(run, "switch.txt", 5)
+    times = [row[0] for row in rows]
+    if times[0] != 0 or not math.isclose(times[-1], 160e-12, rel_tol=1e-12):
+        raise ValueError(f"{label}: incomplete switching waveform")
+    if any(
+        not 0 < b - a <= 0.01e-12 * (1 + 1e-12) for a, b in itertools.pairwise(times)
+    ):
+        raise ValueError(f"{label}: repeated, reversed or missing time step")
+    values = {}
+    for col, name in enumerate(("Vb", "Vc", "Ib", "Ic"), start=1):
+        wave = [(row[0], row[col]) for row in rows]
+        values[0, name], values[160, name] = wave[0][1], wave[-1][1]
+        for ps in range(1, 160, 2):
+            values[ps, name] = passives.sample(wave, ps * 1e-12)
+    return values
+
+
+def dynamics(work, exe, ngspice, lib, notice, rc):
+    wrapper, corner = "npn13g2", "hbt_typ"
+    native = {
+        "LIBRARY": f'.lib "{lib}" {corner}',
+        "DEVICE": f"Xq c b e bulk {wrapper} selft=0",
+    }
+    for temp in (27, 75):
+        cmd = [exe, lib, corner, wrapper, str(temp)]
+        run = work / f"dynamic-card-{temp}"
+        oracle_point(
+            run,
+            ngspice,
+            temp,
+            ("bias", 1.0, 0.92, 0),
+            False,
+            **native,
+            PRELOAD="",
+            CAPTURE=capture(wrapper),
+        )
+        card = expanded_card(run, wrapper)
+        check_card(str(run), card, block_values(cmd, "card", 0, 0, 0, "selft=0"))
+        osdi = {"LIBRARY": notice, "DEVICE": osdi_device(card, "private_t")}
+        check_charges(work, cmd, ngspice, temp, osdi, card["ikf"])
+
+        refs = [
+            ("OpenVAF", dict(**osdi, PRELOAD="pre_osdi ../vbic13_5t.osdi")),
+            ("level9", dict(**native, PRELOAD="")),
+        ]
+        for mode, args, read, limits in [
+            ("ac", ["0.92", "0"], ac_results, AC_TOL),
+            ("switch", ["0.72", "0", str(rc)], switch_results, SWITCH_TOL),
+        ]:
+            label = f"{wrapper} {temp} C {mode}"
+            run = work / f"generated-{mode}-{temp}"
+            run.mkdir()
+            with (run / (mode + ".txt")).open("w") as trace:
+                subprocess.run(
+                    [*cmd, mode, "1", *args, "selft=0"],
+                    cwd=run,
+                    stdout=trace,
+                    check=True,
+                )
+            actual = read(run, label + " generated")
+            for name, fields in refs:
+                run = work / f"{name}-{mode}-{temp}"
+                passives.deck(
+                    run, f"sg13-hbt-{mode}", dict(**fields, TEMP=temp, RC=rc), ngspice
+                )
+                reference = read(run, label + " " + name)
+                passives.compare(
+                    reference, actual, f"{label}, generated vs ngspice {name}", limits
+                )
 
 
 def main():
@@ -545,6 +757,14 @@ def main():
         "--keep",
         action="store_true",
         help="retain the generated block, OSDI file and decks",
+    )
+    parser.add_argument(
+        "--switch-load",
+        type=int,
+        choices=(100, 300),
+        default=100,
+        metavar="OHMS",
+        help="100 ohms for the supported switch, 300 to reproduce the native saturation residual",
     )
     args = parser.parse_args()
     passives.run(parser, args, "sg13-hbt", measure)
