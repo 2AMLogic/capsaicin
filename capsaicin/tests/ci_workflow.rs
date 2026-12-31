@@ -1817,6 +1817,7 @@ fn sg13_blocks_run_in_the_models_job_with_its_toolchain() {
         "tools/oracle/sg13-wrappers",
         "tools/oracle/sg13-hbt",
         "tools/oracle/sg13-mos",
+        "tools/oracle/sg13-psp",
     ] {
         let compare = first_run_match(&steps, &[command]).expect("no SG13G2 comparison");
         assert!(

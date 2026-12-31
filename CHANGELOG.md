@@ -8,6 +8,11 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- `tools/oracle/sg13-psp` compares SG13G2's quasi-static PSP library devices
+  (the four MOSFETs, both ESD clamps and both MOS capacitors) with ngspice-47
+  in terminal currents, conductances and capacitances, and an LV inverter in
+  DC and transient. `PspDevice::complete_arguments` refuses a card parameter
+  the model does not declare (#661).
 - `capsaicin_modelcard::Library::resolve_psp` binds IHP SG13G2's nominal LV
   and HV MOSFET wrappers to the inputs of a PSP device, checked against
   ngspice-47 by `tools/oracle/sg13-mos`. The reader now evaluates `.if`

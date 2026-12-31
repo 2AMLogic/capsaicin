@@ -20,7 +20,9 @@ name: Oracle
 # live ngspice and recorded values. tools/oracle/sg13-hbt compares the VBIC
 # block with live ngspice. tools/oracle/sg13-wrappers compares the public
 # passive wrappers from the PDK library with live ngspice. tools/oracle/sg13-mos
-# checks the MOSFET wrappers' arguments and DC currents.
+# checks the MOSFET wrappers' arguments and DC currents. tools/oracle/sg13-psp
+# compares the quasi-static PSP wrappers (MOSFETs, clamps, MOS capacitors) and
+# an inverter with live ngspice in DC, AC and transient.
 # See tools/oracle/README.md.
 
 on:
@@ -169,3 +171,6 @@ jobs:
 
       - name: Bind the SG13G2 MOSFET wrappers to the PSP block and compare with ngspice
         run: tools/oracle/sg13-mos
+
+      - name: Compare the SG13G2 PSP library devices and an inverter with ngspice
+        run: tools/oracle/sg13-psp

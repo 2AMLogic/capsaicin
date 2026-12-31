@@ -1,0 +1,573 @@
+#!/usr/bin/env python3
+"""Compare the SG13G2 quasi-static PSP wrappers, and an inverter of two of
+them, with pinned ngspice.
+
+usage: tools/oracle/sg13-psp [--pdk CHECKOUT]
+
+Cards and model are both read at PSP_REF of osdi.lock. Each wrapper of the
+case table below is bound from the unmodified library to the PSP block
+capsaicin's compiler generates, and solved in capsaicin and in ngspice with
+every port of the wrapper on its own voltage source. Compared at each bias:
+
+* the DC current into each port;
+* the conductance and capacitance matrices of the ports, Re Y and
+  Im Y / (2 pi f) of an AC analysis at 1 MHz that drives one port at a time.
+  ngspice's side is its own AC analysis of the PDK's wrapper, one copy of the
+  wrapper for each driven port; nothing of capsaicin is in the reference.
+
+The expanded `N` line (nodes, model and arguments) of each clamp and
+capacitor wrapper is compared too. The inverter of
+decks/sg13-inverter.sp.in is compared over its DC transfer curve and a
+switching transient.
+
+The command fails if a case or a value is missing or a comparison exceeds its
+tolerance, and checks that a perturbed value of every kind would. Vendor
+inputs, generated code and binaries stay in a temporary directory.
+"""
+
+import argparse
+import importlib.machinery
+import importlib.util
+import itertools
+import math
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def helper(name):
+    """Another command of this directory, as a module."""
+    loader = importlib.machinery.SourceFileLoader(
+        name.replace("-", "_"), str(HERE / name)
+    )
+    module = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader(loader.name, loader)
+    )
+    loader.exec_module(module)
+    return module
+
+
+sg13_mos = helper("sg13-mos")
+require, output, printed = sg13_mos.require, sg13_mos.output, sg13_mos.printed
+ROOT, MODELS = sg13_mos.ROOT, sg13_mos.MODELS
+HARNESS = sg13_mos.TESTS / "sg13_psp/compare.rs"
+DECK = HERE / "decks/sg13-inverter.sp.in"
+INPUTS = sg13_mos.INPUTS + [
+    MODELS / f"{name}.lib"
+    for name in (
+        "cornerMOSCAP",
+        "sg13g2_moscap_mod",
+        "sg13g2_moscap_parm",
+        # ngspice reads the other sections' includes too.
+        "sg13g2_moscap_mismatch",
+        "sg13g2_moscap_mod_mismatch",
+        "sg13g2_moscap_stat",
+    )
+]
+FREQUENCY = 1e6
+
+# The case table. A wrapper: its corner file, its family, its ports, and the
+# biases, each a voltage per port in the `.subckt` order.
+MOSFET = ("d", "g", "s", "b")
+NMOS_LV = ((1.2, 0, 0, 0), (0.05, 1.2, 0, 0), (1.2, 1.2, 0, 0),
+           (0.8, 0.7, 0.1, -0.2))  # fmt: skip
+PMOS_LV = ((0, 1.2, 1.2, 1.2), (1.15, 0, 1.2, 1.2), (0, 0, 1.2, 1.2),
+           (0.4, 0.5, 1.1, 1.4))  # fmt: skip
+NMOS_HV = ((3.3, 0, 0, 0), (0.05, 3.3, 0, 0), (3.3, 3.3, 0, 0),
+           (2.0, 1.8, 0.2, -0.3))  # fmt: skip
+PMOS_HV = ((0, 3.3, 3.3, 3.3), (3.25, 0, 3.3, 3.3), (0, 0, 3.3, 3.3),
+           (1.3, 1.5, 3.1, 3.5))  # fmt: skip
+CLAMP = ((0, 0), (0.6, 0), (1.2, 0), (1.3, 0.1), (-0.3, 0))
+CAPACITOR = ((-1.2, 0), (-0.5, 0), (0, 0), (0.5, 0), (1.4, 0.2))
+WRAPPERS = {
+    "sg13_lv_nmos": ("cornerMOSlv", "LV MOSFET", MOSFET, NMOS_LV),
+    "sg13_lv_pmos": ("cornerMOSlv", "LV MOSFET", MOSFET, PMOS_LV),
+    "sg13_hv_nmos": ("cornerMOShv", "HV MOSFET", MOSFET, NMOS_HV),
+    "sg13_hv_pmos": ("cornerMOShv", "HV MOSFET", MOSFET, PMOS_HV),
+    "nmoscl_2": ("cornerMOSlv", "clamp", ("vdd", "vss"), CLAMP),
+    "nmoscl_4": ("cornerMOSlv", "clamp", ("vdd", "vss"), CLAMP),
+    "sg13_moscap_n": ("cornerMOSCAP", "capacitor", ("g", "sub"), CAPACITOR),
+    "sg13_moscap_p": ("cornerMOSCAP", "capacitor", ("g", "nw"), CAPACITOR),
+}
+
+# (corner, degrees C, inputs): what each wrapper is run at, with all of its
+# biases. An input left out is the wrapper's default.
+
+
+def mos_runs(w, l, other_w, other_l):
+    base, other = {"w": w, "l": l}, {"w": other_w, "l": other_l}
+    return (
+        ("mos_tt", 27, base),
+        ("mos_tt", 125, {**other, "ng": 2, "m": 3}),
+        ("mos_ss", -40, base),
+        ("mos_ff", 85, {**other, "ng": 3}),
+        ("mos_sf", 27, base),
+        ("mos_fs", 27, base),
+    )
+
+
+RUNS = {
+    "sg13_lv_nmos": mos_runs(1e-6, 0.13e-6, 4e-6, 0.5e-6),
+    "sg13_lv_pmos": mos_runs(2e-6, 0.13e-6, 4e-6, 0.5e-6),
+    "sg13_hv_nmos": mos_runs(2e-6, 0.45e-6, 6e-6, 1e-6),
+    "sg13_hv_pmos": mos_runs(2e-6, 0.4e-6, 6e-6, 1e-6),
+    "nmoscl_2": (
+        ("mos_tt", 27, {}),
+        ("mos_tt", 125, {"m": 2}),
+        ("mos_ss", -40, {"w": 84e-6, "l": 0.5e-6, "ng": 2}),
+    ),
+    "nmoscl_4": (
+        ("mos_tt", 27, {}),
+        ("mos_ff", 125, {"m": 3}),
+    ),
+    "sg13_moscap_n": (
+        ("moscap_tt", 27, {}),
+        ("moscap_tt", 125, {"w": 4e-6, "l": 2e-6, "m": 3}),
+        ("moscap_tt", -40, {"w": 2e-6, "l": 0.5e-6}),
+    ),
+    "sg13_moscap_p": (
+        ("moscap_tt", 27, {}),
+        ("moscap_tt", 125, {"w": 4e-6, "l": 2e-6, "m": 3}),
+        ("moscap_tt", -40, {"w": 2e-6, "l": 0.5e-6}),
+    ),
+}
+
+# The metric of docs/models.md: two values pass when both magnitudes are at
+# or below the floor, or their difference is within RELTOL of the larger.
+RELTOL = 1e-3
+FLOORS = {"I": 1e-12, "G": 1e-14, "C": 1e-18}  # A, S, F
+KINDS = {"I": "current", "G": "conductance", "C": "capacitance"}
+
+
+def share(got, want, floor, reltol=RELTOL):
+    """The difference as a share of the tolerance."""
+    if not (math.isfinite(got) and math.isfinite(want)):
+        return math.inf
+    magnitude = max(abs(got), abs(want))
+    return 0.0 if magnitude <= floor else abs(got - want) / magnitude / reltol
+
+
+def compare_ports(label, got, want):
+    """`got` and `want` map (kind, port or pair) to a value. Returns the
+    largest share of a tolerance by kind, and fails above 1."""
+    require(got.keys() == want.keys() and want, f"{label}: missing values")
+    worst = dict.fromkeys(KINDS, 0.0)
+    for key, value in want.items():
+        kind = key[0]
+        at = share(got[key], value, FLOORS[kind])
+        require(
+            at <= 1,
+            f"{label}: {KINDS[kind]} {key[1]} = {got[key]!r}, ngspice {value!r}",
+        )
+        worst[kind] = max(worst[kind], at)
+    return worst
+
+
+def perturbation_is_seen(label, got, want):
+    """The largest value of each kind off by ten tolerances must fail."""
+    for kind, floor in FLOORS.items():
+        large = max((k for k in want if k[0] == kind), key=lambda k: abs(want[k]))
+        require(abs(want[large]) > floor, f"{label}: no {KINDS[kind]} above its floor")
+        off = {**got, large: want[large] * (1 + 10 * RELTOL)}
+        try:
+            compare_ports(label, off, want)
+        except ValueError:
+            pass
+        else:
+            raise ValueError(f"{label}: a perturbed {KINDS[kind]} passed")
+
+
+def require_cases():
+    """The coverage the table claims."""
+    require(WRAPPERS.keys() == RUNS.keys(), "a wrapper has no run")
+    for wrapper, (_, family, ports, biases) in WRAPPERS.items():
+        require(all(len(b) == len(ports) for b in biases), f"{wrapper}: a bias")
+    for family in ("LV MOSFET", "HV MOSFET", "clamp", "capacitor"):
+        runs = [r for w, r in RUNS.items() if WRAPPERS[w][1] == family]
+        flat = [run for group in runs for run in group]
+        require(any(t != 27 for _, t, _ in flat), f"{family}: only 27 degrees")
+        require(any(i for _, _, i in flat), f"{family}: only default geometry")
+    for wrapper, (_, family, _, _) in WRAPPERS.items():
+        corners = {c for c, _, _ in RUNS[wrapper]}
+        if "MOSFET" in family:
+            require("mos_tt" in corners and len(corners) > 1, f"{wrapper}: corners")
+
+
+def assignments(inputs):
+    return [f"{k}={v!r}" for k, v in inputs.items()]
+
+
+def harness(exe, *args):
+    proc = subprocess.run(
+        [exe, *map(str, args)], capture_output=True, text=True, check=False
+    )
+    return proc
+
+
+def ours_ports(exe, library, corner, wrapper, celsius, biases, inputs):
+    text = ";".join(",".join(map(repr, b)) for b in biases)
+    proc = harness(
+        exe, "ports", library, corner, wrapper, celsius, text, *assignments(inputs)
+    )
+    require(proc.returncode == 0, f"{wrapper} {corner}: {proc.stderr}")
+    values = [{} for _ in biases]
+    info = {"line": {}, "unused": []}
+    for row in proc.stdout.splitlines():
+        key, *rest = row.split()
+        if key.isdigit():
+            kind, port, value = rest
+            name = (kind, port if kind == "I" else tuple(port.split(",")))
+            values[int(key)][name] = float(value)
+        elif key == "line":
+            info["line"][rest[0]] = float(rest[1])
+        elif key == "unused":
+            info["unused"].append(rest[0])
+        else:
+            info[key] = rest if key == "ports" else rest[0]
+    return values, info
+
+
+def ngspice_batch(run, ngspice, deck):
+    run.mkdir()
+    (run / "deck.sp").write_text(deck)
+    proc = subprocess.run(
+        [ngspice, "-n", "-b", "deck.sp"],
+        cwd=run,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    text = proc.stdout + proc.stderr
+    require(
+        proc.returncode == 0
+        and not re.search(
+            r"^\s*(error|fatal)(:| on)", text, re.IGNORECASE | re.MULTILINE
+        ),
+        f"{run}/deck.sp\n{text}",
+    )
+    # A solve that falls back to stepping or a pseudo-transient can end with
+    # currents that do not sum to zero by the order of gmin times a voltage:
+    # not a reference.
+    require(
+        not re.search("stepping|transient op", text, re.IGNORECASE),
+        f"{run}/deck.sp did not solve its operating point directly\n{text}",
+    )
+    return proc.stdout
+
+
+def theirs_ports(run, ngspice, osdi, library, corner, wrapper, celsius, inputs):
+    """One deck: a copy of the wrapper for each bias and driven port."""
+    _, _, ports, biases = WRAPPERS[wrapper]
+    deck = [
+        f"SG13G2 {wrapper} {corner}",
+        f'.lib "{library}" {corner}',
+        f".temp {celsius}",
+        ".options reltol=1e-9 abstol=1e-15 vntol=1e-12",
+    ]
+    prints = []
+    for b, bias in enumerate(biases):
+        for j in range(len(ports)):
+            nodes = [f"n{b}_{j}_{i}" for i in range(len(ports))]
+            deck += [
+                f"v{node} {node} 0 dc {volts!r} ac {int(i == j)}"
+                for i, (node, volts) in enumerate(zip(nodes, bias))
+            ]
+            deck.append(
+                f"x{b}_{j} {' '.join(nodes)} {wrapper} " + " ".join(assignments(inputs))
+            )
+            prints += [f"i(v{node})" for node in nodes]
+    currents = [f"print {name}" for name in prints]
+    admittances = [f"print real({name}) imag({name})" for name in prints]
+    deck += [".control", f"pre_osdi {osdi}", "set numdgt=15", "listing expand > cards.txt",
+             "op", *currents, f"ac lin 1 {FREQUENCY} {FREQUENCY}", *admittances,
+             "quit", ".endc", ".end"]  # fmt: skip
+    log = ngspice_batch(run, ngspice, "\n".join(deck) + "\n")
+    values = {
+        name: float(value)
+        for name, value in re.findall(r"^(\S+) = (\S+)$", log, re.MULTILINE)
+    }
+    out = [{} for _ in biases]
+    for b in range(len(biases)):
+        for i, row in enumerate(ports):
+            # Into the port: minus the current of its source.
+            out[b]["I", row] = -values[f"i(vn{b}_0_{i})"]
+            for j, column in enumerate(ports):
+                source = f"i(vn{b}_{j}_{i})"
+                out[b]["G", (row, column)] = -values[f"real({source})"]
+                out[b]["C", (row, column)] = -values[f"imag({source})"] / (
+                    2 * math.pi * FREQUENCY
+                )
+    return out
+
+
+def expanded_line(run, wrapper, ours):
+    """capsaicin's binding of a wrapper against ngspice's expansion of it."""
+    _, _, ports, _ = WRAPPERS[wrapper]
+    mos = ours["mos"].replace(".x1.", ".x0_0.")
+    listing = (run / "cards.txt").read_text()
+    [line] = re.findall(rf": ({re.escape(mos)} .*)$", listing, re.MULTILINE)
+    fields = re.sub(r"\s*=\s*", "=", line).split()
+    outer = {f"n0_0_{i}": port for i, port in enumerate(ports)}
+    nodes = [outer.get(node, node) for node in fields[1:5]]
+    require(nodes == ours["ports"], f"{wrapper}: nodes {nodes} {ours['ports']}")
+    model = ours["model"].replace("x1:", "x0_0:")
+    require(fields[5] == model, f"{wrapper}: ngspice selects {fields[5]}, not {model}")
+    theirs = {k: float(v) for k, v in (f.split("=") for f in fields[6:])}
+    mine = {k: v for k, v in ours["line"].items() if k != "m"}
+    require(
+        mine.keys() == theirs.keys(),
+        f"{wrapper}: arguments {sorted(mine)} against {sorted(theirs)}",
+    )
+    for name, want in theirs.items():
+        require(
+            abs(mine[name] - want) <= 1e-12 * abs(want),
+            f"{wrapper}: {name} = {mine[name]!r}, ngspice {want!r}",
+        )
+    return len(theirs)
+
+
+def wrappers(work, exe, ngspice, osdi, source):
+    worst, counts = {}, {}
+    for wrapper, (library, family, _, biases) in WRAPPERS.items():
+        pooled = ({}, {})
+        path = source / MODELS / f"{library}.lib"
+        for n, (corner, celsius, inputs) in enumerate(RUNS[wrapper]):
+            label = f"{wrapper} {corner} {celsius} {inputs}"
+            got, info = ours_ports(exe, path, corner, wrapper, celsius, biases, inputs)
+            require(not info["unused"], f"{label}: unused inputs {info['unused']}")
+            require(info["kind"] == "psp103va", f"{label}: {info['kind']}")
+            run = work / f"{wrapper}-{n}"
+            want = theirs_ports(
+                run, ngspice, osdi, path, corner, wrapper, celsius, inputs
+            )
+            if family in ("clamp", "capacitor"):
+                expanded_line(run, wrapper, info)
+            row = worst.setdefault(family, dict.fromkeys(KINDS, 0.0))
+            for bias, a, b in zip(biases, got, want):
+                found = compare_ports(f"{label} at {bias}", a, b)
+                row.update({k: max(row[k], v) for k, v in found.items()})
+                for key, value in b.items():
+                    count = counts.setdefault((family, key[0]), [0, 0])
+                    count[0] += 1
+                    count[1] += max(abs(a[key]), abs(value)) <= FLOORS[key[0]]
+            for side, values in zip(pooled, (got, want)):
+                for bias, one in enumerate(values):
+                    side.update({(*key, n, bias): v for key, v in one.items()})
+            print(f"{label}: {len(biases)} biases agree", flush=True)
+        perturbation_is_seen(wrapper, *pooled)
+    for family, row in worst.items():
+        print(
+            f"{family}: "
+            + "; ".join(
+                f"{KINDS[k]} {counts[family, k][0]} entries, "
+                f"{counts[family, k][1]} at or below the floor, "
+                f"largest share of the tolerance {v:.2e}"
+                for k, v in row.items()
+            ),
+            flush=True,
+        )
+
+
+def refused(work, exe, source):
+    """A card input that does not resolve, or that the model does not
+    declare, fails with a diagnostic."""
+    models = source / MODELS
+    mod = models / "sg13g2_moscap_mod.lib"
+    # The wrappers without their corner's parameters.
+    bare = work / "bare.lib"
+    bare.write_text(f'.lib moscap_tt\n.include "{mod}"\n.endl moscap_tt\n')
+    own = work / "unhandled.lib"
+    own.write_text(
+        ".lib moscap_tt\n.subckt sg13_moscap_n g sub\n"
+        ".model card psp103va type=1 nosuchparameter=1\n"
+        "N1 sub g sub sub card w=1u l=1u\n.ends\n.endl moscap_tt\n"
+    )
+    for library, word in ((bare, "sg13g2_moscap_n_"), (own, "nosuchparameter")):
+        proc = harness(exe, "ports", library, "moscap_tt", "sg13_moscap_n", 27, "0,0")
+        require(
+            proc.returncode == 1 and word in proc.stderr,
+            f"{library.name} was not refused as expected:\n{proc.stderr}",
+        )
+        print("refused:", proc.stderr.strip(), flush=True)
+
+
+# The inverter. The transfer curve: absolute and relative allowances for the
+# output voltage (V) and the supply current (A).
+VIN = tuple(round(0.025 * k, 3) for k in range(49))
+DC_TOL = {"v(out)": (1e-6, 1e-6), "i(vdd)": (1e-12, 1e-5)}
+# The transient: gate drive (s, V), load (F), step ceiling and end.
+PWL = ((0, 0), (50e-12, 0), (100e-12, 1.2), (300e-12, 1.2), (350e-12, 0),
+       (550e-12, 0))  # fmt: skip
+LOAD, TSTEP, TSTOP = 5e-15, 0.25e-12, 550e-12
+# Sample times clear of the current steps at the drive's corners.
+SAMPLES = tuple((2.5 + 5 * k) * 1e-12 for k in range(110))
+TRAN_TOL = {
+    "v(out)": (1e-4, 1e-4),  # V
+    "i(vin)": (1e-8, 1e-3),  # A
+    "i(vdd)": (1e-7, 1e-3),  # A
+}
+
+
+def compare_series(label, got, want, tolerances):
+    """Series of equal length by name; returns the largest share."""
+    require(got.keys() == want.keys() == tolerances.keys(), f"{label}: missing")
+    worst = {}
+    for name, (atol, rtol) in tolerances.items():
+        require(len(got[name]) == len(want[name]) > 0, f"{label}: {name} points")
+        for k, (a, b) in enumerate(zip(got[name], want[name])):
+            at = abs(a - b) / (atol + rtol * abs(b)) if math.isfinite(a) else math.inf
+            require(at <= 1, f"{label}: {name}[{k}] = {a!r}, ngspice {b!r}")
+            worst[name] = max(worst.get(name, 0.0), at)
+    return worst
+
+
+def series_perturbation_is_seen(label, got, want, tolerances):
+    for name, (atol, rtol) in tolerances.items():
+        k = max(range(len(want[name])), key=lambda k: abs(want[name][k]))
+        off = list(got[name])
+        off[k] = want[name][k] + 10 * (atol + rtol * abs(want[name][k]))
+        try:
+            compare_series(label, {**got, name: off}, want, tolerances)
+        except ValueError:
+            pass
+        else:
+            raise ValueError(f"{label}: a perturbed {name} passed")
+
+
+def inverter_deck(library, osdi, drive, load, analysis, tolerances):
+    text = DECK.read_text()
+    for word, value in (
+        ("LIBRARY", library),
+        ("OSDI", osdi),
+        ("DRIVE", drive),
+        ("LOAD", load),
+        ("ANALYSIS", "\n".join(analysis)),
+        *zip(("RELTOL", "ABSTOL", "VNTOL"), tolerances),
+    ):
+        text = text.replace(f"@{word}@", str(value))
+    return text
+
+
+def table(path):
+    """The columns of a `wrdata` file with one scale column."""
+    rows = [list(map(float, line.split())) for line in path.read_text().splitlines()]
+    require(rows, f"{path} is empty")
+    return [list(column) for column in zip(*rows)]
+
+
+def interpolate(times, values, at):
+    require(all(a < b for a, b in itertools.pairwise(times)), "times do not increase")
+    require(times[0] <= at[0] and at[-1] <= times[-1], "a sample is outside")
+    out, k = [], 0
+    for t in at:
+        while times[k + 1] < t:
+            k += 1
+        f = (t - times[k]) / (times[k + 1] - times[k])
+        out.append(values[k] + f * (values[k + 1] - values[k]))
+    return out
+
+
+def inverter(work, exe, ngspice, osdi, source):
+    library = source / MODELS / "cornerMOSlv.lib"
+    proc = harness(exe, "dc", library, 27, 1.2, ",".join(map(repr, VIN)))
+    require(proc.returncode == 0, f"inverter dc: {proc.stderr}")
+    rows = [list(map(float, row.split())) for row in proc.stdout.splitlines()]
+    require([r[0] for r in rows] == list(VIN), "inverter dc: inputs differ")
+    got = {"v(out)": [r[1] for r in rows], "i(vdd)": [r[2] for r in rows]}
+    run = work / "inverter-dc"
+    deck = inverter_deck(
+        library, osdi, "0", "",
+        ["dc vin 0 1.2 0.025", "let supply = -i(vdd)",
+         "wrdata dc.txt v(out) supply"],
+        (1e-9, 1e-15, 1e-12),
+    )  # fmt: skip
+    ngspice_batch(run, ngspice, deck)
+    inputs, out, supply = table(run / "dc.txt")
+    require(
+        len(inputs) == len(VIN) and all(abs(a - b) < 1e-9 for a, b in zip(inputs, VIN)),
+        "inverter dc: ngspice inputs differ",
+    )
+    want = {"v(out)": out, "i(vdd)": supply}
+    require(out[0] > 1.19 and out[-1] < 0.01, "the inverter does not invert")
+    worst = compare_series("inverter dc", got, want, DC_TOL)
+    series_perturbation_is_seen("inverter dc", got, want, DC_TOL)
+    print(
+        f"inverter transfer curve: {len(VIN)} points, largest share of the "
+        + "tolerance "
+        + ", ".join(f"{k} {v:.2e}" for k, v in worst.items()),
+        flush=True,
+    )
+
+    drive = ",".join(f"{t!r}:{v!r}" for t, v in PWL)
+    proc = harness(exe, "tran", library, 27, 1.2, LOAD, TSTEP, TSTOP, drive)
+    require(proc.returncode == 0, f"inverter tran: {proc.stderr}")
+    mine = [
+        list(column)
+        for column in zip(
+            *(map(float, row.split()) for row in proc.stdout.splitlines())
+        )
+    ]
+    run = work / "inverter-tran"
+    deck = inverter_deck(
+        library, osdi,
+        "PWL(" + " ".join(f"{t!r} {v!r}" for t, v in PWL) + ")",
+        f"cload out 0 {LOAD!r}",
+        [f"tran {TSTEP!r} {TSTOP!r} 0 {TSTEP!r}", "let gate = -i(vin)",
+         "let supply = -i(vdd)", "wrdata tran.txt v(out) gate supply"],
+        (1e-5, 1e-12, 1e-8),
+    )  # fmt: skip
+    ngspice_batch(run, ngspice, deck)
+    theirs = table(run / "tran.txt")
+    got, want = (
+        {
+            name: interpolate(waves[0], waves[k], SAMPLES)
+            for k, name in enumerate(TRAN_TOL, 1)
+        }
+        for waves in (mine, theirs)
+    )
+    out = want["v(out)"]
+    require(max(out) > 1.1 and min(out) < 0.1, "the inverter does not switch")
+    worst = compare_series("inverter tran", got, want, TRAN_TOL)
+    series_perturbation_is_seen("inverter tran", got, want, TRAN_TOL)
+    difference = {
+        name: max(abs(a - b) for a, b in zip(got[name], want[name]))
+        for name in TRAN_TOL
+    }
+    print(
+        f"inverter transient: {len(SAMPLES)} samples, largest share of the "
+        "tolerance "
+        + ", ".join(f"{k} {v:.2e}" for k, v in worst.items())
+        + "; largest difference "
+        + ", ".join(f"{k} {v:.2e}" for k, v in difference.items()),
+        flush=True,
+    )
+
+
+def measure(work, checkout):
+    require_cases()
+    source, repo, rev = sg13_mos.passives().pin(work, checkout, INPUTS)
+    exe = sg13_mos.build(work, source, repo, rev, HARNESS, "tools/oracle/sg13-psp")
+    ngspice = output(HERE / "ngspice", "--path")
+    osdi = output(HERE / "osdi", "--path", "psp103")
+    wrappers(work, exe, ngspice, osdi, source)
+    refused(work, exe, source)
+    inverter(work, exe, ngspice, osdi, source)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--pdk", type=Path, help="a checkout of the IHP PDK at PSP_REF")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="sg13-psp.") as work:
+        work = Path(work).resolve()
+        require(not work.is_relative_to(ROOT), "set TMPDIR outside the repository")
+        measure(work, args.pdk and args.pdk.resolve())
+
+
+if __name__ == "__main__":
+    main()

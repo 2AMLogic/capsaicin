@@ -335,10 +335,16 @@ or its card, reads. `.option scale` does not scale the `N` line's
 parameters: ngspice applies it to its own MOSFETs, not to a compiled
 model's.
 `PspDevice::arguments` pairs the values with the parameter names a compiled
-model declares, and lists those it does not declare. A card of the
+model declares, and lists those it does not declare;
+`PspDevice::complete_arguments` makes such a parameter an error. The clamp
+(`nmoscl_2`, `nmoscl_4`) and MOS capacitor (`sg13_moscap_n`,
+`sg13_moscap_p`) wrappers bind the same way, their terminals wired to two
+ports. A card of the
 non-quasi-static model, as `rfmode=1` selects, is an error. What is checked
 against ngspice is in
-[the oracle's README](../tools/oracle/README.md#sg13g2-mosfet-wrappers).
+[the oracle's README](../tools/oracle/README.md#sg13g2-mosfet-wrappers)
+and, for wider cases,
+[its library devices section](../tools/oracle/README.md#sg13g2-psp-library-devices-and-inverter).
 
 ## Bin selection
 
