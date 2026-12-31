@@ -13,7 +13,7 @@ use std::process::ExitCode;
 
 use capsaicin::mna::Circuit;
 use capsaicin::newton::{OperatingPoint, Options};
-use capsaicin_modelcard::{Instance, Library};
+use capsaicin_modelcard::{Instance, Library, PSP103_INSTANCE_PARAMETERS};
 use capsaicin_verilog_a_devices::Argument;
 use common::{block, nodes};
 use psp_device::psp103va::{PSP103VAInstance, PSP103VA};
@@ -41,6 +41,9 @@ fn run(args: &[String]) -> Result<(), String> {
     let bound = device.arguments(&PSP103VA::PARAMETERS);
 
     let resolved = &device.resolved;
+    for name in PSP103_INSTANCE_PARAMETERS {
+        println!("instance_parameter {name}");
+    }
     println!("mos {}", resolved.ngspice_name("x1"));
     let model = resolved.ngspice_model_name("x1");
     println!("model {}", model.ok_or("the card has no expanded name")?);

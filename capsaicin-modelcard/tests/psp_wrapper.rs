@@ -77,6 +77,49 @@ Mfet d g s b card w=1u l=1u
   Nfet d g s b card w=1u l=1u
 .endif
 .ends
+.subckt hot d g s b temper=10 w='1u*temper'
+.model card psp103va type=1
+.if (temper > 40)
+  Nfet d g s b card w=2u l=1u
+.else
+  Nfet d g s b card w=1u l=1u
+.endif
+.ends
+.subckt warm d g s b temper=10
+.model card psp103va type=1
+Nfet d g s b card w='1u*temper' l=1u
+.ends
+.subckt untempered d g s b
+.model card psp103va type=1
+.if (temper > 40)
+  Nfet d g s b card w=2u l=1u
+.endif
+.ends
+.subckt modelonly d g s b
+.model card psp103va type=1
+Nfet d g s b card w=1u l=1u type=-1
+.ends
+.subckt missing d g s b
+.model card psp103va type=1
+Nfet d g s b card w=1u l=1u
+Nbad d g s b nowhere
+.ends
+.subckt inner d g s b
+Nbad d g s b nowhere
+.ends
+.subckt calls_missing d g s b
+.model card psp103va type=1
+Nfet d g s b card w=1u l=1u
+Xbad d g s b inner
+.ends
+.subckt cardw d g s b
+.model card psp103va type=1 w=5u
+Nfet d g s b card l=0.3u
+.ends
+.subckt defaults d g s b
+.model card psp103va
+Nfet d g s b card
+.ends
 .endl tt
 .lib scaled
 .option scale=0.5
@@ -227,4 +270,70 @@ fn a_branch_taken_on_a_draw_is_statistical() {
     assert!(device.resolved.statistical);
     let device = lib.resolve_psp(&Instance::subckt("bare")).unwrap();
     assert!(!device.resolved.statistical);
+}
+
+#[test]
+fn a_condition_reads_a_parameter_named_temper() {
+    let lib = library("temper");
+    let instance = Instance::subckt("hot").with("temper", 100.0);
+    let device = lib.resolve_psp(&instance).unwrap();
+    assert_eq!(device.resolved.w, 2e-6);
+    assert!(
+        device.unused_inputs.is_empty(),
+        "{:?}",
+        device.unused_inputs
+    );
+    let device = lib.resolve_psp(&Instance::subckt("hot")).unwrap();
+    assert_eq!(device.resolved.w, 1e-6);
+    let error = lib
+        .resolve_psp(&Instance::subckt("untempered"))
+        .unwrap_err();
+    assert!(error.message().contains("temper"), "{error}");
+}
+
+#[test]
+fn a_value_reading_temper_does_not_read_the_parameter() {
+    let device = library("warm")
+        .resolve_psp(&Instance::subckt("warm").with("temper", 500.0))
+        .unwrap();
+    assert!((device.resolved.w - 27e-6).abs() < 1e-18);
+    assert_eq!(device.unused_inputs, ["temper"]);
+}
+
+#[test]
+fn a_model_parameter_on_the_line_is_refused() {
+    let error = library("modelonly")
+        .resolve_psp(&Instance::subckt("modelonly"))
+        .unwrap_err();
+    assert!(
+        error.message().contains("unknown parameter `type`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_line_on_a_missing_model_is_reported() {
+    let lib = library("missing");
+    for name in ["missing", "calls_missing"] {
+        let error = lib.resolve_psp(&Instance::subckt(name)).unwrap_err();
+        assert!(
+            error
+                .message()
+                .contains("unable to find definition of model `nowhere`"),
+            "{name}: {error}"
+        );
+    }
+}
+
+#[test]
+fn the_card_and_psp_give_what_the_line_leaves_out() {
+    let lib = library("defaults");
+    let device = lib.resolve_psp(&Instance::subckt("cardw")).unwrap();
+    assert!((device.resolved.w - 5e-6).abs() < 1e-18);
+    assert_eq!(device.resolved.l, 0.3e-6);
+    assert_eq!(device.resolved.instance_param("w"), None);
+    let device = lib.resolve_psp(&Instance::subckt("defaults")).unwrap();
+    assert_eq!((device.resolved.w, device.resolved.l), (10e-6, 10e-6));
+    assert_eq!(device.polarity, 1);
+    assert_eq!(device.resolved.param("type"), None);
 }

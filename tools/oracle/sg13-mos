@@ -14,8 +14,11 @@ geometry, one bias and 27 degrees C:
 * the four DC currents into the terminals from the generated block are
   compared with ngspice's.
 
-Where a multiplier is written, on the call or on the `N` line, is checked on
-a wrapper of the script's own, against ngspice's `$mfactor` and currents.
+On wrappers of the script's own, against ngspice: where a multiplier is
+written, on the call or on the `N` line; which arm an `.if` on `temper`
+takes; the W and L a card or PSP gives a line that has none; and that a
+model's parameter on an `N` line and a missing model are refused. The list of
+what an `N` line takes is compared with the model's `devhelp`.
 
 A nonexistent corner and rfmode=1 must each be refused with a diagnostic.
 The command fails if a case or a value is missing or a comparison exceeds
@@ -265,13 +268,13 @@ def harness(
 def bound(text):
     """What the harness printed."""
     out = {k: {} for k in ("card", "line", "held", "unhandled", "current")}
-    out["unused"] = []
+    out["unused"], out["instance_parameter"] = [], []
     for row in text.splitlines():
         key, *rest = row.split()
         if key in ("card", "line", "held", "unhandled", "current"):
             out[key][rest[0]] = float(rest[1])
-        elif key == "unused":
-            out["unused"].append(rest[0])
+        elif key in ("unused", "instance_parameter"):
+            out[key].append(rest[0])
         else:
             out[key] = rest if key == "ports" else rest[0]
     return out
@@ -464,45 +467,175 @@ PLACEMENTS = (
 )
 
 
+def own_wrapper(work, exe, ngspice, osdi, name, subckt, call="", inputs=None):
+    """Run a wrapper of this script's own, `nfet`, in ngspice and in the
+    harness; return the run directory, ngspice's process and ours."""
+    bias = (1.0, 1.2, 0.0, 0.0)
+    run = work / f"own-{name}"
+    run.mkdir()
+    library = run / "wrapper.lib"
+    library.write_text(f".lib mos_tt\n{subckt}\n.ends\n.endl mos_tt\n")
+    deck = [
+        name,
+        f'.lib "{library}" mos_tt',
+        f".temp {CELSIUS}",
+        ".options reltol=1e-9 abstol=1e-16 vntol=1e-12",
+        *(f"v{p} {p} 0 {v}" for p, v in zip(PORTS, bias)),
+        f"x1 d g s b nfet{call}",
+        ".control",
+        f"pre_osdi {osdi}",
+        "set numdgt=15",
+        "op",
+        "print i(vd) i(vg) i(vs) i(vb)",
+        "print @n.x1.n1[_mfactor] @n.x1.n1[w] @n.x1.n1[l]",
+        "quit",
+        ".endc",
+        ".end",
+    ]
+    (run / "deck.sp").write_text("\n".join(deck) + "\n")
+    theirs = subprocess.run(
+        [ngspice, "-n", "-b", "deck.sp"],
+        cwd=run,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    proc = harness(exe, None, "nfet", inputs or {}, bias, library=library)
+    return theirs, proc
+
+
+def agrees(name, theirs, proc):
+    """Both solve: hold the dimensions, multiplier and currents together."""
+    require(theirs.returncode == 0, f"{name}: {theirs.stdout}{theirs.stderr}")
+    require(proc.returncode == 0, f"{name}: {proc.stderr}")
+    values, ours = printed(theirs.stdout), bound(proc.stdout)
+    mfactor = values["@n.x1.n1[_mfactor]"]
+    require(mfactor == float(ours["held_mfactor"]), f"{name}: $mfactor differs")
+    require(not ours["unused"], f"{name}: unused inputs {ours['unused']}")
+    held = ours["held"]
+    for key in ("w", "l"):
+        if key in held:
+            want = values[f"@n.x1.n1[{key}]"]
+            require(
+                close(held[key], want, ARGUMENT_TOL),
+                f"{name}: {key} = {held[key]!r}, ngspice {want!r}",
+            )
+    compare_currents(name, ours["current"], {p: -values[f"i(v{p})"] for p in PORTS})
+    return values
+
+
 def multipliers(work, exe, ngspice, osdi):
     """Where a multiplier is written against what ngspice makes of it: a
     wrapper with no formal `m`, on a card of its own."""
-    bias = (1.0, 1.2, 0.0, 0.0)
     for name, line, call, mfactor in PLACEMENTS:
-        run = work / f"mfactor-{name}"
-        run.mkdir()
-        library = run / "wrapper.lib"
-        library.write_text(
-            ".lib mos_tt\n.subckt nfet d g s b\n.model card psp103va type=1\n"
-            f"N1 d g s b card w=1u l=0.3u{line}\n.ends\n.endl mos_tt\n"
+        subckt = (
+            ".subckt nfet d g s b\n.model card psp103va type=1\n"
+            f"N1 d g s b card w=1u l=0.3u{line}"
         )
-        deck = [
-            "multiplier",
-            f'.lib "{library}" mos_tt',
-            f".temp {CELSIUS}",
-            ".options reltol=1e-9 abstol=1e-16 vntol=1e-12",
-            *(f"v{p} {p} 0 {v}" for p, v in zip(PORTS, bias)),
-            f"x1 d g s b nfet{call}",
-            ".control",
-            f"pre_osdi {osdi}",
-            "set numdgt=15",
-            "op",
-            "print i(vd) i(vg) i(vs) i(vb) @n.x1.n1[_mfactor]",
-            ".endc",
-            ".end",
-        ]
-        (run / "deck.sp").write_text("\n".join(deck) + "\n")
-        values = printed(output(ngspice, "-n", "-b", "deck.sp", cwd=run))
         inputs = {"m": 3} if call else {}
-        proc = harness(exe, None, "nfet", inputs, bias, library=library)
-        require(proc.returncode == 0, f"{name}: {proc.stderr}")
-        ours = bound(proc.stdout)
-        require(
-            values["@n.x1.n1[_mfactor]"] == float(ours["held_mfactor"]) == mfactor,
-            f"{name}: $mfactor differs",
+        theirs, proc = own_wrapper(
+            work, exe, ngspice, osdi, name, subckt, call, inputs
         )
-        compare_currents(name, ours["current"], {p: -values[f"i(v{p})"] for p in PORTS})
+        # A call-level `m` that does not reach the device is unused.
+        unused = ["m"] if call else []
+        require(proc.returncode == 0, f"{name}: {proc.stderr}")
+        require(bound(proc.stdout)["unused"] == unused, f"{name}: unused inputs")
+        proc.stdout = proc.stdout.replace("unused m\n", "")
+        values = agrees(name, theirs, proc)
+        require(values["@n.x1.n1[_mfactor]"] == mfactor, f"{name}: $mfactor")
         print(f"multiplier, {name}: $mfactor {mfactor} agrees", flush=True)
+
+
+# (name, the `.subckt` body of `nfet`, what follows the X line, inputs)
+AGREEING = (
+    ("guard-temper", """.subckt nfet d g s b temper=10
+.model card psp103va type=1
+.if (temper > 40)
+N1 d g s b card w=2u l=0.3u
+.else
+N1 d g s b card w=1u l=0.3u
+.endif""", " temper=100", {"temper": 100}),
+    ("card-width", """.subckt nfet d g s b
+.model card psp103va type=1 w=5u
+N1 d g s b card l=0.3u""", "", {}),
+    ("psp-defaults", """.subckt nfet d g s b
+.model card psp103va
+N1 d g s b card""", "", {}),
+)  # fmt: skip
+# (name, the body, what ngspice says, what the harness says)
+BOTH_REFUSE = (
+    ("guard-no-temper", """.subckt nfet d g s b
+.model card psp103va type=1
+.if (temper > 40)
+N1 d g s b card w=2u l=0.3u
+.endif""", "Undefined parameter [temper]", "temper"),
+    ("model-type-on-line", """.subckt nfet d g s b
+.model card psp103va type=1
+N1 d g s b card w=1u l=0.3u type=-1""",
+     "unknown parameter (type)", "unknown parameter `type`"),
+    ("model-vfbo-on-line", """.subckt nfet d g s b
+.model card psp103va type=1
+N1 d g s b card w=1u l=0.3u vfbo=-1""",
+     "unknown parameter (vfbo)", "unknown parameter `vfbo`"),
+    ("missing-model", """.subckt nfet d g s b
+.model card psp103va type=1
+N1 d g s b card w=1u l=0.3u
+N2 d g s b missing""",
+     "Unable to find definition of model", "model `missing`"),
+)  # fmt: skip
+
+
+def selections(work, exe, ngspice, osdi):
+    """What a wrapper selects, defaults or refuses, against ngspice."""
+    for name, subckt, call, inputs in AGREEING:
+        theirs, proc = own_wrapper(
+            work, exe, ngspice, osdi, name, subckt, call, inputs
+        )
+        values = agrees(name, theirs, proc)
+        print(
+            f"{name}: w {values['@n.x1.n1[w]']:g}, currents agree",
+            flush=True,
+        )
+    for name, subckt, their_word, our_word in BOTH_REFUSE:
+        theirs, proc = own_wrapper(work, exe, ngspice, osdi, name, subckt)
+        text = theirs.stdout + theirs.stderr
+        require(
+            their_word.lower() in text.lower() and "i(vd) =" not in text,
+            f"{name}: ngspice did not refuse:\n{text}",
+        )
+        require(
+            proc.returncode == 1 and our_word in proc.stderr,
+            f"{name}: not refused as expected:\n{proc.stderr}",
+        )
+        print(f"{name}: refused by both", flush=True)
+
+
+def instance_parameters(work, ngspice, osdi, ours):
+    """capsaicin's list of what an `N` line takes against the model's."""
+    run = work / "devhelp"
+    run.mkdir()
+    deck = [
+        "devhelp",
+        ".model card psp103va type=1",
+        "vd d 0 0",
+        "N1 d d d d card",
+        ".control",
+        f"pre_osdi {osdi}",
+        "devhelp psp103va",
+        "quit",
+        ".endc",
+        ".end",
+    ]
+    (run / "deck.sp").write_text("\n".join(deck) + "\n")
+    text = output(ngspice, "-n", "-b", "deck.sp", cwd=run)
+    [_, table] = text.split("Instance Parameters")
+    rows = re.findall(r"^\s*\d+\s+(\S+)\s+(?:in|inout)\s", table, re.MULTILINE)
+    theirs = {r.lower() for r in rows} - {"m", "_mfactor"}
+    require(
+        theirs == set(ours),
+        f"instance parameters differ: {sorted(theirs ^ set(ours))}",
+    )
+    print(f"{len(theirs)} instance parameters agree with devhelp", flush=True)
 
 
 def check(run, exe, ngspice, osdi, source, wrapper, library):
@@ -560,6 +693,7 @@ def measure(work, checkout):
             flush=True,
         )
         if wrapper == DROPPED[0]:
+            instance_parameters(work, ngspice, osdi, ours["instance_parameter"])
             dropped_is_seen(exe, source, wrapper, ours)
         # The comparison must see a change of 100 tolerances in one current.
         off = dict(ours["current"])
@@ -574,6 +708,7 @@ def measure(work, checkout):
         refused(exe, source, wrapper, {**inputs, "rfmode": 1}, "mos_tt",
                 ["rfmode = 1", "pspnqs103va"])  # fmt: skip
     multipliers(work, exe, ngspice, osdi)
+    selections(work, exe, ngspice, osdi)
     print(f"{SCALED} under .option scale={SCALE}:", flush=True)
     run = work / "scaled"
     run.mkdir()

@@ -317,6 +317,17 @@ card, chosen by `.if` blocks. The reader evaluates `.if`, `.elseif` and
 error. An `.if` outside every subcircuit is not evaluated and leaves a
 warning.
 
+A condition is read as ngspice reads it when it expands the deck: its names
+are parameters and nothing else. A parameter named `temper` is read like any
+other, and `temper`, `pi`, `e`, `time` or `hertz` with no parameter of that
+name is an error. In a value, `temper` stays the circuit temperature.
+
+An `N` line whose model nothing defines is an error. On a PSP card, a line
+may leave `w` or `l` to the card, and the card to PSP's default of 10 µm,
+when the family has one card; a card without `type` is n-channel. A
+parameter on the line that is not one of PSP's instance parameters
+([`PSP103_INSTANCE_PARAMETERS`]) is an error, as in ngspice.
+
 `Library::resolve_psp` returns the card and the `N` line's effective
 values, the polarity, the port each terminal is wired to, the multiplier
 and the instance parameters that no evaluated condition, nor the line taken

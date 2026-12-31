@@ -421,6 +421,14 @@ impl Library {
                 .is_some_and(|target| self.is_psp_model(from, target))
     }
 
+    /// Whether an element names a model that nothing in reach defines.
+    pub(crate) fn is_undefined_model(&self, from: ScopeId, element: &Element) -> bool {
+        element
+            .target
+            .as_deref()
+            .is_some_and(|target| self.find_family(from, target).is_none())
+    }
+
     /// Whether the family `target` names from scope `from` holds PSP cards.
     pub(crate) fn is_psp_model(&self, from: ScopeId, target: &str) -> bool {
         self.find_family(from, target)

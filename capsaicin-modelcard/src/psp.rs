@@ -18,13 +18,58 @@ use crate::error::Error;
 use crate::library::Library;
 use crate::resolve::{resolve_reads, Instance, ResolvedInstance};
 
+/// What ngspice-47 takes on the `N` line of a `psp103va` device, besides the
+/// multiplier `m` or `_mfactor`: PSP103's instance parameters, their aliases,
+/// and the `temp` and `dt` of the simulator. Every other name is a model's
+/// alone or nobody's, and ngspice refuses the line. `tools/oracle/sg13-mos`
+/// holds this list to the model's `devhelp`.
+pub const PSP103_INSTANCE_PARAMETERS: [&str; 37] = [
+    "l",
+    "w",
+    "sa",
+    "sb",
+    "sd",
+    "sca",
+    "scb",
+    "scc",
+    "sc",
+    "nf",
+    "ngcon",
+    "xgw",
+    "nrs",
+    "nrd",
+    "jw",
+    "delvto",
+    "factuo",
+    "delvtoedge",
+    "factuoedge",
+    "absource",
+    "lssource",
+    "lgsource",
+    "abdrain",
+    "lsdrain",
+    "lgdrain",
+    "as",
+    "ps",
+    "ad",
+    "pd",
+    "mult",
+    "trise",
+    "dtemp",
+    "dta",
+    "ifactor",
+    "cfactor",
+    "temp",
+    "dt",
+];
+
 /// A PSP MOSFET resolved from a library.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PspDevice {
     /// The card and the effective values it and the `N` line give.
     pub resolved: ResolvedInstance,
     /// 1 for an n-channel device and -1 for a p-channel one: the card's
-    /// `type`.
+    /// `type`, 1 where it gives none.
     pub polarity: i8,
     /// The port of the wrapper each terminal of the device is wired to, in
     /// the model's order `d`, `g`, `s`, `b`.
@@ -111,8 +156,20 @@ impl Library {
             }
             other => return fail(format!("`{}` is a `{other}` card, not PSP", resolved.bin)),
         }
+        // `m` stands for the multiplier under either spelling.
+        if let Some(name) = resolved
+            .instance_params
+            .keys()
+            .find(|name| *name != "m" && !PSP103_INSTANCE_PARAMETERS.contains(&name.as_str()))
+        {
+            return fail(format!(
+                "`{}`: unknown parameter `{name}`: not an instance parameter of `psp103va`",
+                resolved.mos
+            ));
+        }
+        // PSP's `type` is 1 where the card leaves it out.
         let polarity = match resolved.param("type") {
-            Some(1.0) => 1,
+            None | Some(1.0) => 1,
             Some(-1.0) => -1,
             _ => return fail(format!("card `{}` has no `type` of 1 or -1", resolved.bin)),
         };

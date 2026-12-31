@@ -498,6 +498,13 @@ takes only the line's (`m` or `_mfactor`, the one written last). The values
 the generated device holds are what is compared with the queries, and the run
 withholds one argument, `CFRW` of `sg13_lv_nmos`, to see that fail.
 
+More wrappers of the script's own are held to ngspice: an `.if` on a
+`temper` parameter, a W left to the card, and W, L and `type` left to PSP
+must give the same dimensions and currents; an `.if` on `temper` without
+such a parameter, `type` or `vfbo` on the `N` line, and a second `N` line on
+a missing model must be refused by both. capsaicin's list of PSP's instance
+parameters is compared with the model's `devhelp`.
+
 Compared, and the tolerances:
 
 - the selected model's expanded name, its type, its `type` (polarity) and

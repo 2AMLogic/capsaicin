@@ -111,6 +111,10 @@ const SCALED_BY_LENGTH: [&str; 5] = ["l", "w", "sa", "sb", "sd"];
 const SCALED_BY_AREA: [&str; 2] = ["ad", "as"];
 const SCALED_BY_PERIMETER: [&str; 2] = ["pd", "ps"];
 
+/// PSP103's `L` and `W` when neither the `N` line nor its card gives one, in
+/// metres: what ngspice-47 reports (`tools/oracle/sg13-mos`).
+const PSP_DEFAULT_DIMENSION: f64 = 10e-6;
+
 /// Names of the instance's parameters that a value depends on.
 type Inputs = BTreeSet<Box<str>>;
 
@@ -840,6 +844,14 @@ impl<'a> Walk<'a> {
                     found.push(mosfet);
                 }
                 'x' => found.extend(self.call(id, element)?),
+                'n' if lib.is_undefined_model(id, element) => {
+                    return Err(Error::new(format!(
+                        "`{}`: unable to find definition of model `{}`",
+                        element.name,
+                        element.target.as_deref().unwrap_or_default()
+                    ))
+                    .at(element.location.clone()))
+                }
                 _ => self
                     .wrapper
                     .push(format!("{}:{}", element.kind(), element.name).into()),
@@ -1039,7 +1051,8 @@ impl<'a> Walk<'a> {
         let scope = self.lib.scope(id);
         scope.elements.iter().all(|element| match element.kind() {
             'm' => false,
-            'n' => !self.lib.is_psp(id, element),
+            // One whose model is missing is walked, to be reported.
+            'n' => !self.lib.is_psp(id, element) && !self.lib.is_undefined_model(id, element),
             'x' => element
                 .target
                 .as_deref()
@@ -1417,9 +1430,9 @@ fn active(
     drawn: &Cell<bool>,
 ) -> Result<bool, Error> {
     let mut holds = |condition: &crate::ast::Condition| -> Result<bool, Error> {
-        read.extend(bindings.inputs_of_text(&condition.text));
+        read.extend(bindings.inputs_of_condition(&condition.text));
         let value = Expr::parse(&condition.text)
-            .and_then(|e| e.eval_pair(bindings, NOMINAL_TEMPERATURE))
+            .and_then(|e| e.eval_pair_expanding(bindings))
             .map_err(|e| {
                 Error::new(format!("{} (`.if {}`)", e.message(), condition.text))
                     .at(condition.location.clone())
@@ -1611,8 +1624,20 @@ impl<'a> Bindings<'a> {
         }
     }
 
-    /// The instance's parameters that an expression here depends on.
+    /// The instance's parameters that a value here depends on.
     fn inputs_of_text(&self, text: &str) -> Inputs {
+        // In a value `temper` is the circuit temperature: a parameter of
+        // that name is not read.
+        self.inputs_of_names(text, |name| name != "temper")
+    }
+
+    /// The instance's parameters that an `.if` condition here depends on:
+    /// every name in it is a parameter's ([`Expr::eval_pair_expanding`]).
+    fn inputs_of_condition(&self, text: &str) -> Inputs {
+        self.inputs_of_names(text, |_| true)
+    }
+
+    fn inputs_of_names(&self, text: &str, is_parameter: fn(&str) -> bool) -> Inputs {
         let mut inputs = Inputs::new();
         if !self.tracks {
             return inputs;
@@ -1620,8 +1645,11 @@ impl<'a> Bindings<'a> {
         // An expression that does not parse fails where it is evaluated.
         if let Ok(expression) = Expr::parse(text) {
             for name in expression.identifiers() {
-                if let Some(&at) = self.by_name.get(name.to_ascii_lowercase().as_str()) {
-                    inputs.extend(self.locals[at].inputs.iter().cloned());
+                let name = name.to_ascii_lowercase();
+                if let Some(&at) = self.by_name.get(name.as_str()) {
+                    if is_parameter(&name) {
+                        inputs.extend(self.locals[at].inputs.iter().cloned());
+                    }
                 }
             }
         }
@@ -1955,9 +1983,23 @@ fn mos(
             *v *= scale;
         }
     }
-    let (Some(&l), Some(&w)) = (instance_params.get("l"), instance_params.get("w")) else {
-        return Err(Error::new(format!("MOSFET `{who}` names no `l` or `w`")).at(line_location));
+    // A compiled model's `N` line may leave a dimension to its card, and
+    // the card to PSP's default. Which of several bins would give it is not
+    // known before one is picked.
+    let dimension = |name: &str| -> Result<f64, Error> {
+        if let Some(&value) = instance_params.get(name) {
+            return Ok(value);
+        }
+        if let (true, [only]) = (compiled, &family.bins[..]) {
+            let card = &lib.scope(owner).models[only];
+            let Some(param) = card.params.iter().find(|p| &*p.name == name) else {
+                return Ok(PSP_DEFAULT_DIMENSION);
+            };
+            return Ok(model_bindings.eval(&param.value, &param.location)?.number);
+        }
+        Err(Error::new(format!("MOSFET `{who}` names no `l` or `w`")).at(line_location.clone()))
     };
+    let (l, w) = (dimension("l")?, dimension("w")?);
     let nf = instance_params.get("nf").copied().unwrap_or(1.0);
     let (bin, card) = select_bin(
         model_bindings,
