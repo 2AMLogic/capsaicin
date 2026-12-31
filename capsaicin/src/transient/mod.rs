@@ -673,8 +673,8 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     newton_rhs: Vec<f64>,
     /// The update of one Newton iteration.
     update: Vec<f64>,
-    /// What the error weight of each unknown gains from the voltage error
-    /// of the terminal charges at a step where a current may step.
+    /// What the error weight of each unknown gains from the response to
+    /// the terminal charges at a step where a current may step.
     allowance: Vec<f64>,
     /// The summed magnitudes of the responses to the charge errors.
     response: Vec<f64>,
@@ -1898,8 +1898,9 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// returns whether any unknown earns one.
     ///
     /// The instances whose capacitance moves over the step are not linear
-    /// in their voltages there: a current they draw may step. The currents
-    /// that follow one of them are allowed its response, and at a detected
+    /// in their voltages there: a current they draw may step, by about the
+    /// change of the capacitance times the slew. The currents that follow
+    /// one of them are allowed the response to that, and at a detected
     /// crossing the voltages that follow too. An unknown that has
     /// alternated over the last three steps, as the trapezoidal rule
     /// carries a step on, is allowed the response of every instance.
@@ -1947,9 +1948,10 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             && (a - b).abs() > self.tran.reltol * a.abs() + absolute
     }
 
-    /// Sums into `response` how far every unknown can move for a voltage
-    /// error of the terminal charges, divided by the step length: of the
-    /// marked instances, or of all that can jump. The response follows
+    /// Sums into `response` how far every unknown can move for a current at
+    /// the terminals, divided by the step length: the change of capacitance
+    /// times the change of voltage of the marked instances, or the
+    /// capacitance times a voltage error of all that can jump. The response follows
     /// series and controlled sources alike. Each terminal is solved for on
     /// its own and the magnitudes added, so that the opposite currents of
     /// two terminals do not cancel in an observer of their difference.
@@ -1979,9 +1981,16 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                         let at = placed.node(lane, col);
                         if at != NO_SLOT {
                             let v = self.solved[at as usize];
-                            let voltage = self.tran.vntol + self.tran.reltol * v.abs();
-                            self.newton_rhs[node as usize] +=
-                                charges.capacitance(row, col, lane).abs() * voltage / h;
+                            let c = charges.capacitance(row, col, lane);
+                            // A capacitance that moved over the step steps
+                            // the current by its change times the slew.
+                            let charge = if all {
+                                c.abs() * (self.tran.vntol + self.tran.reltol * v.abs())
+                            } else {
+                                (c - group.before.capacitance(row, col, lane)).abs()
+                                    * (v - self.state.x[at as usize]).abs()
+                            };
+                            self.newton_rhs[node as usize] += charge / h;
                             driven = true;
                         }
                     }

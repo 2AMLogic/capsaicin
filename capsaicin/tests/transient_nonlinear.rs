@@ -2164,6 +2164,94 @@ fn check_gate_ammeter(neighbour: bool) {
     }
 }
 
+/// A [`MosfetBlock`] that does not declare its capacitance jumps.
+struct NoJump<'a>(&'a MosfetBlock);
+
+impl Block for NoJump<'_> {
+    fn terminals(&self) -> usize {
+        self.0.terminals()
+    }
+
+    fn evaluate(&self, v: &[f64], gmin: f64, out: &mut Linearized) {
+        self.0.evaluate(v, gmin, out);
+    }
+
+    fn has_charge(&self) -> bool {
+        true
+    }
+
+    fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {
+        self.0.evaluate_charge(v, out);
+    }
+}
+
+/// A gate driven where its capacitance moves smoothly with bias: the
+/// current that supplies it is resolved as it is when the block declares
+/// no jump.
+#[test]
+fn a_varying_mosfet_gate_current_keeps_its_error_control() {
+    let mut params = Params::with_polarity(Polarity::Nmos);
+    params.set("toxe", 4e-9);
+    let card = Dc::new(params, Polarity::Nmos, 27.0);
+    let instance = Instance {
+        w: 10e-6,
+        l: 1e-6,
+        m: 300.0,
+        ..Default::default()
+    };
+    let block = MosfetBlock::new([(&card, &instance)]).unwrap();
+    let smooth = NoJump(&block);
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("vb", "bias", "0", 0.4)
+        .current_source("i1", "0", "out", 0.0)
+        .resistor("r1", "out", "bias", 100.0)
+        .voltage_source("vsense", "out", "gate", 0.0)
+        .nonlinear("m1", block.connections(0, ["0", "gate", "0", "0"], "m1"));
+    let assembly = circuit.assemble().unwrap();
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let run = |block: &dyn Block, tmax: f64| {
+            let mut tran = Tran::new(10e-12, 20e-9);
+            tran.tmax = Some(tmax);
+            tran.method = method;
+            let sine = Waveform::sin(0.0, 1e-6, Some(1e9), None, None, None, tran.tstop).unwrap();
+            let sources = Sources::new([("i1", sine)]);
+            let blocks: [(&dyn Block, &[usize]); 1] = [(block, &[0])];
+            let result = TransientAnalysis::with_blocks(
+                &assembly,
+                tran,
+                &sources,
+                &Default::default(),
+                &blocks,
+            )
+            .unwrap()
+            .run()
+            .unwrap();
+            let current = result.signal("i(vsense)").unwrap().to_vec();
+            (result.times().to_vec(), current)
+        };
+        let (fine_t, fine_i) = run(&smooth, 1e-12);
+        let worst = |(times, current): (Vec<f64>, Vec<f64>)| {
+            times
+                .iter()
+                .zip(current)
+                .map(|(&t, measured)| {
+                    let at = fine_t
+                        .partition_point(|&s| s < t)
+                        .clamp(1, fine_t.len() - 1);
+                    let w = (t - fine_t[at - 1]) / (fine_t[at] - fine_t[at - 1]);
+                    (measured - (fine_i[at - 1] + w * (fine_i[at] - fine_i[at - 1]))).abs()
+                })
+                .fold(0.0, f64::max)
+        };
+        let (ordinary, jumping) = (worst(run(&smooth, 2e-9)), worst(run(&block, 2e-9)));
+        assert!(
+            jumping < 5e-9,
+            "{method:?}: ammeter error {jumping:e} A, {ordinary:e} A without the jump"
+        );
+    }
+}
+
 /// [`NoRoot`] with a charge between its two inputs, returned through the
 /// output: zero whenever the inputs are tied.
 struct NoRootWithCharge;

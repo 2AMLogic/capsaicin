@@ -393,15 +393,18 @@ one of them are allowed its response, and at a detected crossing the node
 voltages that respond too. Other instances add nothing to it. Second, an
 unknown that has alternated over the last three steps, as the trapezoidal
 rule carries a step on, is allowed the response of every such instance. For
-the response, `|dQ_i/dV_j| (vntol + reltol |V_j|) / h` of each terminal
-charge, summed over the terminal voltages, is injected at the terminal's
-node, and the step's Jacobian is solved, once per terminal index; the
+the response, a current for each terminal charge, summed over the terminal
+voltages, is injected at the terminal's node: in the first case
+`|change of dQ_i/dV_j over the step| |change of V_j| / h`, the size of the
+step that a capacitance change puts in the current, and in the second
+`|dQ_i/dV_j| (vntol + reltol |V_j|) / h`. The step's Jacobian is then
+solved, once per terminal index; the
 magnitudes of the responses are added, so opposite terminal currents do not
 cancel in an observer of their difference. Series and controlled sources
 therefore follow the current they carry or copy. A charge that stays linear,
 and the charges of smooth blocks such as a diode, keep the usual weights.
 An instance whose capacitance moves on an otherwise smooth step still earns
-its allowance.
+the first allowance, which shrinks in proportion to the step.
 
 `Block::capacitance_crossing` checks the accepted and trial voltages of a
 failing step for a corner. In BSIM4 this includes the drain/source exchange and the

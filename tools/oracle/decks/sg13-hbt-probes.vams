@@ -1,0 +1,19 @@
+// Modified by capsaicin for the external OpenVAF diagnostic build.
+// These additional operating-point probes only read model quantities.
+// The intrinsic base sees three positive branch ends. The intrinsic emitter
+// sees the negative ends of both base/emitter branches.
+(* units="C" *) real probe_qbi, probe_qei;
+(* units="s" *) real probe_tff;
+(* units="F" *) real probe_cbi_bi, probe_cbi_ci, probe_cbi_ei;
+(* units="F" *) real probe_cei_bi, probe_cei_ci, probe_cei_ei;
+analog begin
+    probe_qbi = Qbe + Qbc + Qbcx;
+    probe_qei = -(Qbe + Qbex);
+    probe_tff = tff;
+    probe_cbi_bi = ddx(probe_qbi, V(bi));
+    probe_cbi_ci = ddx(probe_qbi, V(ci));
+    probe_cbi_ei = ddx(probe_qbi, V(ei));
+    probe_cei_bi = ddx(probe_qei, V(bi));
+    probe_cei_ci = ddx(probe_qei, V(ci));
+    probe_cei_ei = ddx(probe_qei, V(ei));
+end

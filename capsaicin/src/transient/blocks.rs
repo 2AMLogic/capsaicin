@@ -67,7 +67,7 @@ pub(super) struct Group<'a> {
     present: Vec<f64>,
     /// The charges at the accepted point, to compare a trial's
     /// capacitances against.
-    before: Charges,
+    pub(super) before: Charges,
     /// The lanes [`capacitance_varies`](TransientAnalysis::capacitance_varies)
     /// marked.
     pub(super) moving: Vec<bool>,
