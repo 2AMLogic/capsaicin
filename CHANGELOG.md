@@ -22,6 +22,10 @@ changed, and why it matters. The format is set out in
   control can restart at that crossing, including when the step shows in a
   controlled voltage, and still checks the currents of independent branches
   (#124).
+- SG13G2's non-quasi-static PSP path: `Library::resolve_psp` now binds the
+  `pspnqs103va` cards that `rfmode=1` selects, and `tools/oracle/sg13-nqs`
+  compares the four MOSFET wrappers and both ESD clamps with ngspice-47 in DC
+  port currents and port admittances from 1 MHz to 100 GHz (#662).
 - `tools/oracle/sg13-hbt` checks the nominal SG13G2 HBT's forward storage
   and charge derivatives, and compares its current gain, fT and switching
   waveform with both ngspice VBIC references at 27 and 75 °C (#685).
@@ -253,6 +257,10 @@ changed, and why it matters. The format is set out in
 
 ### Fixed
 
+- `AcAnalysis::refined` adds one step of iterative refinement to each AC
+  solve, off by default. With the non-quasi-static PSP model, small parts of a
+  solution, such as the real part of a gate admittance, lose digits without
+  it (#662).
 - `tools/oracle/test-osdi.sh --record` preserves the expected files if the
   oracle returns incomplete, duplicate or nonfinite samples (#583).
 - The block of a large Verilog-A module, such as PSP's, builds with debug

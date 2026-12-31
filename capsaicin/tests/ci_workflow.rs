@@ -1818,6 +1818,7 @@ fn sg13_blocks_run_in_the_models_job_with_its_toolchain() {
         "tools/oracle/sg13-hbt",
         "tools/oracle/sg13-mos",
         "tools/oracle/sg13-psp",
+        "tools/oracle/sg13-nqs",
     ] {
         let compare = first_run_match(&steps, &[command]).expect("no SG13G2 comparison");
         assert!(
@@ -1825,6 +1826,10 @@ fn sg13_blocks_run_in_the_models_job_with_its_toolchain() {
             "install the toolchain before emitting the blocks"
         );
     }
+    let controls = first_run_match(&steps, &["python3", "tools/oracle/test_sg13_nqs.py"])
+        .expect("no SG13G2 NQS control tests");
+    let nqs = first_run_match(&steps, &["tools/oracle/sg13-nqs"]).expect("no NQS comparison");
+    assert!(controls < nqs);
 }
 
 const MODELS_HEADER: &str = "    needs: oracle\n    runs-on: ubuntu-24.04\n";
