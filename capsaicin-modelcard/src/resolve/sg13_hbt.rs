@@ -106,7 +106,10 @@ impl Library {
         check_geometry(base, &bindings, &body.location)?;
         let eval = |value: &ParamValue, at: &Location| {
             let (number, shifted) = value.eval_pair_at(&bindings, at, celsius)?;
-            if shifted.is_some_and(|v| v != number) {
+            // Any draw met, not only one that moves the value: shifting every
+            // draw together cancels independent ones, as in
+            // `agauss(..) - agauss(..)`.
+            if shifted.is_some() {
                 return Err(Error::new("statistical HBT cards are unsupported").at(at.clone()));
             }
             Ok(number)
@@ -200,6 +203,13 @@ fn model_parameters(
     {
         return Err(unsupported("Q model type or level"));
     }
+    if !card.positionals.is_empty() {
+        return Err(Error::new(format!(
+            "unsupported level-9 card words without `=`: `{}`",
+            card.positionals.join(" ")
+        ))
+        .at(card.location.clone()));
+    }
     let mut parameters = BTreeMap::new();
     for p in &q.params {
         let value = eval(&p.value, &p.location)?;
@@ -235,6 +245,9 @@ fn check_geometry(base: &str, bindings: &Bindings<'_>, at: &Location) -> Result<
     let unsupported =
         |what: &str| Error::new(format!("unsupported {what} in `{base}`")).at(at.clone());
     let local = |key| {
+        if bindings.lookup_shifted(key).is_some() {
+            return Err(Error::new("statistical HBT cards are unsupported").at(at.clone()));
+        }
         bindings
             .lookup(key)
             .ok_or_else(|| unsupported(&format!("missing `{key}`")))

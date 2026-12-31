@@ -48,3 +48,52 @@ fn reports_unmapped_wrapper_and_model_inputs() {
         assert!(err.message().contains(unknown), "{err}");
     }
 }
+
+/// The fixture with every `from` replaced, loaded from a scratch file.
+fn edited(file: &str, from: &str, to: &str) -> Library {
+    let text = include_str!("fixtures/sg13_hbt.lib");
+    assert!(text.contains(from), "{from}");
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(file);
+    std::fs::write(&path, text.replace(from, to)).unwrap();
+    Library::load_section(path, "example").unwrap()
+}
+
+#[test]
+fn rejects_a_card_parameter_in_either_spelling() {
+    for (file, spelling, unknown) in [
+        ("hbt_spaced.lib", "xikf 4", "`xikf 4`"),
+        ("hbt_assigned.lib", "xikf=4", "`xikf`"),
+    ] {
+        let to = format!("npn {spelling} level=9");
+        let library = edited(file, "npn level=9", &to);
+        let err = library
+            .resolve_sg13_hbt(&Instance::subckt("npn13g2"), 27.0)
+            .unwrap_err();
+        assert!(err.message().contains(unknown), "{err}");
+    }
+}
+
+#[test]
+fn rejects_draws_even_when_their_shifts_cancel() {
+    let cancelling = "1+agauss(0,0.1,1)-agauss(0,0.1,1)";
+    for (file, from, to) in [
+        // Through a corner parameter into the model card.
+        (
+            "hbt_corner_draw.lib",
+            "corner=7",
+            format!("corner={{{cancelling}}}"),
+        ),
+        // Into a wrapper switch that no card expression reads.
+        (
+            "hbt_switch_draw.lib",
+            "sw_nqs=0",
+            format!("sw_nqs={{{cancelling}-1}}"),
+        ),
+    ] {
+        let library = edited(file, from, &to);
+        let err = library
+            .resolve_sg13_hbt(&Instance::subckt("npn13g2"), 27.0)
+            .unwrap_err();
+        assert!(err.message().contains("statistical"), "{err}");
+    }
+}
