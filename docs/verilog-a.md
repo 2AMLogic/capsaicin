@@ -2952,8 +2952,11 @@ A p-channel card reverses both voltages. Source and bulk are at 0 V. The
 four core biases run over the Cartesian product of length, fins and
 temperature: 24 pairs × 32 = **768 core cases**. The two extra biases run at
 21 nm, one fin and both temperatures: 96 cases. **864 cases are declared and
-864 executed**. A declared case that does not run, or a missing, repeated,
-unexpected or nonfinite result, fails the command.
+864 executed**. The runner checks each pair's physical inputs against the
+required geometry, temperature and bias combinations, and checks the region
+name against the signed voltages. A missing or repeated operating point, a
+missing or unexpected measurement file, or a repeated or nonfinite result
+fails the command.
 
 Each case compares 4 terminal currents, 16 DC conductances and the 16
 complex admittances at 1, 10, 100 and 1000 MHz, real and imaginary parts
@@ -2967,30 +2970,35 @@ Every card and corner pair has an imaginary reference component above 1e-20 S.
 
 | Observable | Absolute | Relative | Largest absolute difference |
 |---|---:|---:|---:|
-| Drain and source current | 5e-13 A | 1e-7 | 3.41e-13 A |
+| Drain current | 5e-13 A | 1e-7 | 3.41e-13 A |
+| Source current | 1e-17 A | 1e-7 | 1.76e-19 A |
 | Gate current | 1e-24 A | 1e-7 | 1.08e-24 A, over gate and bulk |
 | Bulk current | 1e-100 A | 1e-7 | included in the gate row |
-| Drain and source rows, DC conductance | 5e-13 S | 1e-7 | 2.27e-13 S |
-| Drain and source rows, real admittance | 5e-13 S | 1e-7 | 2.27e-13 S |
+| Gdd, Gss | 5e-13 S | 1e-7 | 2.27e-13 S |
+| Re(Ydd), Re(Yss) | 5e-13 S | 1e-7 | 2.27e-13 S |
+| Off-diagonal drain and source rows, DC conductance | 1e-17 S | 1e-7 | 6.51e-19 S |
+| Off-diagonal drain and source rows, real admittance | 1e-17 S | 1e-7 | 6.78e-19 S |
 | Gate and bulk rows, DC conductance | 1e-24 S | 1e-7 | 3.58e-23 S |
 | Gate and bulk rows, real admittance | 1e-17 S | 1e-7 | 3.58e-23 S |
 | Imaginary admittance, all rows | 1e-20 S | 1e-7 | 1.27e-21 S |
 | Six-terminal charge sum | 1e-30 C | 0 | 1.23e-32 C |
 | Charge partial | 1e-26 F | 1e-6 | 5.96e-26 F |
 
-**The drain and source floor.** The cards set `rshs = rshd = 0`, which the
-model raises to a 1 mΩ access resistance. A drain or source current is then
-the difference of two terms near 1000 S × 0.7 V = 700 A, and a conductance is
-what is left after eliminating an internal node from entries near 1000 S. One
-unit in the last place of either size is 2^-43 = 1.14e-13 (A or S). The failures at the synthetic
-grid's 1e-17 floor were all on drain or source rows and at most three such
-steps. A diagnostic run, not part of the command, replaced `rshs = 0` with
+**Access-resistance roundoff.** The cards set `rshs = rshd = 0`, which the
+model raises to a 1 mΩ access resistance. At |Vd| = 0.7 V the drain
+current subtracts two terms near 1000 S × 0.7 V = 700 A. The drain and
+source diagonal conductances eliminate internal nodes from entries near
+1000 S. One unit in the last place at either magnitude is 2^-43, or about
+1.14e-13 A or S. Only Id, Gdd, Gss, Re(Ydd) and Re(Yss) needed more than
+the 1e-17 absolute floor. The largest difference was three such steps.
+A diagnostic run, separate from the grid above, replaced `rshs = 0` with
 `rshs = 50 nrs = 1` (and `rshd` likewise) in the original and adapted cards.
 All 864 cases then passed with 1e-17 A and S floors on those rows, with
-largest differences of 5.92e-18 A and 6.94e-18 S. So the 5e-13 floor is
-double-precision resolution, not a model difference. It also means that
-drain and source values below about 1e-12 A or S are only bounded, not
-resolved, on the real cards.
+largest differences of 5.92e-18 A and 6.94e-18 S. On the original cards
+the 5e-13 floor limits sensitivity for the five entries above. For example,
+at SS `nmos_sram`, 21 nm, one fin and 25 °C in the off state, ngspice gives
+Is = −3.98e-13 A and Gsd = −2.85e-13 S. The 1e-17 floors on those entries
+allow the regression check to detect either value being replaced with zero.
 
 The same resolution sets the iteration's current tolerance: both sides use
 `abstol = 1e-12` A on the grid, with `reltol = 1e-11` and `vntol = 1e-12` V.

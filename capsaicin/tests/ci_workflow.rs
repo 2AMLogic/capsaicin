@@ -1794,9 +1794,14 @@ fn bsimcmg_block_is_compared_with_the_pinned_models() {
     let steps = job_steps(field(workflow, &["jobs", MODELS_JOB]).expect("no models job"));
     let models = first_run_match(&steps, &[ORACLE_MODELS, "--version"]).expect("no pinned models");
     let install = first_run_match(&steps, &[INSTALL_TOOLCHAIN]).expect("no Rust toolchain");
-    let block = first_run_match(&steps, &["tools/oracle/bsimcmg-device --check", "--asap7"])
-        .expect("no BSIM-CMG comparison on the pinned ASAP7 cards");
-    assert!(models < block && install < block);
+    let block = first_run_match(
+        &steps,
+        &["tools/oracle/bsimcmg-device --check", "--asap7", "--keep"],
+    )
+    .expect("no BSIM-CMG comparison on the pinned ASAP7 cards");
+    let retained = first_run_match(&steps, &["python3", "tools/oracle/test_asap7_grid.py"])
+        .expect("no checks on the retained ASAP7 grid");
+    assert!(models < block && install < block && block < retained);
 }
 
 #[test]

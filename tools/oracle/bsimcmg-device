@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import defaultdict
 from pathlib import Path
 
 import asap7
@@ -26,10 +27,10 @@ NODES = (*PORTS, "di", "si")
 FREQUENCIES = (1_000_000, 10_000_000, 100_000_000, 1_000_000_000)
 AC_REAL_FLOOR = 1e-17  # S (branch-current roundoff across the access resistances)
 AC_IMAG_FLOOR = 1e-20  # S
-# Drain and source rows of the ASAP7 grid (A or S). The cards' access
-# resistance is 1 mOhm, so currents are differences of terms near 700 A and
-# conductances are reduced from entries near 1000 S. One unit in the last place
-# of either is 2^-43 = 1.14e-13. The largest difference measured is three.
+# These ASAP7 entries lose precision across the cards' 1 mOhm access
+# resistances. Id subtracts currents near 700 A and the diagonals reduce
+# entries near 1000 S. The largest measured difference is three ulps.
+ASAP7_ACCESS_TERMS = {"Id", "Gdd", "Gss", "Re(Ydd)", "Re(Yss)"}
 ASAP7_ACCESS_FLOOR = 5e-13
 # Bulk current of the grid (A). With IGBMOD=0 it can be below 1e-88 A.
 ASAP7_BULK_FLOOR = 1e-100
@@ -184,6 +185,7 @@ def generate(work):
 # Each wrdata file contains a scale column followed by one measured value.
 SIGNALS = {f"I{row}": f"i_{row}.txt" for row in PORTS}
 SIGNALS.update({f"G{row}{col}": f"g_{row}_{col}.txt" for row in PORTS for col in PORTS})
+ADMITTANCES = {(r, c): f"y_{r}_{c}.txt" for r, c in itertools.product(PORTS, repeat=2)}
 
 
 def oracle(ngspice, run, deck, point):
@@ -233,14 +235,21 @@ def oracle_table(run, file, names):
 
 
 def port_reference(run):
+    expected = set(SIGNALS.values()) | set(ADMITTANCES.values())
+    emitted = {path.name for path in run.iterdir()} - {"deck.sp"}
+    if emitted != expected:
+        raise ValueError(
+            f"{run.name}: oracle measurement files: missing {sorted(expected - emitted)}, "
+            f"unexpected {sorted(emitted - expected)}"
+        )
     values = {}
     for name, filename in SIGNALS.items():
         rows = oracle_table(run, filename, ["scale", name])
         if len(rows) != 1:
             raise ValueError(f"{run.name} {name}: expected one DC result")
         values[name] = -rows[0][1]  # Into the device is out of the bias source.
-    for row, col in itertools.product(PORTS, repeat=2):
-        y = oracle_table(run, f"y_{row}_{col}.txt", ["Hz", "Re(Y)", "Im(Y)"])
+    for (row, col), filename in ADMITTANCES.items():
+        y = oracle_table(run, filename, ["Hz", "Re(Y)", "Im(Y)"])
         if len(y) != len(FREQUENCIES):
             raise ValueError(f"{run.name} Y{row}{col}: incomplete frequency sweep")
         for f, (hz, real, imag) in zip(FREQUENCIES, y):
@@ -275,8 +284,7 @@ def block_values(point, stdout):
     return values
 
 
-def compare_ports(point, reference, stdout, worst, floors=None):
-    """floors replaces absolute floors, keyed by observable class and row."""
+def compare_ports(point, reference, stdout, worst, *, asap7_grid=False):
     values = block_values(point, stdout)
 
     def take(name):
@@ -291,11 +299,15 @@ def compare_ports(point, reference, stdout, worst, floors=None):
         else:
             kind, row = name[0], name[1]
             atol = 1e-17 if row in "ds" else 1e-24
-        atol = (floors or {}).get(kind + row, atol)
+        if asap7_grid:
+            if name.partition("@")[0] in ASAP7_ACCESS_TERMS:
+                atol = ASAP7_ACCESS_FLOOR
+                kind += "_access"
+            elif row in "gb" and kind != "Im":
+                if name == "Ib":
+                    atol = ASAP7_BULK_FLOOR
+                kind += "_gb"
         delta = residual(f"{point} {name}", take(name), want, atol, 1e-7)
-        # A caller may collect the gate and bulk rows apart.
-        if row in "gb" and f"{kind}gb" in worst:
-            kind += "gb"
         worst[kind] = max(worst[kind], delta)
 
     charge = math.fsum(take(f"Q({node})") for node in NODES)
@@ -313,19 +325,27 @@ def compare_ports(point, reference, stdout, worst, floors=None):
 
 
 def report(worst, label=""):
-    if "Igb" in worst:
+    if "I_access" in worst:
         print(
-            f"{label}gate and bulk rows maximum |delta|: {worst['Igb']:.3g} A, "
-            f"{worst['Ggb']:.3g} S, Re(Y) {worst['Regb']:.3g} S"
+            f"{label}maximum |delta|: Id {worst['I_access']:.3g} A, "
+            f"Gdd, Gss {worst['G_access']:.3g} S, Re(Ydd), Re(Yss) {worst['Re_access']:.3g} S"
         )
-        label += "drain and source rows "
-    print(f"{label}DC maximum |delta|: {worst['I']:.3g} A, {worst['G']:.3g} S")
+        print(
+            f"{label}maximum |delta|: Is {worst['I']:.3g} A, off-diagonal drain/source "
+            f"G {worst['G']:.3g} S, Re(Y) {worst['Re']:.3g} S"
+        )
+        print(
+            f"{label}gate and bulk rows maximum |delta|: {worst['I_gb']:.3g} A, "
+            f"{worst['G_gb']:.3g} S, Re(Y) {worst['Re_gb']:.3g} S"
+        )
+        print(f"{label}Im(Y) maximum |delta| over all rows: {worst['Im']:.3g} S")
+    else:
+        print(f"{label}DC maximum |delta|: {worst['I']:.3g} A, {worst['G']:.3g} S")
+        print(
+            f"{label}AC maximum |delta|: Re(Y) {worst['Re']:.3g} S, Im(Y) {worst['Im']:.3g} S"
+        )
     print(
-        f"{label}AC maximum |delta|: Re(Y) {worst['Re']:.3g} S, "
-        f"Im(Y) {worst['Im']:.3g} S"
-    )
-    print(
-        f"{label.removesuffix('drain and source rows ')}Charge: maximum |sum Q| {worst['Qsum']:.3g} C, "
+        f"{label}Charge: maximum |sum Q| {worst['Qsum']:.3g} C, "
         f"maximum |AD - FD| {worst['Cmax']:.3g} F"
     )
 
@@ -397,7 +417,7 @@ def compare_switch(ngspice, work, exe, card):
 def measure(work, exe):
     ngspice = output(HERE / "ngspice", "--path")
     template = DECK.read_text()
-    worst = dict.fromkeys(["I", "G", "Re", "Im", "Qsum", "Cmax"], 0.0)
+    worst = defaultdict(float)
     biases = [*itertools.product((0.05, 0.7), (0.0, 0.35, 0.7)), (0.7, -0.7)]
     for devtype, card, sign in [(1, "nch", 1), (0, "pch", -1)]:
         model = template.replace("@DEVTYPE@", str(devtype))
@@ -428,24 +448,14 @@ def measure(work, exe):
     compare_switch(ngspice, work, exe, template.replace("@DEVTYPE@", "1"))
 
 
-def asap7_floors():
-    floors = {
-        kind + row: ASAP7_ACCESS_FLOOR for kind in ("I", "G", "Re") for row in "ds"
-    }
-    return floors | {"Ib": ASAP7_BULK_FLOOR}
-
-
-def compare_asap7_grid(work, exe, ngspice, pdk, adapted):
+def compare_asap7_grid(work, exe, ngspice, pdk, adapted, keep):
     """DC, AC and charge of every card/corner pair over asap7.cases()."""
     start = time.monotonic()
     template = DECK.with_name("asap7-ports.sp.in").read_text()
     declared = list(asap7.cases())
-    if len(set(declared)) != len(declared):
-        raise ValueError("ASAP7 grid declares a case twice")
-    worst = dict.fromkeys(
-        ["I", "G", "Re", "Im", "Igb", "Ggb", "Regb", "Qsum", "Cmax"], 0.0
-    )
-    executed = set()
+    asap7.check_grid(declared)
+    worst = defaultdict(float)
+    executed = 0
     measurable = set()
     for case in declared:
         corner, model, length, fins, temp, region, vd, vg = case
@@ -480,34 +490,35 @@ def compare_asap7_grid(work, exe, ngspice, pdk, adapted):
         )
         if actual.returncode:
             raise ValueError(f"{point} generated block: {actual.stderr}")
-        compare_ports(point, reference, actual.stdout, worst, asap7_floors())
+        compare_ports(point, reference, actual.stdout, worst, asap7_grid=True)
         if any(
             name.startswith("Im(") and abs(value) > AC_IMAG_FLOOR
             for name, value in reference.items()
         ):
             measurable.add((corner, model))
-        executed.add(case)
-        # The raw results of a passing case are not needed again.
-        shutil.rmtree(run)
-    missing = set(declared) - executed
-    if missing or executed - set(declared):
-        raise ValueError(f"ASAP7 grid: {len(missing)} declared cases did not run")
+        executed += 1
+        if not keep:
+            shutil.rmtree(run)
+    if executed != len(declared):
+        raise ValueError(
+            f"ASAP7 grid: {len(declared)} cases declared, {executed} executed"
+        )
     pairs = set(itertools.product(asap7.CORNERS, asap7.MODELS))
     if measurable != pairs:
         raise ValueError(
             f"no imaginary oracle admittance above {AC_IMAG_FLOOR} S for "
             f"{sorted(pairs - measurable)}"
         )
-    core = sum(case[5] in asap7.CORE_BIASES for case in executed)
+    core = sum(case[5] in asap7.CORE_BIASES for case in declared)
     print(
-        f"ASAP7 grid: {len(declared)} cases declared, {len(executed)} executed "
-        f"({core} core, {len(executed) - core} extra, charge partials at each), "
+        f"ASAP7 grid: {len(declared)} cases declared, {executed} executed "
+        f"({core} core, {executed - core} extra, charge partials at each), "
         f"{len(pairs)} pairs, {time.monotonic() - start:.1f} s"
     )
     report(worst, "ASAP7 grid ")
 
 
-def compare_asap7(work, exe):
+def compare_asap7(work, exe, keep):
     pdk, adapted = asap7.prepare(work)
     ngspice = output(HERE / "ngspice", "--path")
     template = DECK.with_name("asap7-dc.sp.in").read_text()
@@ -556,7 +567,7 @@ def compare_asap7(work, exe):
     for corner, models in itertools.groupby(bound, key=lambda pair: pair[0]):
         print(f"ASAP7 {corner} bound: {', '.join(model for _, model in models)}")
     asap7.check_bind_errors(work, exe, pdk, length, fins, temp)
-    compare_asap7_grid(work, exe, ngspice, pdk, adapted)
+    compare_asap7_grid(work, exe, ngspice, pdk, adapted, keep)
 
 
 def main():
@@ -598,7 +609,7 @@ def main():
         exe = generate(work)
         measure(work, exe)
         if args.asap7:
-            compare_asap7(work, exe)
+            compare_asap7(work, exe, args.keep)
     finally:
         if args.keep:
             print(f"Kept {work}")
