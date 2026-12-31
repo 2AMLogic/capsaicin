@@ -492,6 +492,12 @@ The `sg13_lv_nmos` case runs a second time with its `mos_tt` section under
 `.option scale=0.5`, which ngspice does not apply to a compiled model's
 dimensions. A run without all four wrappers fails.
 
+A wrapper of the script's own, with no formal `m`, checks `$mfactor` and the
+currents with a multiplier on the call, on the `N` line, and on both: ngspice
+takes only the line's (`m` or `_mfactor`, the one written last). The values
+the generated device holds are what is compared with the queries, and the run
+withholds one argument, `CFRW` of `sg13_lv_nmos`, to see that fail.
+
 Compared, and the tolerances:
 
 - the selected model's expanded name, its type, its `type` (polarity) and

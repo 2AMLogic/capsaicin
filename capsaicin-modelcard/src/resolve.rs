@@ -59,6 +59,7 @@
 //! instance, so it looks below that instance alone.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use capsaicin_netlist::expr::normalize_param_name;
@@ -591,15 +592,18 @@ fn resolve_instances(
                 multiplier_inputs: Inputs::new(),
                 dropped_inputs: Inputs::new(),
                 read: Inputs::new(),
+                drawn: Cell::new(false),
             };
             let found = walk.subckt(id, &passed)?;
             if found.is_empty() {
                 return Err(Error::new(format!("subcircuit `{name}` holds no MOSFET")));
             }
             read = walk.read;
+            let drawn = walk.drawn.get();
             found
                 .into_iter()
                 .map(|mut found| {
+                    found.instance.statistical |= drawn;
                     found.instance.series = found.paths.map(|path| path.map(|p| p.series));
                     found.instance
                 })
@@ -694,6 +698,9 @@ struct Walk<'a> {
     dropped_inputs: Inputs,
     /// The instance's parameters read so far ([`resolve_reads`]).
     read: Inputs,
+    /// Some `.if` condition evaluated so far reads a statistical draw, so
+    /// the elements selected may differ from one draw to the next.
+    drawn: Cell<bool>,
 }
 
 impl<'a> Walk<'a> {
@@ -820,7 +827,7 @@ impl<'a> Walk<'a> {
         let mut found = Vec::new();
         for element in &scope.elements {
             let mut read = Inputs::new();
-            let taken = active(element, self.bindings(), &mut read)?;
+            let taken = active(element, self.bindings(), &mut read, &self.drawn)?;
             self.read.extend(read);
             if !taken {
                 continue;
@@ -1203,7 +1210,7 @@ impl<'a> Walk<'a> {
         let scope = self.lib.scope(id);
         let mut elements = Vec::with_capacity(scope.elements.len());
         for element in &scope.elements {
-            if active(element, bindings, &mut Inputs::new())? {
+            if active(element, bindings, &mut Inputs::new(), &self.drawn)? {
                 elements.push(element);
             }
         }
@@ -1296,8 +1303,16 @@ impl<'a> Walk<'a> {
     fn mosfet_reads(&self, element: &Element, mosfet: &ResolvedInstance) -> Inputs {
         let bindings = self.bindings();
         let mut read = Inputs::new();
-        let multiplied = self.multiplier.is_some();
-        for param in &element.params {
+        let compiled = element.kind() == 'n';
+        let multiplied = self.multiplier.is_some() && !compiled;
+        let last_m = element
+            .params
+            .iter()
+            .rposition(|p| is_multiplier(&p.name, compiled));
+        for (at, param) in element.params.iter().enumerate() {
+            if is_multiplier(&param.name, compiled) && Some(at) != last_m {
+                continue;
+            }
             // The line's own `m` gives way to the calls' in the default mode.
             if &*param.name == "m" && multiplied && self.lib.bin_rule() == BinRule::Ngspice {
                 continue;
@@ -1344,6 +1359,13 @@ impl<'a> Walk<'a> {
             Error::new(format!("`{target}` is not a model family in this library"))
                 .at(element.location.clone())
         })?;
+        if element.kind() == 'm' && self.lib.is_psp_model(id, target) {
+            return Err(Error::new(format!(
+                "`{}` puts an `M` line on a PSP card, an incorrect model type: a compiled model takes an `N` line",
+                element.name
+            ))
+            .at(element.location.clone()));
+        }
         let model_scope = self
             .scopes
             .iter()
@@ -1388,7 +1410,12 @@ impl<'a> Walk<'a> {
 
 /// Whether the `.if` blocks around an element read it for this call: a
 /// condition is true when it is not zero.
-fn active(element: &Element, bindings: &Bindings<'_>, read: &mut Inputs) -> Result<bool, Error> {
+fn active(
+    element: &Element,
+    bindings: &Bindings<'_>,
+    read: &mut Inputs,
+    drawn: &Cell<bool>,
+) -> Result<bool, Error> {
     let mut holds = |condition: &crate::ast::Condition| -> Result<bool, Error> {
         read.extend(bindings.inputs_of_text(&condition.text));
         let value = Expr::parse(&condition.text)
@@ -1397,6 +1424,9 @@ fn active(element: &Element, bindings: &Bindings<'_>, read: &mut Inputs) -> Resu
                 Error::new(format!("{} (`.if {}`)", e.message(), condition.text))
                     .at(condition.location.clone())
             })?;
+        // A draw shifted by one may stay on the same side of a threshold
+        // that another value of it crosses, so any draw read counts.
+        drawn.set(drawn.get() || value.1.is_some());
         Ok(value.0 != 0.0)
     };
     for Arm { earlier, when } in &element.guard {
@@ -1589,7 +1619,7 @@ impl<'a> Bindings<'a> {
         }
         // An expression that does not parse fails where it is evaluated.
         if let Ok(expression) = Expr::parse(text) {
-            for name in expression.parameters() {
+            for name in expression.identifiers() {
                 if let Some(&at) = self.by_name.get(name.to_ascii_lowercase().as_str()) {
                     inputs.extend(self.locals[at].inputs.iter().cloned());
                 }
@@ -1856,6 +1886,11 @@ fn combine(rule: BinRule, outer: Resolved, inner: Resolved) -> Resolved {
     }
 }
 
+/// Whether a MOSFET line's parameter is its multiplier.
+fn is_multiplier(name: &str, compiled: bool) -> bool {
+    name == "m" || (compiled && name == "_mfactor")
+}
+
 /// Evaluates a MOSFET line on `family` and selects the bin.
 fn mos(
     lib: &Library,
@@ -1878,7 +1913,9 @@ fn mos(
     let mut statistical = false;
     let mut own_m = (1.0, None);
     for param in params {
-        if &*param.name == "m" {
+        // On a compiled model's line `_mfactor` is another spelling of
+        // `m`; the one written last counts.
+        if is_multiplier(&param.name, compiled) {
             own_m = param.value.eval_pair(bindings, &param.location)?;
             continue;
         }
@@ -1892,7 +1929,12 @@ fn mos(
     // `m` is what a call around the line says when one carries an `m` its
     // subcircuit does not declare, and otherwise the line's own, 1 unless
     // written.
-    let (m, shifted_m) = multiplier.map_or(own_m, |outer| combine(lib.bin_rule(), outer, own_m));
+    //
+    // A compiled model's `N` line takes no multiplier from the calls around
+    // it, in either compatibility mode: its own is the device's.
+    // Measured on ngspice-47 by `tools/oracle/sg13-mos`.
+    let outer = multiplier.filter(|_| !compiled);
+    let (m, shifted_m) = outer.map_or(own_m, |outer| combine(lib.bin_rule(), outer, own_m));
     statistical |= shifted_m.is_some_and(|shifted| shifted != m);
     instance_params.insert("m".into(), m);
     // ngspice applies `.option scale` to its own MOSFETs, not to the

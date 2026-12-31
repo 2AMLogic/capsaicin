@@ -49,6 +49,34 @@ Xcore d g s b core cw=w
   Nfet d g s b card w=w l=1u ad='ad'
 .endif
 .ends
+.subckt bare d g s b
+.model card psp103va type=1
+Nfet d g s b card w=1u l=1u
+.ends
+.subckt own d g s b
+.model card psp103va type=1
+Nfet d g s b card w=1u l=1u _mfactor=3 m=2
+.ends
+.subckt other_order d g s b
+.model card psp103va type=1
+Nfet d g s b card w=1u l=1u m=2 _mfactor=3
+.ends
+.subckt shadow d g s b e=1u
+.model card psp103va type=1
+Nfet d g s b card w=e l=1u
+.ends
+.subckt mline d g s b
+.model card psp103va type=1
+Mfet d g s b card w=1u l=1u
+.ends
+.subckt drawn d g s b
+.model card psp103va type=1
+.if (agauss(0,1,1) > 0.2)
+  Nfet d g s b card w=2u l=1u
+.else
+  Nfet d g s b card w=1u l=1u
+.endif
+.ends
 .endl tt
 .lib scaled
 .option scale=0.5
@@ -155,4 +183,48 @@ fn an_input_only_the_other_arm_reads_is_unused() {
         "{:?}",
         device.unused_inputs
     );
+}
+
+#[test]
+fn only_the_lines_own_multiplier_reaches_a_compiled_device() {
+    let lib = library("multiplier");
+    let device = lib.resolve_psp(&Instance::subckt("bare").m(3.0)).unwrap();
+    assert_eq!(device.mfactor, 1.0);
+    assert_eq!(device.unused_inputs, ["m"]);
+    for (name, mfactor) in [("own", 2.0), ("other_order", 3.0)] {
+        let device = lib.resolve_psp(&Instance::subckt(name).m(5.0)).unwrap();
+        assert_eq!(device.mfactor, mfactor, "{name}");
+        assert_eq!(device.resolved.instance_param("_mfactor"), None);
+    }
+}
+
+#[test]
+fn a_parameter_shadowing_a_constant_is_read() {
+    let device = library("shadow")
+        .resolve_psp(&Instance::subckt("shadow").with("e", 2e-6))
+        .unwrap();
+    assert_eq!(device.resolved.w, 2e-6);
+    assert!(
+        device.unused_inputs.is_empty(),
+        "{:?}",
+        device.unused_inputs
+    );
+}
+
+#[test]
+fn an_m_line_on_a_psp_card_is_refused() {
+    let error = library("mline")
+        .resolve_psp(&Instance::subckt("mline"))
+        .unwrap_err();
+    assert!(error.message().contains("incorrect model type"), "{error}");
+}
+
+#[test]
+fn a_branch_taken_on_a_draw_is_statistical() {
+    let lib = library("drawn");
+    let device = lib.resolve_psp(&Instance::subckt("drawn")).unwrap();
+    assert_eq!(device.resolved.w, 1e-6);
+    assert!(device.resolved.statistical);
+    let device = lib.resolve_psp(&Instance::subckt("bare")).unwrap();
+    assert!(!device.resolved.statistical);
 }

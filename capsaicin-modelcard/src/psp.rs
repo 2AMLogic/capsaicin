@@ -29,9 +29,10 @@ pub struct PspDevice {
     /// The port of the wrapper each terminal of the device is wired to, in
     /// the model's order `d`, `g`, `s`, `b`.
     pub ports: [String; 4],
-    /// The device multiplier, the model's `$mfactor`. A wrapper that
-    /// declares `m` itself passes it on as the model's `mult` and leaves
-    /// this 1.
+    /// The device multiplier, the model's `$mfactor`: the `m` or `_mfactor`
+    /// of the `N` line, 1 unless written. The `m` of a call around the line
+    /// does not reach it, as in ngspice; SG13G2's wrappers declare `m` and
+    /// pass it on as the model's `mult`.
     pub mfactor: f64,
     /// Parameters of the instance that no evaluated `.if` condition, nor
     /// the `N` line taken or its card, reads, directly or through

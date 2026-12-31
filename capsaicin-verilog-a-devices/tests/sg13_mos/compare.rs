@@ -6,6 +6,8 @@
 //! usage: sg13-mos LIBRARY CORNER WRAPPER CELSIUS VD VG VS VB [NAME=VALUE]...
 
 mod common;
+// Written by tools/oracle/sg13-mos from the generated instance's fields.
+mod held;
 
 use std::process::ExitCode;
 
@@ -59,14 +61,24 @@ fn run(args: &[String]) -> Result<(), String> {
         println!("unused {name}");
     }
 
+    // The oracle's own check drops one argument on the way to the device.
+    let dropped = std::env::var("SG13_MOS_DROP").ok();
     let overrides: Vec<(&str, Argument)> = bound
         .arguments
         .iter()
+        .filter(|(name, _)| dropped.as_deref() != Some(*name))
         .map(|&(name, value)| (name, Argument::from(value)))
         .collect();
     let mut psp = PSP103VAInstance::bind(number(celsius)? + 273.15, &overrides)
         .map_err(|e| format!("{e:?}"))?;
     psp.mfactor = device.mfactor;
+    // What the device holds, under each name it was given.
+    for (name, value) in held::parameters(&psp) {
+        if bound.arguments.iter().any(|&(bound, _)| bound == name) {
+            println!("held {} {value:e}", name.to_ascii_lowercase());
+        }
+    }
+    println!("held_mfactor {:e}", psp.mfactor);
 
     let mut circuit = Circuit::new();
     for (port, volts) in PORTS.iter().zip([vd, vg, vs, vb]) {

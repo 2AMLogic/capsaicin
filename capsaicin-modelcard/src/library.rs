@@ -418,8 +418,13 @@ impl Library {
             && element
                 .target
                 .as_deref()
-                .and_then(|target| self.find_family(from, target))
-                .is_some_and(|(owner, family)| self.family_is_psp(owner, family))
+                .is_some_and(|target| self.is_psp_model(from, target))
+    }
+
+    /// Whether the family `target` names from scope `from` holds PSP cards.
+    pub(crate) fn is_psp_model(&self, from: ScopeId, target: &str) -> bool {
+        self.find_family(from, target)
+            .is_some_and(|(owner, family)| self.family_is_psp(owner, family))
     }
 
     fn family_is_psp(&self, owner: ScopeId, family: &Family) -> bool {
