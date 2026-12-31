@@ -75,6 +75,16 @@ CASES = {
                      (0.3, 1.0, 3.0, 3.3)),
 }  # fmt: skip
 MULTIPLIERS = {"sg13_lv_nmos": 3, "sg13_hv_pmos": 2}
+# Every wrapper CASES must hold, with its voltage class and type.
+REQUIRED = {
+    "sg13_lv_nmos": ("lv", 1),
+    "sg13_lv_pmos": ("lv", -1),
+    "sg13_hv_nmos": ("hv", 1),
+    "sg13_hv_pmos": ("hv", -1),
+}
+# The wrapper also run under `.option scale`, which ngspice does not apply to
+# a compiled model's dimensions.
+SCALED, SCALE = "sg13_lv_nmos", 0.5
 
 # (absolute, relative). Arguments are one evaluation of one expression on
 # each side; currents go through two solvers and two compilers.
@@ -194,8 +204,27 @@ def build(work, source, repo, rev):
     return target / "debug/psp-device"
 
 
-def harness(exe, source, wrapper, inputs, bias, corner="mos_tt"):
-    library = source / MODELS / f"cornerMOS{CASES[wrapper][0]}.lib"
+def require_cases(cases):
+    held = {wrapper: case[:2] for wrapper, case in cases.items()}
+    require(held == REQUIRED, f"the cases are {held}, not {REQUIRED}")
+
+
+def corner_library(source, wrapper):
+    return source / MODELS / f"cornerMOS{CASES[wrapper][0]}.lib"
+
+
+def scaled_library(work, source, wrapper):
+    """The wrapper's `mos_tt` section under `.option scale`."""
+    path = work / "scaled.lib"
+    path.write_text(
+        f".lib mos_tt\n.option scale={SCALE}\n"
+        f'.lib "{corner_library(source, wrapper)}" mos_tt\n.endl mos_tt\n'
+    )
+    return path
+
+
+def harness(exe, source, wrapper, inputs, bias, corner="mos_tt", library=None):
+    library = library or corner_library(source, wrapper)
     cmd = [exe, library, corner, wrapper, str(CELSIUS), *map(str, bias)]
     cmd += [f"{k}={v!r}" for k, v in inputs.items()]
     return subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -215,13 +244,13 @@ def bound(text):
     return out
 
 
-def ngspice_run(run, ngspice, osdi, source, wrapper, commands):
-    kind, _, inputs, bias = CASES[wrapper]
+def ngspice_run(run, ngspice, osdi, library, wrapper, commands):
+    _, _, inputs, bias = CASES[wrapper]
     run.mkdir()
     geometry = " ".join(f"{k}={v!r}" for k, v in inputs.items())
     deck = [
         f"SG13G2 {wrapper}",
-        f'.lib "{source / MODELS / f"cornerMOS{kind}.lib"}" mos_tt',
+        f'.lib "{library}" mos_tt',
         f".temp {CELSIUS}",
         ".options reltol=1e-9 abstol=1e-16 vntol=1e-12",
         *(f"v{p} {p} 0 {v}" for p, v in zip(PORTS, bias)),
@@ -264,15 +293,15 @@ def raw_card(source, kind, model):
     return card[0], {n.lower() for n in re.findall(r"(\w+)\s*=", card[1])}
 
 
-def arguments(work, ngspice, osdi, source, wrapper, ours):
+def arguments(run, ngspice, osdi, source, library, wrapper, ours):
     """Hold what capsaicin bound to ngspice's expansion and queries."""
     kind, polarity, _, _ = CASES[wrapper]
     mos, model = ours["mos"], ours["model"]
     log, errors = ngspice_run(
-        work / f"{wrapper}-expand",
+        run / f"{wrapper}-expand",
         ngspice,
         osdi,
-        source,
+        library,
         wrapper,
         ["listing expand > cards.txt", "op", "print i(vd) i(vg) i(vs) i(vb)"],
     )
@@ -287,7 +316,7 @@ def arguments(work, ngspice, osdi, source, wrapper, ours):
     currents = {p: -values[f"i(v{p})"] for p in PORTS}
 
     # The expanded N line: nodes, model and arguments, as ngspice wrote them.
-    listing = (work / f"{wrapper}-expand/cards.txt").read_text()
+    listing = (run / f"{wrapper}-expand/cards.txt").read_text()
     [line] = re.findall(rf": ({re.escape(mos)} .*)$", listing, re.MULTILINE)
     fields = re.sub(r"\s*=\s*", "=", line).split()
     require(fields[1:5] == ours["ports"], f"{wrapper}: nodes {fields[1:5]}")
@@ -320,10 +349,10 @@ def arguments(work, ngspice, osdi, source, wrapper, ours):
         queries += [f"print @{mos}[{name}]", f"print @{model}[{name}]"]
     values = printed(
         ngspice_run(
-            work / f"{wrapper}-query",
+            run / f"{wrapper}-query",
             ngspice,
             osdi,
-            source,
+            library,
             wrapper,
             ["op", *queries],
         )[0]
@@ -384,17 +413,35 @@ def refused(exe, source, wrapper, inputs, corner, needed):
     print("refused:", proc.stderr.strip(), flush=True)
 
 
+def check(run, exe, ngspice, osdi, source, wrapper, library):
+    """Compare one wrapper's arguments and currents; return ours and
+    ngspice's currents."""
+    _, _, inputs, bias = CASES[wrapper]
+    proc = harness(exe, source, wrapper, inputs, bias, library=library)
+    require(proc.returncode == 0, f"{wrapper}: {proc.stderr}")
+    ours = bound(proc.stdout)
+    want = arguments(run, ngspice, osdi, source, library, wrapper, ours)
+    compare_currents(wrapper, ours["current"], want)
+    return ours, want
+
+
 def measure(work, checkout):
+    require_cases(CASES)
+    # A missing case must be seen.
+    for missing in REQUIRED:
+        try:
+            require_cases({k: v for k, v in CASES.items() if k != missing})
+        except ValueError:
+            pass
+        else:
+            raise ValueError(f"a run without {missing} passed")
     source, repo, rev = passives().pin(work, checkout, INPUTS)
     exe = build(work, source, repo, rev)
     ngspice = output(HERE / "ngspice", "--path")
     osdi = output(HERE / "osdi", "--path", "psp103")
     for wrapper, (_, _, inputs, bias) in CASES.items():
-        proc = harness(exe, source, wrapper, inputs, bias)
-        require(proc.returncode == 0, f"{wrapper}: {proc.stderr}")
-        ours = bound(proc.stdout)
-        want = arguments(work, ngspice, osdi, source, wrapper, ours)
-        compare_currents(wrapper, ours["current"], want)
+        library = corner_library(source, wrapper)
+        ours, want = check(work, exe, ngspice, osdi, source, wrapper, library)
         worst = max(
             abs(ours["current"][p] - want[p])
             / (CURRENT_TOL[0] + CURRENT_TOL[1] * abs(want[p]))
@@ -418,6 +465,12 @@ def measure(work, checkout):
         refused(exe, source, wrapper, inputs, "mos_nope", ["no `.lib mos_nope`"])
         refused(exe, source, wrapper, {**inputs, "rfmode": 1}, "mos_tt",
                 ["rfmode = 1", "pspnqs103va"])  # fmt: skip
+    print(f"{SCALED} under .option scale={SCALE}:", flush=True)
+    run = work / "scaled"
+    run.mkdir()
+    library = scaled_library(run, source, SCALED)
+    _, want = check(run, exe, ngspice, osdi, source, SCALED, library)
+    print(f"{SCALED} under .option scale={SCALE}: i(d) = {want['d']:.6e} A")
 
 
 def main():

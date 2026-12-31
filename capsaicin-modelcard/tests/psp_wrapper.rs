@@ -33,10 +33,37 @@ Nfet s g d b pcard w=1u l=1u
 .model card psp103va type=1
 Nfet d g s b card w=1u l=1u
 .ends
+.subckt nested d g s b w=1u k=0
+.model card.1 nmos level=1
+.subckt core d g s b cw=1u
+.model card psp103va type=1
+Nfet d g s b card w=cw l=1u
+.ends
+Xcore d g s b core cw=w
+.ends
+.subckt arms d g s b w=1u as=0 ad=0
+.model card psp103va type=1
+.if (as <= 1e-50)
+  Nfet d g s b card w=w l=1u ad='w*2'
+.else
+  Nfet d g s b card w=w l=1u ad='ad'
+.endif
+.ends
 .endl tt
+.lib scaled
+.option scale=0.5
+.subckt nfet d g s b w=1u l=0.2u
+.model card psp103va type=1
+Nfet d g s b card w=w l=l as='w*l' pd='2*w'
+.ends
+.endl scaled
 ";
 
 fn library(tag: &str) -> Library {
+    section(tag, "tt")
+}
+
+fn section(tag: &str, name: &str) -> Library {
     let dir = std::env::temp_dir().join(format!(
         "capsaicin-modelcard-psp-{}-{tag}",
         std::process::id()
@@ -44,7 +71,7 @@ fn library(tag: &str) -> Library {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("psp.lib");
     std::fs::write(&path, LIBRARY).unwrap();
-    let library = Library::load_section(&path, "tt");
+    let library = Library::load_section(&path, name);
     std::fs::remove_dir_all(&dir).unwrap();
     library.unwrap()
 }
@@ -96,4 +123,36 @@ fn what_is_not_supported_is_named() {
     assert!(error.message().contains("pspnqs103va"), "{error}");
     let error = lib.resolve_psp(&Instance::subckt("other")).unwrap_err();
     assert!(error.message().contains("inside `.if`"), "{error}");
+}
+
+#[test]
+fn option_scale_leaves_a_compiled_devices_dimensions() {
+    let lib = section("scale", "scaled");
+    let device = lib.resolve_psp(&Instance::subckt("nfet")).unwrap();
+    assert_eq!((device.resolved.w, device.resolved.l), (1e-6, 0.2e-6));
+    assert_eq!(device.resolved.instance_param("as"), Some(1e-6 * 0.2e-6));
+    assert_eq!(device.resolved.instance_param("pd"), Some(2e-6));
+}
+
+#[test]
+fn a_nested_card_is_read_in_the_scope_that_declares_it() {
+    let device = library("nested")
+        .resolve_psp(&Instance::subckt("nested").w(2e-6).with("k", 1.0))
+        .unwrap();
+    assert_eq!(device.resolved.w, 2e-6);
+    assert_eq!(device.unused_inputs, ["k"]);
+}
+
+#[test]
+fn an_input_only_the_other_arm_reads_is_unused() {
+    let lib = library("inactive");
+    let instance = Instance::subckt("arms").with("ad", 9e-12);
+    let device = lib.resolve_psp(&instance).unwrap();
+    assert_eq!(device.unused_inputs, ["ad"]);
+    let device = lib.resolve_psp(&instance.with("as", 5e-13)).unwrap();
+    assert!(
+        device.unused_inputs.is_empty(),
+        "{:?}",
+        device.unused_inputs
+    );
 }

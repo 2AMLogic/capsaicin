@@ -10,12 +10,13 @@
 //!
 //! Only the quasi-static card, `psp103va`, is supported.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+
+use capsaicin_netlist::expr::normalize_param_name;
 
 use crate::error::Error;
-use crate::expr::Expr;
 use crate::library::Library;
-use crate::resolve::{Instance, ResolvedInstance};
+use crate::resolve::{resolve_reads, Instance, ResolvedInstance};
 
 /// A PSP MOSFET resolved from a library.
 #[derive(Clone, Debug, PartialEq)]
@@ -32,8 +33,9 @@ pub struct PspDevice {
     /// declares `m` itself passes it on as the model's `mult` and leaves
     /// this 1.
     pub mfactor: f64,
-    /// Parameters of the instance that nothing on the exercised branch
-    /// reads: they do not change the device.
+    /// Parameters of the instance that no evaluated `.if` condition, nor
+    /// the `N` line taken or its card, reads, directly or through
+    /// arguments and defaults: they do not change the device.
     pub unused_inputs: Vec<String>,
 }
 
@@ -80,7 +82,7 @@ impl Library {
     /// parameters. The library's global parameters, a corner's among them,
     /// are read as in [`Library::resolve`].
     pub fn resolve_psp(&self, instance: &Instance) -> Result<PspDevice, Error> {
-        let mut found = self.resolve_each(instance)?;
+        let (mut found, read) = resolve_reads(self, instance)?;
         let (Some(resolved), true) = (found.pop(), found.is_empty()) else {
             return Err(Error::new(format!(
                 "subcircuit `{}` does not hold exactly one MOSFET for this instance",
@@ -126,7 +128,12 @@ impl Library {
             }
         }
         let mfactor = resolved.instance_param("m").unwrap_or(1.0);
-        let unused_inputs = self.unused_inputs(instance, &resolved)?;
+        let unused_inputs = instance
+            .params
+            .iter()
+            .map(|(name, _)| normalize_param_name(name))
+            .filter(|name| !read.contains(name.as_str()))
+            .collect();
         Ok(PspDevice {
             resolved,
             polarity,
@@ -134,58 +141,5 @@ impl Library {
             mfactor,
             unused_inputs,
         })
-    }
-
-    /// The instance's parameters that neither the `N` line, its card, the
-    /// conditions around any element nor a default they read names.
-    fn unused_inputs(
-        &self,
-        instance: &Instance,
-        resolved: &ResolvedInstance,
-    ) -> Result<Vec<String>, Error> {
-        let Some(id) = self.find_subckt(crate::library::ScopeId::ROOT, &instance.name) else {
-            return Ok(Vec::new());
-        };
-        let scope = self.scope(id);
-        let mut texts: Vec<&str> = Vec::new();
-        let mut values = Vec::new();
-        for element in &scope.elements {
-            for arm in &element.guard {
-                texts.extend(arm.earlier.iter().chain(&arm.when).map(|c| &*c.text));
-            }
-            if element.name.as_ref() == resolved.mos {
-                values.extend(element.params.iter().map(|p| &p.value));
-            }
-        }
-        if let Some((owner, _)) = self.find_family(id, &resolved.family) {
-            let card = &self.scope(owner).models[resolved.bin.as_str()];
-            values.extend(card.params.iter().map(|p| &p.value));
-        }
-        texts.extend(values.iter().filter_map(|value| match value {
-            crate::ast::ParamValue::Expr(text) => Some(&**text),
-            crate::ast::ParamValue::Num(_) => None,
-        }));
-        let mut read = BTreeSet::new();
-        while let Some(text) = texts.pop() {
-            for name in Expr::parse(text)?.parameters() {
-                if !read.insert(name.to_ascii_lowercase()) {
-                    continue;
-                }
-                // A default the instance does not replace reads on.
-                if instance.get(name).is_none() {
-                    for param in scope.params.iter().filter(|p| *p.name == *name) {
-                        if let crate::ast::ParamValue::Expr(text) = &param.value {
-                            texts.push(text);
-                        }
-                    }
-                }
-            }
-        }
-        Ok(instance
-            .params
-            .iter()
-            .map(|(name, _)| name.to_ascii_lowercase())
-            .filter(|name| !read.contains(name))
-            .collect())
     }
 }

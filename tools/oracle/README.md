@@ -474,6 +474,10 @@ volts, drain, gate, source, bulk):
 | `sg13_hv_nmos` | `w=2u l=0.45u` | 3.0, 1.8, 0.2, -0.3 | 1 |
 | `sg13_hv_pmos` | `w=2u l=0.4u m=2` | 0.3, 1.0, 3.0, 3.3 | 2 |
 
+The `sg13_lv_nmos` case runs a second time with its `mos_tt` section under
+`.option scale=0.5`, which ngspice does not apply to a compiled model's
+dimensions. A run without all four wrappers fails.
+
 Compared, and the tolerances:
 
 - the selected model's expanded name, its type, its `type` (polarity) and

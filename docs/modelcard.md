@@ -144,7 +144,8 @@ An [`Instance`] goes in as a deck would write it. Parameters are given
 in the library's own unit, micrometres for sky130 and metres for
 gf180mcu; `scale()` says which. What comes out is in metres:
 `ResolvedInstance::l` and `w` are the sizes the MOSFET sees, after
-`.option scale` and after any wrapper derived them. `params` holds the
+`.option scale` and after any wrapper derived them (an `N` line's
+parameters are not scaled, as in ngspice). `params` holds the
 selected card's parameters evaluated, `instance_params` the MOSFET
 line's parameters evaluated and scaled, `bin` the card's name, `path`
 the subcircuits entered and `calls` their element names, so that
@@ -318,7 +319,10 @@ warning.
 
 `Library::resolve_psp` returns the card and the `N` line's effective
 values, the polarity, the port each terminal is wired to, the multiplier
-and the instance parameters nothing on the exercised branch reads.
+and the instance parameters that no evaluated condition, nor the line taken
+or its card, reads. `.option scale` does not scale the `N` line's
+parameters: ngspice applies it to its own MOSFETs, not to a compiled
+model's.
 `PspDevice::arguments` pairs the values with the parameter names a compiled
 model declares, and lists those it does not declare. A card of the
 non-quasi-static model, as `rfmode=1` selects, is an error. What is checked
