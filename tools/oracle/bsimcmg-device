@@ -15,6 +15,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import asap7
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 DRIVER = ROOT / "capsaicin-verilog-a-devices/tests/bsimcmg_block/compare.rs"
@@ -73,11 +75,7 @@ def generate(work):
         ROOT / "capsaicin-verilog-a/tests/fixtures/smoke/disciplines.va",
         include / "disciplines.vams",
     )
-    pdks = dict(
-        line.split("=", 1)
-        for line in (HERE / "ngspice.lock").read_text().splitlines()
-        if line and not line.startswith("#")
-    )
+    pdks = asap7.lock(HERE / "ngspice.lock")
     preparation = (
         f"Prepared by {pdks['PDKS_REPO']} at {pdks['PDKS_REF']} (tools/oracle/osdi)."
     )
@@ -146,7 +144,11 @@ def generate(work):
         "[dependencies]\n"
         + "".join(
             f"{name} = {{ path = {json.dumps(str(ROOT / name))} }}\n"
-            for name in ("capsaicin", "capsaicin-verilog-a-devices")
+            for name in (
+                "capsaicin",
+                "capsaicin-modelcard",
+                "capsaicin-verilog-a-devices",
+            )
         )
     )
     # Measure just the clean external crate build, including its dependencies.
@@ -192,6 +194,7 @@ def oracle(ngspice, run, deck, point):
         r"^\s*(error|fatal)\b", proc.stdout, re.IGNORECASE | re.MULTILINE
     ):
         raise ValueError(f"{point} ngspice: {proc.stdout}")
+    return proc.stdout
 
 
 def table(lines, names, where):
@@ -251,7 +254,7 @@ def residual(where, got, want, atol, rtol):
     return delta
 
 
-def compare_ports(point, reference, stdout, worst):
+def block_values(point, stdout):
     values = {}
     for line in stdout.splitlines():
         try:
@@ -262,6 +265,11 @@ def compare_ports(point, reference, stdout, worst):
         if name in values or not math.isfinite(got):
             raise ValueError(f"{point}: repeated or nonfinite {line}")
         values[name] = got
+    return values
+
+
+def compare_ports(point, reference, stdout, worst):
+    values = block_values(point, stdout)
 
     def take(name):
         if name not in values:
@@ -394,6 +402,59 @@ def measure(work, exe):
     compare_switch(ngspice, work, exe, template.replace("@DEVTYPE@", "1"))
 
 
+def compare_asap7(work, exe):
+    pdk, adapted = asap7.prepare(work)
+    ngspice = output(HERE / "ngspice", "--path")
+    template = DECK.with_name("asap7-dc.sp.in").read_text()
+    # Use a different L from the 21 nm card default in both solvers.
+    length, fins, temp = "20e-9", "3", "27"
+    bound = []
+    for corner, kind, variant in itertools.product(
+        ("TT", "FF", "SS"), ("nmos", "pmos"), ("lvt", "rvt", "slvt", "sram")
+    ):
+        model = f"{kind}_{variant}"
+        args = [exe, "--asap7", pdk, corner, model, length, fins, temp]
+        bound.append((corner, model))
+        if (corner, variant) != ("TT", "rvt"):
+            subprocess.run(args, check=True)
+            continue
+        bias = "0.7" if kind == "nmos" else "-0.7"
+        run = work / f"{corner}_{model}"
+        point = f"ASAP7 {corner} {model}"
+        deck = template
+        for key, value in {
+            "CARDS": adapted / f"7nm_{corner}.pm",
+            "MODEL": model,
+            "VD": bias,
+            "VG": bias,
+            "L": length,
+            "NFIN": fins,
+            "TEMP": temp,
+        }.items():
+            deck = deck.replace(f"@{key}@", str(value))
+        log = oracle(ngspice, run, deck, point)
+        asap7.check_diagnostics(log, model)
+        rows = oracle_table(run, "currents.txt", ["scale", *PORTS])
+        if len(rows) != 1:
+            raise ValueError(f"{point}: expected one DC result, got {len(rows)}")
+        got = block_values(point, output(*args, bias, bias))
+        if set(got) != {f"I{port}" for port in PORTS}:
+            raise ValueError(f"{point}: expected Id Ig Is Ib, got {sorted(got)}")
+        deltas = []
+        for port, branch, floor in zip(
+            PORTS, rows[0][1:], [1e-17, 1e-24, 1e-17, 1e-100]
+        ):
+            # The source branches point out of the device.
+            delta = residual(f"{point} I{port}", got[f"I{port}"], -branch, floor, 1e-7)
+            deltas.append(f"I{port} {delta:.3g}")
+        print(f"{point} |delta| (A): {', '.join(deltas)}")
+    if len(set(bound)) != 24:
+        raise ValueError(f"expected 24 distinct ASAP7 corner/card pairs, ran {bound}")
+    for corner, models in itertools.groupby(bound, key=lambda pair: pair[0]):
+        print(f"ASAP7 {corner} bound: {', '.join(model for _, model in models)}")
+    asap7.check_bind_errors(work, exe, pdk, length, fins, temp)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -401,6 +462,11 @@ def main():
     )
     parser.add_argument(
         "--keep", action="store_true", help="keep the generated crate and oracle runs"
+    )
+    parser.add_argument(
+        "--asap7",
+        action="store_true",
+        help="also bind the pinned ASAP7 cards and compare TT RVT DC currents",
     )
     args = parser.parse_args()
     if args.check:
@@ -425,7 +491,10 @@ def main():
     home.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="bsimcmg-device.", dir=home))
     try:
-        measure(work, generate(work))
+        exe = generate(work)
+        measure(work, exe)
+        if args.asap7:
+            compare_asap7(work, exe)
     finally:
         if args.keep:
             print(f"Kept {work}")
