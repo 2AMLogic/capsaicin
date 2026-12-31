@@ -7,6 +7,7 @@ use capsaicin::ac::AcAnalysis;
 use capsaicin::mna::{Ac, Circuit};
 use capsaicin::newton::{Block, Charges, OperatingPoint, Options};
 use capsaicin::transient::{InitialConditions, Method, Sources, Tran, TransientAnalysis, Waveform};
+use capsaicin_modelcard::Asap7Corner;
 pub use capsaicin_verilog_a_devices::support;
 use support::{Argument, BindError, Constants};
 
@@ -123,7 +124,7 @@ fn switching(block: &Bsimcmg) -> Result<(), Error> {
     Ok(())
 }
 
-fn ports(block: &Bsimcmg, vd: f64, vg: f64) -> Result<(), Error> {
+fn ports(block: &Bsimcmg, vd: f64, vg: f64, dc_only: bool) -> Result<(), Error> {
     let options = Options {
         gmin: 0.0,
         reltol: 1e-11,
@@ -154,15 +155,20 @@ fn ports(block: &Bsimcmg, vd: f64, vg: f64) -> Result<(), Error> {
         op.block(block, &[0])?;
         op.solve()?;
         if drive == PORTS[0] {
+            for port in PORTS {
+                let current = -op
+                    .branch_current(&format!("v{port}"))
+                    .ok_or("missing DC source")?;
+                println!("I{port} {current:.17e}");
+            }
+            if dc_only {
+                return Ok(());
+            }
             report_charges(block, NODES.map(|node| op.node_voltage(node).unwrap()));
         }
         let ac = AcAnalysis::around(&op)?.sweep(&FREQUENCIES)?;
         for port in PORTS {
             let source = format!("v{port}");
-            if drive == PORTS[0] {
-                let current = -op.branch_current(&source).ok_or("missing DC source")?;
-                println!("I{port} {current:.17e}");
-            }
             let y = ac
                 .signal(&format!("i({source})"))
                 .ok_or("missing AC source")?;
@@ -176,8 +182,38 @@ fn ports(block: &Bsimcmg, vd: f64, vg: f64) -> Result<(), Error> {
     Ok(())
 }
 
+fn block(instance: BsimcmgInstance) -> Result<Bsimcmg, BindError> {
+    let mut block = Bsimcmg::from_instances(&[instance])?;
+    block.constants = Constants::CODATA_2014;
+    assert_eq!(Bsimcmg::TERMINAL_NAMES, ["d", "g", "s", "e", "di", "si"]);
+    Ok(block)
+}
+
+fn asap7(args: &[String]) -> Result<(), Error> {
+    let [root, corner, model, length, fins, temp, bias @ ..] = args else {
+        return Err("expected --asap7 PDK CORNER MODEL L NFIN TEMP [VD VG]".into());
+    };
+    let cards = Asap7Corner::read(root.as_ref(), corner)?;
+    let params = cards.instance_parameters(model, length.parse()?, fins.parse()?)?;
+    let overrides: Vec<_> = params
+        .iter()
+        .map(|(k, v)| (k.as_str(), (*v).into()))
+        .collect();
+    let block = BsimcmgInstance::bind(temp.parse::<f64>()? + 273.15, &overrides)
+        .and_then(block)
+        .map_err(|err| format!("ASAP7 {corner} {model}: {err}"))?;
+    match bias {
+        [] => Ok(()),
+        [vd, vg] => ports(&block, vd.parse()?, vg.parse()?, true),
+        _ => Err("expected both VD and VG for a DC point".into()),
+    }
+}
+
 fn run() -> Result<(), Error> {
     let mut args = std::env::args().skip(1).peekable();
+    if args.next_if(|arg| arg == "--asap7").is_some() {
+        return asap7(&args.collect::<Vec<_>>());
+    }
     let test_selectors = args.next_if(|arg| arg == "--check-selectors").is_some();
     let transient = args.next_if(|arg| arg == "--transient").is_some();
     let celsius: f64 = args.next().ok_or("missing temperature")?.parse()?;
@@ -199,12 +235,10 @@ fn run() -> Result<(), Error> {
     if test_selectors {
         check_selectors(&overrides, &instance)?;
     }
-    let mut block = Bsimcmg::from_instances(&[instance])?;
-    block.constants = Constants::CODATA_2014;
-    assert_eq!(Bsimcmg::TERMINAL_NAMES, ["d", "g", "s", "e", "di", "si"]);
+    let block = block(instance)?;
 
     match bias {
-        Some((vd, vg)) => ports(&block, vd, vg),
+        Some((vd, vg)) => ports(&block, vd, vg, false),
         None => switching(&block),
     }
 }

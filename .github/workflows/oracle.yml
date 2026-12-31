@@ -145,8 +145,8 @@ jobs:
         # and the models are not touched.
         run: tools/oracle/psp-device --check
 
-      - name: Compare the generated BSIM-CMG block with ngspice in DC, AC and transient
-        run: tools/oracle/bsimcmg-device --check
+      - name: Compare synthetic BSIM-CMG devices and the pinned ASAP7 cards with ngspice
+        run: tools/oracle/bsimcmg-device --check --asap7
 
       - name: Generate the MoM capacitor blocks and compare them with the oracle
         # DC, AC and transient against the decks' expected files, which the
