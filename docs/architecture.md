@@ -1,14 +1,14 @@
 # Architecture
 
-**The library solves circuits in frequency, linear ones in time, and finds
-DC operating points.** The `capsaicin` library assembles the system
-([`mna.md`](mna.md)), solves AC analysis (`capsaicin::ac`), of a linear
-circuit or around the operating point of a nonlinear one, and transient
-analysis of a linear circuit ([`transient.md`](transient.md)), and runs the
-Newton iteration for a circuit whose nonlinear devices are blocks
-([`newton.md`](newton.md)).
-No deck is parsed into device blocks and no production device model
-exists. This document describes the layout that exists, the crate layout
+The `capsaicin` library assembles a circuit's [MNA system](mna.md)
+and solves for its DC operating point with [Newton iteration](newton.md).
+[AC](#ac-analysis) and [transient](#transient-analysis) analyses both
+accept linear circuits and circuits with nonlinear device blocks. Callers
+supply the circuit and analysis inputs. Issue #434 tracks running a linear deck from
+its `.op` or `.dc` card. Issue #437 tracks the command that writes the
+results to a raw file.
+
+This document describes the layout that exists, the crate layout
 the filed issues build towards, and the data-flow from netlist to results
 that the engine is designed around. A stage is _planned_ until the issue
 that builds it has landed; this file is updated as each one does, and
@@ -22,14 +22,15 @@ What exists:
 | Path | Contents |
 |---|---|
 | `Cargo.toml` | The workspace manifest. Its `members` list names every crate in it, and each has a row below. |
-| `capsaicin/` | The `capsaicin` library crate: the flattened circuit, the numbered unknowns, the fixed MNA pattern and the element stamps (`src/mna/`, [`mna.md`](mna.md)); the sparse LU behind the solver trait (`src/solver/`, [`solver.md`](solver.md)), for real and complex values; the AC small-signal analysis over `dec`, `oct` and `lin` frequency grids, of a linear circuit and around the operating point of a nonlinear one (`src/ac/`, [below](#ac-analysis)), and transient analysis with error-controlled steps (`src/transient/`, [below](#transient-analysis)); the Newton iteration with device limiting, gmin stepping and source stepping, driven by device blocks (`src/newton/`, [`newton.md`](newton.md)); the first increment of the BSIM4 DC core, held to the oracle on its threshold voltage (`src/bsim4/`, [`bsim4.md`](bsim4.md#the-dc-core-feature-set-and-status)); the SPICE junction diode as a block (`src/diode/`, [`diode.md`](diode.md)); the Gummel-Poon bipolar transistor as a block (`src/bjt/`, [`bjt.md`](bjt.md)); the Monte Carlo sampling of [`monte-carlo.md`](monte-carlo.md) (`capsaicin::monte_carlo`); and the measurement harness behind [`verilog-a.md`](verilog-a.md), under `benches/` and outside the library. |
+| `capsaicin/` | The flattened circuit, numbered unknowns and [MNA stamps](mna.md) on a fixed pattern. The [sparse LU](solver.md) supports real and complex values, reusable symbolic analysis and batched factorization and solves. The library provides [Newton iteration](newton.md) with device limiting, gmin stepping and source stepping, [AC frequency sweeps](#ac-analysis) and [error-controlled transient steps](#transient-analysis). Device blocks include the [junction diode](diode.md) and [Gummel-Poon bipolar transistor](bjt.md). The crate also holds the [Monte Carlo sampler](monte-carlo.md) and the benches for the [Verilog-A study](verilog-a.md). |
+| `capsaicin/src/bsim4/` | The scalar core computes threshold voltage, drain current and conductances for supported sky130 and gf180mcu cards. [DC comparisons and exceptions](bsim4.md#the-dc-core-feature-set-and-status) record the ngspice checks. Across 80,145 catalogue tuples, tests compare intrinsic charges, their voltage derivatives and four-port capacitances, with charge-derived references for documented BSIM4.5 port entries. The [sky130 RF checks](bsim4.md#the-rf-wrappers-at-their-ports) cover 30 single-MOSFET cores and 171 directly wired cells at their ports. Of 22 cells with internal nodes, 19 have intrinsic comparisons at ngspice-supplied biases. Their ports require a circuit solve (#607). Ngspice refuses the other three. |
 | `capsaicin-bench/` | The reference side of the sweep benchmark (`docs/benchmarks.md`): the job file, the derived decks, the two reference arrangements and the JSON report, with the benchmark decks under `benchmarks/`. |
 | `capsaicin-corpus/` | The corpus tool: validates the manifest, materializes the PDK sources at their pins and verifies them, runs decks under the oracle, recounts their devices and nodes |
 | `capsaicin-criterion/` | The criterion harness (#80): prints the record `docs/benchmarks.md` requires in front of every benchmark run, and the median, minimum and maximum of its samples after it ([`benchmarks.md`](benchmarks.md#the-harness)) |
 | `capsaicin-diff/` | Raw-file reader and waveform comparator, with the CLI that gates every analysis |
 | `capsaicin-netlist/` | The netlist parser for the linear subset: lexer, parameter expressions and the parser, with errors that name file, line and column ([`netlist-subset.md`](netlist-subset.md)). Its expression evaluator is the workspace's one; `capsaicin-modelcard` reads a library's expressions with it |
-| `capsaicin-verilog-a/` | The Verilog-A compiler on the smoke-model subset: the source-aware lexer and the macro preprocessor, which turn Verilog-A text into tokens that keep their file, line and column through includes and expansions; the parser, which reads them into a syntax tree whose every node carries its first and last token; name resolution and lowering to a typed expression graph; differentiation, which splits each flow into a resistive part and a charge and takes the Jacobian; and the emitter (`src/emit.rs`, the `emit` example), which writes a model as the Rust of a `Block`, its charges beside its resistive part ([`verilog-a.md`](verilog-a.md)); with the configuration and the diagnostics of every stage |
-| `capsaicin-verilog-a-devices/` | The devices the emitter generates from the smoke fixtures and commits under `src/generated/`: the resistor, the capacitor and the diode as blocks, with the support module they call (the constants of `$vt`, parameter binding and its errors, the chain-rule terms). Its tests regenerate the files and compare them byte for byte, hold each block to the compiler's own evaluation of its graph, in the operating point and, for the capacitor, over prescribed waveforms, and run five decks built on the blocks against the pinned oracle ([`verilog-a.md`](verilog-a.md#the-generated-devices)) |
+| `capsaicin-verilog-a/` | The [compact-model compiler](verilog-a.md) preprocesses and parses source with locations, resolves names, lowers to a typed expression graph, differentiates currents and charges, and emits batched Rust implementing `Block`. |
+| `capsaicin-verilog-a-devices/` | Support code and [generated smoke-test blocks](verilog-a.md#the-generated-devices), including the resistor, capacitor and diode. Tests regenerate the committed `src/generated/` fixtures byte for byte. The crate also holds comparison drivers for the [quasi-static PSP](verilog-a.md#the-psp-block) and [BSIM-CMG](verilog-a.md#the-bsim-cmg-dc-block) blocks. The oracle tools generate and compile those blocks outside the repository from pinned model sources. |
 | `capsaicin-profile/` | The phase-timing harness (#10): runs one deck under the oracle and prints, as JSON, where its wall time went; `corpus` runs every deck of the manifest under the pinned oracle into `docs/profile/corpus/`, and `summarize` derives the tables of the profile from those files again ([`profile.md`](profile.md)) |
 | `capsaicin-modelcard/` | The PDK library reader (#18): `.model` cards and binned families, the `.lib` sections that hold a corner, and the wrappers around each device, resolved to one instance's bin and parameter set ([`modelcard.md`](modelcard.md)); its expressions are evaluated by `capsaicin-netlist`'s evaluator |
 | `capsaicin-wasm/` | Zero-dependency `wasm32-wasip1` JSON runner driving `capsaicin::{bsim4, mna, newton, monte_carlo}` and `capsaicin-netlist` for the browser workbench |
@@ -44,8 +45,10 @@ a crate, the stage is listed under `capsaicin` as its default home.
 
 | Crate or directory | Holds | Issues |
 |---|---|---|
-| `capsaicin` | The solver trait and its batched entry points; DC, AC and transient analyses (linear AC and transient analyses have landed, #436 and #435, and AC around the operating point of a nonlinear circuit, #542, and transient analysis of circuits with device blocks, #541); BSIM4 in struct-of-arrays form; the sweep engine. The flattened circuit and MNA assembly with a fixed pattern have landed (#14) | #12, #14, #15, #16, #20 |
-| `capsaicin-verilog-a/` | The rest of the Verilog-A compiler on the compact-model subset: the models #25's inventory adds ([`verilog-a.md`](verilog-a.md)). The lexer and the preprocessor (#276), the parser of the smoke-model subset (#277), name resolution and lowering (#278), differentiation (#279), code generation for the resistor and the diode (#280), `ddt` with the capacitor's charge (#281) and `while` loops (#524) have landed | #24, #27, #249 |
+| `capsaicin` | End-to-end linear deck `.op` and `.dc`, then the deck-to-raw CLI. | #434, #437 |
+| `capsaicin` | BSIM4 struct-of-arrays evaluation, integration with Newton and the first BSIM4 circuits. The circuit solve also enables the remaining sky130 port comparisons. | #122, #123, #124, #607 |
+| `capsaicin` | The in-process corner and Monte Carlo sweep engine. | #20 |
+| `capsaicin-verilog-a/` and `capsaicin-verilog-a-devices/` | SG13G2 library coverage, including HBT transit-time derivatives, and ASAP7 BSIM-CMG library coverage, with the generated blocks exercised in circuits. | #250, #251 |
 
 ## Data-flow: one run
 

@@ -12,13 +12,13 @@ single run and 10x cheaper on a sweep; both figures are targets, and no
 capsaicin-against-reference number has been published
 ([`docs/benchmarks.md`](docs/benchmarks.md#results)).
 
-Status as of 2026-12-21, `main` @ `e9ce4bb`. This file orders the work. It is
-not the evidence: the state of the tree is in [`README.md`](README.md) and the
-"What exists" table of [`docs/architecture.md`](docs/architecture.md), the
-reasoning behind the order is in
-[`docs/roadmap-review.md`](docs/roadmap-review.md), the tracker of record is
-[#28](https://github.com/2AMLogic/capsaicin/issues/28) with its epics, and
-`WORK_PLAN.md` is a generated snapshot of labels, not direction.
+Status verified 2026-12-31 against `origin/main` at
+[`444aecdb`](https://github.com/2AMLogic/capsaicin/commit/444aecdbd53eb08148d9e9b6c9a4066b5cbbc471).
+This file orders the work. The [README](README.md) and the architecture's
+[crate layout](docs/architecture.md#crate-layout) describe what has shipped.
+The [milestone review](docs/roadmap-review.md) explains the order.
+[#28](https://github.com/2AMLogic/capsaicin/issues/28) and its epics are the
+tracker of record. `WORK_PLAN.md` is a generated snapshot of labels.
 
 ## The order, and why
 
@@ -35,125 +35,102 @@ oracle, no unmeasured performance claims, and measure before optimizing.
 
 ## Where it stands
 
-**No deck is simulated yet** ([`README.md`](README.md)). On `main`:
-
-- **Foundation (#3), phase 1 done.** CI, the licence gate
-  ([`docs/licence-gate.md`](docs/licence-gate.md)) and the pinned oracle
-  ([`tools/oracle/`](tools/oracle/README.md)) are in place (#4 to #7, #30).
-- **Reference profile (#8), done.** The deck corpus, `capsaicin-diff`, the
-  phase-timing harness, the corpus profile
-  ([`docs/profile.md`](docs/profile.md)) and the roadmap review (#9 to #11,
-  #110, #111).
-- **Linear core (#12), two of three phase-1 items.** The netlist parser for
-  the linear subset (#13, [`docs/netlist-subset.md`](docs/netlist-subset.md))
-  and MNA assembly with a fixed pattern (#14, [`docs/mna.md`](docs/mna.md)).
-  The Newton iteration of the DC operating point runs on a dense LU until the
-  sparse solver lands ([`docs/architecture.md`](docs/architecture.md),
-  [`docs/newton.md`](docs/newton.md)).
-- **BSIM4 (#16), phase 1 done, phase 2 started.** Sources record, the PDK
-  library reader ([`docs/modelcard.md`](docs/modelcard.md)) and the
-  single-device oracle harness ([`docs/models.md`](docs/models.md)) (#17 to
-  #19). The DC core lands in increments, each feature held to the oracle or
-  refused; the table of record is
-  [`docs/bsim4.md`](docs/bsim4.md#the-dc-core-feature-set-and-status).
-  The comparison of drain current and conductances with the oracle on both
-  PDKs' cards (#120) is complete, with the exceptions that page lists.
-  The charge and capacitance comparison (#121) covers all 80,145 catalogue
-  tuples, the 30 single-MOSFET sky130 RF cores and the 171 RF cells wired
-  directly to their ports. For RF cells with internal nodes, the intrinsic
-  comparison is still open (#121) and the port comparison waits for a circuit
-  solve (#607).
-- **Sweep engine (#20), phase 1 done.** The job model
-  ([`docs/sweeps.md`](docs/sweeps.md)), Monte Carlo semantics and sampling
-  ([`docs/monte-carlo.md`](docs/monte-carlo.md)), and the benchmark protocol
-  with its reference baseline ([`docs/benchmarks.md`](docs/benchmarks.md))
-  (#21 to #23).
-- **Verilog-A (#24), phase 1 done and the route ruled.** The operator approved
-  Route B on 2026-12-18 (recorded on #24): compile the compact-model subset
-  into batched Rust ([`docs/verilog-a.md`](docs/verilog-a.md)). A PSP and
-  BSIM-CMG capable oracle is pinned (#248).
-
-Not on `main`: the sparse LU and solver trait, any analysis that reads a deck
-end to end (`.op`, `.dc`, transient, AC), the `capsaicin` CLI, the BSIM4
-charge model, the block evaluator, any sweep, and any compiled Verilog-A
-model.
+- **Foundation (#3) and reference profile (#8).** CI, the licence gate, the
+  pinned oracle, the criterion benchmark harness and the release workflow
+  have landed (#4–#7, #30, #80, #81). The deck corpus, phase-timing harness
+  and waveform comparator underpin the [oracle profile](docs/profile.md)
+  and [milestone review](docs/roadmap-review.md) (#9–#11, #110, #111).
+- **Linear core (#12).** The parser, fixed-pattern MNA assembly and
+  [sparse LU](docs/solver.md) with reusable symbolic factorization and
+  batched solves complete phase 1 (#13–#15). The netlist and model-card
+  crates share an expression evaluator (#126). Given an assembled circuit,
+  the library finds a DC operating point with Newton, sweeps AC on a linear
+  circuit or around a nonlinear operating point (#436, #542), and integrates
+  linear circuits and nonlinear device blocks with trapezoidal or Gear-2
+  steps (#435, #541). Callers supply the AC grid or the transient settings
+  and waveforms. [Analysis entry points](docs/architecture.md#ac-analysis).
+- **BSIM4 (#16).** The [PDK library reader](docs/modelcard.md) resolves
+  model cards, and the [device oracle](docs/models.md) supplies reference
+  tables (#17–#19). Tests compare the scalar core's threshold voltage,
+  drain current and conductances with ngspice on supported sky130 and
+  gf180mcu cards (#120). The [feature table](docs/bsim4.md#the-dc-core-feature-set-and-status)
+  records coverage across bias, geometry, corner and temperature, refused
+  configurations and cases needing a circuit solve. Across all 80,145
+  catalogue tuples, tests compare intrinsic charges, their voltage
+  derivatives and the capacitance seen at the four ports (#121). Some
+  BSIM4.5 port entries use the documented charge-derived reference.
+  The [sky130 RF comparisons](docs/bsim4.md#the-rf-wrappers-at-their-ports)
+  cover 30 single-MOSFET cores and 171 directly wired cells at their ports.
+  Of 22 cells with internal nodes, 19 have intrinsic charges and capacitances
+  checked at biases supplied by ngspice. The oracle refuses the other three.
+- **Sweeps (#20).** The [job model](docs/sweeps.md), the
+  [counter-based Monte Carlo sampler](docs/monte-carlo.md) in
+  `capsaicin::monte_carlo`, and the [reference benchmark baseline](docs/benchmarks.md#reference-baseline-of-the-sweep-benchmark)
+  have landed (#21–#23). Running the variants together is phase 2.
+- **Verilog-A (#24).** The Route B compiler emits batched Rust from
+  compact-model Verilog-A (#249, #276–#284). The generated-device crate
+  includes committed resistor, capacitor and diode smoke-test blocks.
+  The pinned [quasi-static PSP comparison](docs/verilog-a.md#the-psp-block)
+  generates and compiles the block outside the repository and checks its
+  currents, conductances and capacitances against ngspice across bias,
+  geometry and temperature. A separate
+  [BSIM-CMG comparison](docs/verilog-a.md#the-bsim-cmg-dc-block) checks
+  DC, charge, AC and a switching transient on its test cards.
 
 ## Now
 
-- **Sparse LU: measured choice, reusable symbolic phase and a batched
-  interface** (#15, `loom:important`; PR #82 approved). It closes phase 1 of
-  the linear core. The review says the choice shows on the two `large` corpus
-  decks.
-- **Foundation phase 2**: the criterion benchmark harness (#80, PR #86) and
-  the release workflow and changelog (#81, PR #85).
-- **Verilog-A front end, first step**: source-aware tokenization and macro
-  preprocessing (#276, PR #295), the head of the Route B chain.
-- **One expression evaluator** for the netlist and model-card crates (#126,
-  PR #160), and the nesting-limit defect beside it (#272, `loom:important`).
+- **Run a linear deck end to end (#434).** Connect the expanded deck to the
+  sparse solver for `.op` and one- or two-source `.dc` sweeps. Compare the
+  named node voltages and branch currents with ngspice.
+- **Build the BSIM4 block evaluator (#122).** Profile the scalar evaluator
+  before SIMD work. Evaluate instances in struct-of-arrays form and
+  bit-compare the SIMD and scalar paths on the oracle cases.
 
 ## Next
 
-- **Linear core phase 2** (#12): operating point and `.dc`, transient
-  (trapezoidal and Gear-2, truncation-error step control, breakpoints), AC,
-  and the CLI that runs a deck and writes a raw file. The review keeps the
-  order operating point, transient, AC. The epic creates these issues when
-  phase 1 completes; none is filed yet apart from #316 (below).
-- **The rest of BSIM4 phase 2** (#16), in the epic's order after #120. Each
-  step is done when its comparison with the oracle is committed and passes:
-  1. The struct-of-arrays block evaluator (#122): a committed profile
-     before any SIMD work, and the SIMD and scalar paths bit-compared.
-  2. Newton integration (#123): the loop with device limiting, gmin and
-     source stepping is on `main` (PR #125, PR #141). Still open is a BSIM4
-     block on the production evaluator of #122, driven by that loop and
-     held to the oracle by a committed deck and tolerance.
-  3. First circuits (#124): an inverter, a ring oscillator and a two-stage
-     op-amp on both PDKs, matching ngspice at the operating point and,
-     where it applies, in transient, which takes the analyses of the
-     linear core as well.
-- **Verilog-A compiler smoke models** (#249): parse the subset (#277), lower
-  to expression graphs (#278), automatic differentiation (#279), emit batched
-  Rust for a resistor and a diode (#280), then `ddt` with a capacitor (#281).
+- **Deck-to-raw command (#437).** Run the analyses named by the deck and
+  write the results to an ngspice-readable raw file.
+- **BSIM4 circuit integration (#123, #124).** Drive the block evaluator
+  through the existing Newton loop and check it against a committed deck
+  and tolerance. Then compare an inverter, ring oscillator and two-stage
+  op-amp on both PDKs at the operating point and, where applicable, in
+  transient.
 
 ## Later
 
-- **Sweep engine phase 2** (#20): corner and grid sweeps in one process,
-  Monte Carlo with variant-batched evaluation and batched refactorization,
-  and the published sweep benchmark against both reference arrangements. Its
-  success criterion is a 1,000-sample Monte Carlo of a real open-PDK circuit
-  at least 10x faster than one ngspice process per sample, with results
-  identical for any thread count.
-- **PSP through the compiler** (#282 to #284), then SG13G2 device coverage,
-  the HBT models and their transit-time derivatives included (#250), and
-  ASAP7 BSIM-CMG coverage (#251).
-- **The two benchmarks that decide the single-run target**: a small sky130
-  deck and a BSIM4 ring
-  ([`docs/roadmap-review.md`](docs/roadmap-review.md#what-the-single-run-target-asks)).
-  Neither can run before the core and a device model exist.
-- **GPU backend study** (phase 2 of #20): measure first, build only if
-  justified. Until then keep the seams and write no GPU code
-  ([`docs/sweeps.md`](docs/sweeps.md#10-open-questions-and-recommendations),
-  row 8).
+- **In-process sweeps (#20).** Run corners, grids and Monte Carlo samples
+  with batched evaluation and refactorization. Compare with both reference
+  arrangements under the [sweep protocol](docs/benchmarks.md#the-sweep-benchmark).
+  The target is a 1,000-sample open-PDK Monte Carlo at least 10x faster
+  than one ngspice process per sample, with identical results at any thread
+  count.
+- **Compiled PDK library coverage (#250, #251).** Integrate and check
+  SG13G2 library devices, including HBT transit-time derivatives, and
+  ASAP7 BSIM-CMG cards across corners and geometries. Both issues include
+  comparisons on circuits using the generated blocks.
+- **Single-run benchmarks.** Measure the small sky130 deck and the BSIM4
+  ring once their deck and device paths are available, as specified in the
+  [milestone review](docs/roadmap-review.md#what-the-single-run-target-asks).
+- **GPU backend study (#20).** Use the sweep measurements to decide whether
+  to build a GPU backend for batched solves
+  ([sweep design, question 8](docs/sweeps.md#10-open-questions-and-recommendations)).
 
 ## Blocked and waiting
 
-- **Linear core phase 2** waits on phase 1, which is #15 and PR #82.
-- **BSIM4 phase 2** waits in the order above: the BSIM4 block of #123 on
-  #122, and #124 on #122 and #123 and on
-  the operating point and transient analysis of the linear core.
-- **Sweep engine phase 2** is blocked by the linear core and BSIM4 (#20;
-  the review confirms the gate on #16).
-- **Verilog-A chain**: #277 to #284 wait in sequence behind #276; #250 and
-  #251 wait on #249.
-- **Analog side of the mixed-signal boundary** (#316, specification in
-  [`docs/specs/mixed-signal-cosim.md`](docs/specs/mixed-signal-cosim.md)):
-  the analog operations wait on the transient analysis of the linear core
-  and on the scheduler operations of
-  [cosim-bridge#7](https://github.com/2AMLogic/cosim-bridge/issues/7). The
-  digital operations of
-  [iapyx#647](https://github.com/2AMLogic/iapyx/issues/647) gate the
-  closed-loop SAR run alone: the analog operations, the oracle decks and
-  the digital-only replay do not wait for them. It changes no epic's order.
-- **Held for a second review**: PR #325 under a merge-risk hold (#92).
+- The deck-to-raw command (#437) needs the linear deck analysis in #434.
+- The BSIM4 Newton integration (#123) needs the evaluator in #122. The
+  first BSIM4 circuits (#124) need both. The remaining sky130 port and
+  circuit comparisons (#607), including the 19 RF cells with measured
+  intrinsic charges, need #123 to solve the internal node voltages.
+- In-process sweeps (#20, phase 2) depend on the linear core and BSIM4
+  circuit support.
+- The analog co-simulation adapter (#316) awaits a crates.io release of
+  `cosim-bridge` with the analog operations in
+  [§5.2 of the contract](docs/specs/mixed-signal-cosim.md#52-the-operations-each-engine-exposes).
+  The [first scheduler slice](https://github.com/2AMLogic/cosim-bridge/issues/7)
+  has landed. The [digital operations](https://github.com/2AMLogic/iapyx/issues/647)
+  gate only the closed-loop SAR run. The oracle decks and digital-only
+  replay can proceed independently of that work.
 
 ## Not planned
 
