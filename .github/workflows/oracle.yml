@@ -145,7 +145,7 @@ jobs:
         # and the models are not touched.
         run: tools/oracle/psp-device --check
 
-      - name: Compare synthetic BSIM-CMG devices and the pinned ASAP7 cards with ngspice
+      - name: Compare synthetic BSIM-CMG devices and all 24 pinned ASAP7 card/corner pairs with ngspice
         run: tools/oracle/bsimcmg-device --check --asap7
 
       - name: Generate the MoM capacitor blocks and compare them with the oracle

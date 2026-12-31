@@ -1,9 +1,50 @@
 """Provide the original ASAP7 r1p7 cards and their sibling-pinned OSDI adaptation."""
 
+import itertools
 import re
 import shutil
 import subprocess
 from pathlib import Path
+
+CORNERS = ("TT", "FF", "SS")
+MODELS = tuple(
+    f"{kind}_{variant}"
+    for kind, variant in itertools.product(
+        ("nmos", "pmos"), ("lvt", "rvt", "slvt", "sram")
+    )
+)
+
+# The comparison grid. docs/verilog-a.md gives the reason for each value.
+LENGTHS = ("20e-9", "21e-9")  # m: the sibling example and the card L
+FINS = (1, 3)
+TEMPERATURES = (25, 100)  # C: the card TNOM and a hot point
+# (|Vd|, |Vg|) in volts. A p-channel card reverses both signs.
+CORE_BIASES = {
+    "off": (0.7, 0.0),
+    "subthreshold": (0.7, 0.1),
+    "linear": (0.05, 0.7),
+    "saturation": (0.7, 0.7),
+}
+# Run for every pair at REPRESENTATIVE only.
+EXTRA_BIASES = {
+    "accumulation": (0.7, -0.7),
+    "reverse": (-0.05, 0.7),
+}
+REPRESENTATIVE = [("21e-9", 1, t) for t in TEMPERATURES]
+
+
+def cases():
+    """Every declared (corner, model, length, fins, celsius, region, vd, vg)."""
+    core = itertools.product(LENGTHS, FINS, TEMPERATURES)
+    points = [(*at, *bias) for at, bias in itertools.product(core, CORE_BIASES.items())]
+    points += [
+        (*at, *bias)
+        for at, bias in itertools.product(REPRESENTATIVE, EXTRA_BIASES.items())
+    ]
+    for corner, model in itertools.product(CORNERS, MODELS):
+        sign = 1 if model.startswith("nmos") else -1
+        for length, fins, temp, region, (d, g) in points:
+            yield corner, model, length, fins, temp, region, sign * d, sign * g
 
 
 def lock(path):

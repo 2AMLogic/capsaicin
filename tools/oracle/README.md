@@ -398,8 +398,11 @@ and [charge, AC and switching measurements](../../docs/verilog-a.md#bsim-cmg-cha
 
 With `--asap7` the same command verifies the original and adapted TT, FF and
 SS files, binds all 24 cards and compares both TT RVT devices with ngspice.
-The model guide records the pins, instance geometry, tolerances and measured
-differences for each terminal. [ASAP7 r1p7 model cards](../../docs/verilog-a.md#asap7-r1p7-model-cards)
+It then compares all 24 card and corner pairs over 864 declared cases: DC
+currents and conductances, admittances and charges, with
+[`decks/asap7-ports.sp.in`](decks/asap7-ports.sp.in) and the grid in
+[`asap7.py`](asap7.py). The model guide records the grid, the pins, instance geometry, tolerances and
+measured differences. [ASAP7 r1p7 model cards](../../docs/verilog-a.md#asap7-r1p7-model-cards)
 
 ## The MoM capacitor blocks
 

@@ -2923,6 +2923,85 @@ from the command above, in amperes.
 | Source | 1e-17 | 6.78e-20 | 1.36e-20 |
 | Bulk | 1e-100 | 3.49e-105 | 2.79e-104 |
 
+##### The 24-pair grid
+
+The same command then runs all eight cards at TT, FF and SS over one grid,
+declared by `cases()` in [asap7.py](../tools/oracle/asap7.py). Each case runs
+[the port deck](../tools/oracle/decks/asap7-ports.sp.in) in ngspice and the
+generated block through
+[the comparison driver](../capsaicin-verilog-a-devices/tests/bsimcmg_block/compare.rs).
+Both sides set only `L` and `NFIN` on the instance. Every other instance and
+model value is the card's or the model's default (`NF`, `NRS` and `NRD`
+included). The selectors the cards set are listed in
+[pdk-models.md §2](pdk-models.md#2-asap7); `NQSMOD=RGATEMOD=SHMOD=0` among
+them are what the six-node block supports.
+
+| Axis | Values | Reason |
+|---|---|---|
+| Length | 20 nm, 21 nm | the sibling example and the card `l`; the model accepts `L ≥ 1 nm` |
+| Fins | 1, 3 | the single-fin device and the sibling example; the model accepts `NFIN > 0` |
+| Temperature | 25 °C, 100 °C | 25 °C is the nominal temperature (card `tnom = 25`); 100 °C is a hot point |
+| Off | \|Vd\| = 0.7 V, \|Vg\| = 0 V | 0.7 V is the sibling example's supply |
+| Subthreshold | \|Vd\| = 0.7 V, \|Vg\| = 0.1 V | at TT, 21 nm, one fin, 25 °C the eight cards draw 3e-11 to 9e-8 A here, against 3e-5 to 5e-5 A in saturation |
+| Linear | \|Vd\| = 0.05 V, \|Vg\| = 0.7 V | the synthetic grid's low drain bias |
+| Saturation | \|Vd\| = 0.7 V, \|Vg\| = 0.7 V | |
+| Accumulation (extra) | \|Vd\| = 0.7 V, Vg = ∓0.7 V (n/p) | the synthetic grid's accumulation point |
+| Reverse (extra) | Vd = ∓0.05 V (n/p), \|Vg\| = 0.7 V | drain and source exchange roles |
+
+A p-channel card reverses both voltages. Source and bulk are at 0 V. The
+four core biases run over the Cartesian product of length, fins and
+temperature: 24 pairs × 32 = **768 core cases**. The two extra biases run at
+21 nm, one fin and both temperatures: 96 cases. **864 cases are declared and
+864 executed**. A declared case that does not run, or a missing, repeated,
+unexpected or nonfinite result, fails the command.
+
+Each case compares 4 terminal currents, 16 DC conductances and the 16
+complex admittances at 1, 10, 100 and 1000 MHz, real and imaginary parts
+separately. It also checks the 36 charge partials against ±1 µV central
+differences and the sum of the six charges against zero, as described under
+[BSIM-CMG charge, AC and switching](#bsim-cmg-charge-ac-and-switching).
+Every card and corner pair has an imaginary reference component above 1e-20 S.
+
+**Tolerances.** The rule is `|Rust − ngspice| ≤ absolute + relative × |ngspice|`
+(for charge partials, the central difference is the reference).
+
+| Observable | Absolute | Relative | Largest absolute difference |
+|---|---:|---:|---:|
+| Drain and source current | 5e-13 A | 1e-7 | 3.41e-13 A |
+| Gate current | 1e-24 A | 1e-7 | 1.08e-24 A, over gate and bulk |
+| Bulk current | 1e-100 A | 1e-7 | included in the gate row |
+| Drain and source rows, DC conductance | 5e-13 S | 1e-7 | 2.27e-13 S |
+| Drain and source rows, real admittance | 5e-13 S | 1e-7 | 2.27e-13 S |
+| Gate and bulk rows, DC conductance | 1e-24 S | 1e-7 | 3.58e-23 S |
+| Gate and bulk rows, real admittance | 1e-17 S | 1e-7 | 3.58e-23 S |
+| Imaginary admittance, all rows | 1e-20 S | 1e-7 | 1.27e-21 S |
+| Six-terminal charge sum | 1e-30 C | 0 | 1.23e-32 C |
+| Charge partial | 1e-26 F | 1e-6 | 5.96e-26 F |
+
+**The drain and source floor.** The cards set `rshs = rshd = 0`, which the
+model raises to a 1 mΩ access resistance. A drain or source current is then
+the difference of two terms near 1000 S × 0.7 V = 700 A, and a conductance is
+what is left after eliminating an internal node from entries near 1000 S. One
+unit in the last place of either size is 2^-43 = 1.14e-13 (A or S). The failures at the synthetic
+grid's 1e-17 floor were all on drain or source rows and at most three such
+steps. A diagnostic run, not part of the command, replaced `rshs = 0` with
+`rshs = 50 nrs = 1` (and `rshd` likewise) in the original and adapted cards.
+All 864 cases then passed with 1e-17 A and S floors on those rows, with
+largest differences of 5.92e-18 A and 6.94e-18 S. So the 5e-13 floor is
+double-precision resolution, not a model difference. It also means that
+drain and source values below about 1e-12 A or S are only bounded, not
+resolved, on the real cards.
+
+The same resolution sets the iteration's current tolerance: both sides use
+`abstol = 1e-12` A on the grid, with `reltol = 1e-11` and `vntol = 1e-12` V.
+With `abstol = 1e-16` A the Rust solve does not converge at, for one, TT
+`nmos_rvt`, 20 nm, three fins, 25 °C in saturation.
+
+The grid does not cover `NQSMOD`, `RGATEMOD` or `SHMOD` other than 0, noise,
+or transient response on the real cards. The ASAP7 inverter comparison is
+#658. The largest differences above are from the command at the start of this
+section on x86-64 Linux.
+
 #### BSIM-CMG charge, AC and switching
 
 Reproduce the measurements from the repository root with the pinned ngspice
