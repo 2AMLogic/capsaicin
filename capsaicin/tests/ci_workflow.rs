@@ -1794,8 +1794,8 @@ fn bsimcmg_block_is_compared_with_the_pinned_models() {
     let steps = job_steps(field(workflow, &["jobs", MODELS_JOB]).expect("no models job"));
     let models = first_run_match(&steps, &[ORACLE_MODELS, "--version"]).expect("no pinned models");
     let install = first_run_match(&steps, &[INSTALL_TOOLCHAIN]).expect("no Rust toolchain");
-    let block = first_run_match(&steps, &["tools/oracle/bsimcmg-device --check"])
-        .expect("no BSIM-CMG DC comparison");
+    let block = first_run_match(&steps, &["tools/oracle/bsimcmg-device --check", "--asap7"])
+        .expect("no BSIM-CMG comparison on the pinned ASAP7 cards");
     assert!(models < block && install < block);
 }
 

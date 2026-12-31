@@ -375,7 +375,7 @@ run the same command as the x86-64 oracle CI job. It needs Python 3.9 or newer,
 Cargo and the oracle build prerequisites.
 
 ```sh
-tools/oracle/bsimcmg-device --check
+tools/oracle/bsimcmg-device --check --asap7
 ```
 
 Both the default run and `--check` emit the block, build a fresh crate under
@@ -393,6 +393,51 @@ the 4 × 4 external admittance at DC and four positive frequencies, and the
 gate voltage, drain voltage and gate current in time. See the
 [DC setup and source pins](../../docs/verilog-a.md#the-bsim-cmg-dc-block)
 and [charge, AC and switching measurements](../../docs/verilog-a.md#bsim-cmg-charge-ac-and-switching).
+
+### ASAP7 r1p7 model cards
+
+The `--asap7` flag adds the original TT, FF and SS HSPICE cards from
+`The-OpenROAD-Project/asap7_pdk_r1p7` at `58d72c9d291e186a77468586ab0c43d8a21eda6a`.
+The runner checks out `2AMLogic/pdks` at `b48ea905a4907fc66611b4d087aa85b7dd883ae0`
+from [ngspice.lock](ngspice.lock). That revision's `pdks/asap7/upstream.lock`
+selects the PDK commit. The runner checks both revisions and verifies the
+three original files and their BSD licence against `pdks/asap7/models.sha256`.
+It runs the sibling's `ngspice/asap7/adapt-models.sh`, which checks the three
+adapted cards against `adapted.sha256`. Both checkouts and the adapted files
+live beside the generated block in the external run directory.
+
+For Rust, `capsaicin_modelcard::Asap7Corner::read(pdk, corner)` reads the
+original multiline cards with literal decimal or scientific-notation values.
+Each corner contains `nmos` and `pmos` versions of
+`lvt`, `rvt`, `slvt` and `sram`. Names ignore case. The reader consumes
+`level=72` and `version=107` and maps the model type to `DEVTYPE` (1 for
+n-channel, 0 for p-channel). `instance_parameters(model, length, fins)` passes
+the numeric assignments to the generated binder, including `QMTCENCV=0` on
+FF `pmos_lvt`. Each instance supplies its own `L` in metres and `NFIN`.
+Its length takes precedence over the 21 nm card value. Fin thickness
+(`TFIN`) remains 6.5, 7 and 6 nm for TT, FF and SS, respectively. Fin pitch
+(`FPITCH`) is 27 nm throughout. All 24 pairs bind to the six-node block
+with `NQSMOD=RGATEMOD=SHMOD=0`. The adapted cards retain `version=107`.
+The runner accepts ngspice's corresponding ignored-parameter warning.
+
+The DC check uses the sibling example's 20 nm length and three fins in both
+solvers, with source and bulk at 0 V and device temperature 27 °C. At TT the
+drain and gate are both +0.7 V on `nmos_rvt` and −0.7 V on `pmos_rvt`.
+ngspice 47 loads the pinned BSIM-CMG 107.0.0 OSDI model. Current into
+each terminal is the negative of its bias source's branch current.
+[Four-terminal DC deck](decks/asap7-dc.sp.in)
+
+Each signed current must be finite and agree within
+`absolute floor + 1e-7 × |ngspice current|`. The bulk floor resolves the
+small bulk currents with `IGBMOD=0`. The table gives the absolute differences
+from the command above, in amperes.
+
+| Terminal | Absolute floor (A) | TT nmos_rvt difference (A) | TT pmos_rvt difference (A) |
+|---|---:|---:|---:|
+| Drain | 1e-17 | 5.83e-14 | 1.21e-13 |
+| Gate | 1e-24 | 0 | 1.01e-28 |
+| Source | 1e-17 | 6.78e-20 | 1.36e-20 |
+| Bulk | 1e-100 | 3.49e-105 | 2.79e-104 |
 
 ## The MoM capacitor blocks
 
