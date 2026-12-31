@@ -1898,3 +1898,77 @@ fn nodeset_starts_the_operating_point_without_holding_the_node() {
         Err(TranError::BadTran { .. })
     ));
 }
+
+/// A capacitor to an otherwise floating node, which makes the DC system
+/// singular and starts the run through the charge-based fallback.
+struct Floating;
+
+impl Block for Floating {
+    fn terminals(&self) -> usize {
+        2
+    }
+
+    fn evaluate(&self, _v: &[f64], _gmin: f64, out: &mut Linearized) {
+        out.clear();
+    }
+
+    fn gmin_only_while_stepping(&self) -> bool {
+        true
+    }
+
+    fn has_charge(&self) -> bool {
+        true
+    }
+
+    fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {
+        let charge = 1e-12 * (v[0] - v[1]);
+        for (row, sign) in [(0, 1.0), (1, -1.0)] {
+            out.set_charge(row, 0, sign * charge);
+            out.set_capacitance(row, 0, 0, sign * 1e-12);
+            out.set_capacitance(row, 1, 0, -sign * 1e-12);
+        }
+    }
+}
+
+#[test]
+fn nodeset_survives_the_charge_based_startup() {
+    let run = |assembly: &Assembly, nodeset: &[(&str, f64)], device: &dyn Block| {
+        TransientAnalysis::with_blocks_and_nodeset(
+            assembly,
+            Tran::new(1e-9, 10e-9),
+            &Sources::default(),
+            &InitialConditions::default(),
+            nodeset,
+            &[(device, &[0]), (&Floating, &[1])],
+        )
+        .and_then(|mut analysis| analysis.run())
+        .unwrap()
+    };
+
+    // i = 1e-3 (v^3 - v) has operating points at -1, 0 and 1 V.
+    let bistable = Polynomial::new(-1e-3, 1e-3);
+    let mut circuit = Circuit::new();
+    circuit
+        .nonlinear("d1", ["out", "0"])
+        .nonlinear("cf", ["out", "float"]);
+    let assembly = circuit.assemble().unwrap();
+    for guess in [1.0, -1.0] {
+        let result = run(&assembly, &[("out", guess), ("float", guess)], &bistable);
+        for &out in &result.signal("v(out)").unwrap() {
+            assert!((out - guess).abs() < 1e-6, "{out}");
+        }
+    }
+
+    // A block that is not finite at zero bias, started away from it.
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 1.0)
+        .resistor("r1", "in", "out", 1e3)
+        .nonlinear("d1", ["out", "0"])
+        .nonlinear("cf", ["out", "float"]);
+    let assembly = circuit.assemble().unwrap();
+    let result = run(&assembly, &[("in", 1.0), ("out", 0.9)], &NotAtZero);
+    for &out in &result.signal("v(out)").unwrap() {
+        assert!((out - 0.5).abs() < 1e-6, "{out}");
+    }
+}

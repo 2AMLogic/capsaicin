@@ -1133,7 +1133,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             .with_source_values(&self.voltage_values, &self.current_values);
         if !guess.is_empty() {
             operating_point = operating_point
-                .with_initial_guess(guess)
+                .with_initial_guess(guess.clone())
                 .map_err(|error| TranError::OperatingPoint(SolveError::Setup(error)))?;
         }
         for group in &self.groups {
@@ -1153,7 +1153,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                         .iter()
                         .any(|group| group.placed.block.gmin_only_while_stepping()) =>
             {
-                self.start_with_charge()
+                self.start_with_charge(&guess)
             }
             Err(error) => Err(TranError::OperatingPoint(error)),
         }

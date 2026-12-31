@@ -10,11 +10,11 @@ changed, and why it matters. The format is set out in
 
 - The BSIM-CMG oracle check now solves an ASAP7 FinFET inverter with the
   generated block and the real TT cards, and compares its DC transfer curve
-  and switching transient with ngspice (#658).
+  and switching transient with ngspice (#686).
 - `TransientAnalysis::with_blocks_and_nodeset` starts the startup operating
   point of a circuit with blocks from given node voltages, as `.nodeset`.
   The ASAP7 cards need it: their generated block cannot be evaluated at zero
-  drain-source voltage (#658).
+  drain-source voltage (#686).
 - `tools/oracle/sg13-hbt` checks the nominal SG13G2 HBT's forward storage
   and charge derivatives, and compares its current gain, fT and switching
   waveform with both ngspice VBIC references at 27 and 75 °C (#685).
