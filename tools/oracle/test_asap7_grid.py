@@ -140,8 +140,82 @@ class RetainedGrid(unittest.TestCase):
                 driver["port_reference"](run)
 
 
+class Inverter(unittest.TestCase):
+    """The comparison's failure cases, on the retained inverter runs."""
+
+    work = None
+
+    def setUp(self):
+        if self.work is None:
+            raise unittest.SkipTest("pass the retained oracle run directory")
+
+    def test_deck_wires_both_rvt_cards_with_the_declared_instances(self):
+        for analysis in ("dc", "tran"):
+            text = (self.work / f"inverter-{analysis}/deck.sp").read_text()
+            lines = [line.split() for line in text.split(".control")[0].splitlines()]
+            deck = {line[0]: line[1:] for line in lines if line and line[0] != "*"}
+            geometry = ["l=20e-9", "nfin=3"]
+            self.assertEqual(
+                deck["Nmn"], ["out", "in", "0", "0", "nmos_rvt", *geometry]
+            )
+            self.assertEqual(
+                deck["Nmp"], ["out", "in", "vdd", "vdd", "pmos_rvt", *geometry]
+            )
+            self.assertEqual(deck["vdd"], ["vdd", "0", "0.7"])
+            self.assertEqual(deck[".temp"], ["25"])
+            self.assertEqual(Path(deck[".include"][0].strip('"')).name, "7nm_TT.pm")
+
+    def rows(self):
+        names = ["Vin", "V(out)", "I(vdd)"]
+        path = self.work / "inverter-dc/dc.txt"
+        lines = path.read_text().splitlines()
+        return driver["table"](lines, names, "dc"), lines, names
+
+    def test_missing_nonfinite_and_wrong_values_name_the_case_and_signal(self):
+        rows, lines, names = self.rows()
+        checked = driver["inverter_dc_rows"](rows, "dc")
+        axis = driver["INVERTER_VIN"]
+        tolerances = driver["INVERTER_DC_TOL"]
+        driver["compare_points"]("dc", axis, checked, checked, tolerances, {})
+        with self.assertRaisesRegex(ValueError, "dc: expected 57 input points"):
+            driver["inverter_dc_rows"](rows[:20] + rows[21:], "dc")
+        with self.assertRaisesRegex(ValueError, "dc: expected Vin="):
+            driver["inverter_dc_rows"](rows[:20] + [rows[21]] + rows[21:], "dc")
+        with self.assertRaisesRegex(ValueError, r"dc V\(out\): nonfinite"):
+            fields = lines[3].split()
+            driver["table"]([f"{fields[0]} nan {fields[2]}"], names, "dc")
+        for column, name in enumerate(tolerances):
+            changed = [list(row) for row in checked]
+            atol, rtol = tolerances[name]
+            changed[28][column] += 10 * (atol + rtol * abs(changed[28][column]))
+            with self.assertRaisesRegex(ValueError, rf"dc {re.escape(name)} at 0.35"):
+                driver["compare_points"]("dc", axis, changed, checked, tolerances, {})
+
+    def test_stuck_output_and_unbracketed_sample_fail(self):
+        rows = driver["oracle_table"](
+            self.work / "inverter-tran",
+            "tran.txt",
+            ["seconds", *driver["INVERTER_TRAN_TOL"]],
+        )
+        driver["check_switches"]("tran", rows)
+        stuck = [[row[0], row[1], 0.7, *row[3:]] for row in rows]
+        with self.assertRaisesRegex(ValueError, "tran: V.out. does not switch"):
+            driver["check_switches"]("tran", stuck)
+        short = [row for row in rows if row[0] < 100e-12]
+        with self.assertRaisesRegex(ValueError, "tran: missing samples bracketing"):
+            list(
+                driver["sample"](
+                    short,
+                    driver["INVERTER_TIMES"],
+                    "tran",
+                    driver["INVERTER_STEP"],
+                )
+            )
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         raise SystemExit(f"usage: {sys.argv[0]} KEPT_DIRECTORY")
     RetainedGrid.work = Path(sys.argv.pop()).resolve(strict=True)
+    Inverter.work = RetainedGrid.work
     unittest.main()

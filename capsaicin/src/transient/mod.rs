@@ -727,6 +727,29 @@ impl<'a> TransientAnalysis<'a> {
     ) -> Result<Self, TranError> {
         Self::with_solver_and_blocks(assembly, tran, sources, initial, blocks)
     }
+
+    /// As [`Self::with_blocks`], with the node voltages of `.nodeset`: the
+    /// startup operating point of a circuit with blocks starts its Newton
+    /// iteration from them, every other unknown at zero. They are a starting
+    /// guess and hold no node. Use them where a device cannot be evaluated
+    /// with all its terminals at zero volts. A run under `uic`, or of a
+    /// circuit without blocks, solves no such point and ignores them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::with_blocks`], [`TranError::UnknownNode`] for a name the
+    /// circuit does not hold and [`TranError::BadTran`] for a value that is
+    /// not finite.
+    pub fn with_blocks_and_nodeset(
+        assembly: &'a Assembly,
+        tran: Tran,
+        sources: &Sources,
+        initial: &InitialConditions,
+        nodeset: &[(&str, f64)],
+        blocks: &[(&'a dyn crate::newton::Block, &[usize])],
+    ) -> Result<Self, TranError> {
+        Self::prepare(assembly, tran, sources, initial, nodeset, blocks)
+    }
 }
 
 impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
@@ -788,6 +811,17 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         tran: Tran,
         sources: &Sources,
         initial: &InitialConditions,
+        blocks: &[(&'a dyn crate::newton::Block, &[usize])],
+    ) -> Result<Self, TranError> {
+        Self::prepare(assembly, tran, sources, initial, &[], blocks)
+    }
+
+    fn prepare(
+        assembly: &'a Assembly,
+        tran: Tran,
+        sources: &Sources,
+        initial: &InitialConditions,
+        nodeset: &[(&str, f64)],
         blocks: &[(&'a dyn crate::newton::Block, &[usize])],
     ) -> Result<Self, TranError> {
         if !assembly.nonlinear.is_empty() && blocks.is_empty() {
@@ -939,7 +973,25 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             update: vec![0.0; n],
             newton_options,
         };
-        analysis.initialize(&nodes, &capacitor_initial, &inductor_initial)?;
+        let mut guess = Vec::new();
+        if !nodeset.is_empty() {
+            guess.resize(n, 0.0);
+            for &(name, value) in nodeset {
+                if !value.is_finite() {
+                    return Err(TranError::BadTran {
+                        reason: ".nodeset values must be finite",
+                    });
+                }
+                let unknown =
+                    assembly
+                        .node_unknown(name)
+                        .ok_or_else(|| TranError::UnknownNode {
+                            node: name.to_owned(),
+                        })?;
+                guess[unknown as usize] = value;
+            }
+        }
+        analysis.initialize(&nodes, &capacitor_initial, &inductor_initial, guess)?;
         let h = analysis.max_step * JUMP_STEP;
         analysis.jump = analysis.jump_system(h);
         if !assembly.capacitors.is_empty() {
@@ -1026,6 +1078,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         nodes: &[(u32, f64)],
         capacitor_initial: &[Option<f64>],
         inductor_initial: &[f64],
+        guess: Vec<f64>,
     ) -> Result<(), TranError> {
         let (stop, _) = self.next_stop();
         self.state.step = (stop.min(self.tran.tstep) * FIRST_STEP).min(self.max_step);
@@ -1038,7 +1091,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 self.state.x[slots.branch.rhs as usize] = value;
             }
         } else if !self.groups.is_empty() {
-            self.operating_point()?;
+            self.operating_point(guess)?;
         } else {
             self.load_sources(0.0);
             let m = &mut self.matrix;
@@ -1074,10 +1127,15 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// of `newton`, with its stepping aids, at the sources' time-zero values and
     /// the resistive part of every block. The dense LU of the operating
     /// point solves it, once per run.
-    fn operating_point(&mut self) -> Result<(), TranError> {
+    fn operating_point(&mut self, guess: Vec<f64>) -> Result<(), TranError> {
         self.load_sources(0.0);
         let mut operating_point = OperatingPoint::new(self.assembly, &self.newton_options)
             .with_source_values(&self.voltage_values, &self.current_values);
+        if !guess.is_empty() {
+            operating_point = operating_point
+                .with_initial_guess(guess)
+                .map_err(|error| TranError::OperatingPoint(SolveError::Setup(error)))?;
+        }
         for group in &self.groups {
             operating_point
                 .block(group.placed.block, &group.placed.instances)

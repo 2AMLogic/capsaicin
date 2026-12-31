@@ -217,8 +217,167 @@ fn asap7(args: &[String], full: bool) -> Result<(), Error> {
     }
 }
 
+// The complementary inverter of decks/asap7-inverter.sp.in. Both transistors
+// are lanes of one generated block, each with its own internal access nodes.
+const INVERTER: [(&str, &str, [&str; 6]); 2] = [
+    ("mn", "nmos_rvt", ["out", "in", "0", "0", "mn_di", "mn_si"]),
+    (
+        "mp",
+        "pmos_rvt",
+        ["out", "in", "vdd", "vdd", "mp_di", "mp_si"],
+    ),
+];
+
+fn inverter_circuit(vdd: f64, vin: f64) -> Circuit {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("vdd", "vdd", "0", vdd)
+        .voltage_source("vin", "in", "0", vin);
+    for (name, _, nodes) in INVERTER {
+        circuit.nonlinear(name, nodes);
+    }
+    circuit
+}
+
+fn inverter(args: &[String]) -> Result<(), Error> {
+    let [root, corner, length, fins, temp, vdd, analysis @ ..] = args else {
+        return Err("expected --inverter PDK CORNER L NFIN TEMP VDD dc|tran ...".into());
+    };
+    let cards = Asap7Corner::read(root.as_ref(), corner)?;
+    let temperature = temp.parse::<f64>()? + 273.15;
+    let mut instances = Vec::new();
+    for (_, model, _) in INVERTER {
+        let params = cards.instance_parameters(model, length.parse()?, fins.parse()?)?;
+        let overrides: Vec<_> = params
+            .iter()
+            .map(|(k, v)| (k.as_str(), (*v).into()))
+            .collect();
+        instances.push(BsimcmgInstance::bind(temperature, &overrides)?);
+    }
+    let mut block = Bsimcmg::from_instances(&instances)?;
+    block.constants = Constants::CODATA_2014;
+    let vdd: f64 = vdd.parse()?;
+    match analysis {
+        [mode, sweep @ ..] if mode == "dc" => inverter_dc(&block, vdd, sweep),
+        [mode, load, step, stop, pwl @ ..] if mode == "tran" => {
+            let points = pwl
+                .iter()
+                .map(|point| {
+                    let (t, v) = point.split_once(':').ok_or("expected T:V")?;
+                    Ok((t.parse::<f64>()?, v.parse::<f64>()?))
+                })
+                .collect::<Result<Vec<_>, Error>>()?;
+            inverter_tran(
+                &block,
+                vdd,
+                load.parse()?,
+                step.parse()?,
+                stop.parse()?,
+                points,
+            )
+        }
+        _ => Err("expected dc VIN... or tran LOAD TSTEP TSTOP T:V...".into()),
+    }
+}
+
+// The starting guess of both analyses, at the logic state of a low input: the
+// output and the n-channel internal drain at the supply. The p-channel
+// internal drain starts 1 mV below it. The cards leave DVTP1 at zero, and the
+// block refuses pow(0, 0) (LRM Table 4-14), which it meets at Vds = 0.
+fn low_input_state(vdd: f64, vin: f64) -> [(&'static str, f64); 7] {
+    [
+        ("vdd", vdd),
+        ("in", vin),
+        ("out", vdd),
+        ("mn_di", vdd),
+        ("mn_si", 0.0),
+        ("mp_di", vdd - 1e-3),
+        ("mp_si", vdd),
+    ]
+}
+
+// Continuation in the order given. The first point starts from the low-input
+// state, every later one from the solution before it, as ngspice's dc sweep
+// does.
+fn inverter_dc(block: &Bsimcmg, vdd: f64, sweep: &[String]) -> Result<(), Error> {
+    let options = Options {
+        gmin: 0.0,
+        reltol: 1e-9,
+        vntol: 1e-10,
+        abstol: 1e-12,
+        ..Options::default()
+    };
+    let mut volts = low_input_state(vdd, 0.0);
+    for vin in sweep {
+        let vin: f64 = vin.parse()?;
+        let assembly = inverter_circuit(vdd, vin).assemble()?;
+        let unknown = |node: &str| assembly.node_unknown(node).ok_or("missing node");
+        let mut guess = vec![0.0; assembly.dimension()];
+        for &(node, v) in &volts {
+            guess[unknown(node)? as usize] = v;
+        }
+        guess[unknown("in")? as usize] = vin;
+        let at = INVERTER.map(|(name, ..)| assembly.nonlinear.find(name).unwrap());
+        let mut op = OperatingPoint::new(&assembly, &options).with_initial_guess(guess)?;
+        op.block(block, &at)?;
+        op.solve()
+            .map_err(|err| format!("inverter dc at Vin={vin}: {err}"))?;
+        for (node, v) in &mut volts {
+            *v = op.node_voltage(node).ok_or("missing node voltage")?;
+        }
+        let out = op.node_voltage("out").ok_or("missing v(out)")?;
+        let supply = -op.branch_current("vdd").ok_or("missing i(vdd)")?;
+        println!("{vin:.17e} {out:.17e} {supply:.17e}");
+    }
+    Ok(())
+}
+
+fn inverter_tran(
+    block: &Bsimcmg,
+    vdd: f64,
+    load: f64,
+    step: f64,
+    stop: f64,
+    pwl: Vec<(f64, f64)>,
+) -> Result<(), Error> {
+    let first = pwl.first().ok_or("empty PWL")?.1;
+    let mut circuit = inverter_circuit(vdd, first);
+    circuit.capacitor("cload", "out", "0", load);
+    let assembly = circuit.assemble()?;
+    let at = INVERTER.map(|(name, ..)| assembly.nonlinear.find(name).unwrap());
+    let tran = Tran {
+        method: Method::Gear2,
+        reltol: 1e-5,
+        vntol: 1e-8,
+        abstol: 1e-12,
+        ..Tran::new(step, stop)
+    };
+    let result = TransientAnalysis::with_blocks_and_nodeset(
+        &assembly,
+        tran,
+        &Sources::new([("vin", Waveform::pwl(pwl)?)]),
+        &InitialConditions::default(),
+        &low_input_state(vdd, first),
+        &[(block, &at)],
+    )?
+    .run()?;
+    let signal = |name: &str| result.signal(name).ok_or(format!("missing {name}"));
+    let (input, out) = (signal("v(in)")?, signal("v(out)")?);
+    let (gate, supply) = (signal("i(vin)")?, signal("i(vdd)")?);
+    for (i, t) in result.times().iter().enumerate() {
+        println!(
+            "{t:.17e} {:.17e} {:.17e} {:.17e} {:.17e}",
+            input[i], out[i], -gate[i], -supply[i]
+        );
+    }
+    Ok(())
+}
+
 fn run() -> Result<(), Error> {
     let mut args = std::env::args().skip(1).peekable();
+    if args.next_if(|arg| arg == "--inverter").is_some() {
+        return inverter(&args.collect::<Vec<_>>());
+    }
     if args.next_if(|arg| arg == "--asap7").is_some() {
         let full = args.next_if(|arg| arg == "--ports").is_some();
         return asap7(&args.collect::<Vec<_>>(), full);

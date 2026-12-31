@@ -1834,3 +1834,67 @@ fn a_huge_conductance_still_converges_at_an_exact_solution() {
     point.block(&block, &[0]).unwrap();
     point.solve().unwrap();
 }
+
+/// A conductance that cannot be evaluated at zero volts, as a compiled
+/// model whose card meets `pow(0, 0)` there.
+struct NotAtZero;
+
+impl Block for NotAtZero {
+    fn terminals(&self) -> usize {
+        2
+    }
+
+    fn evaluate(&self, v: &[f64], _gmin: f64, out: &mut Linearized) {
+        let lanes = out.lanes();
+        for lane in 0..lanes {
+            let voltage = v[lane] - v[lanes + lane];
+            // NaN at zero volts, exactly one elsewhere.
+            let one = if voltage == 0.0 { f64::NAN } else { 1.0 };
+            out.set_current(0, lane, 1e-3 * voltage * one);
+            out.set_current(1, lane, -1e-3 * voltage * one);
+            for (row, column, sign) in [(0, 0, 1.0), (0, 1, -1.0), (1, 0, -1.0), (1, 1, 1.0)] {
+                out.set_conductance(row, column, lane, sign * 1e-3 * one);
+            }
+        }
+    }
+}
+
+#[test]
+fn nodeset_starts_the_operating_point_without_holding_the_node() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 1.0)
+        .resistor("r1", "in", "out", 1e3)
+        .nonlinear("d1", ["out", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let (tran, sources) = (Tran::new(1e-9, 10e-9), Sources::default());
+    let initial = InitialConditions::default();
+    let run = |nodeset: &[(&str, f64)]| {
+        TransientAnalysis::with_blocks_and_nodeset(
+            &assembly,
+            tran.clone(),
+            &sources,
+            &initial,
+            nodeset,
+            &[(&NotAtZero, &[0])],
+        )
+        .and_then(|mut analysis| analysis.run())
+    };
+
+    assert!(matches!(run(&[]), Err(TranError::OperatingPoint(_))));
+    // The divider sets the node to 0.5 V, whatever the guess was.
+    let result = run(&[("in", 1.0), ("out", 0.9)]).unwrap();
+    for &out in &result.signal("v(out)").unwrap() {
+        assert!((out - 0.5).abs() < 1e-9, "{out}");
+    }
+    assert_eq!(
+        run(&[("nowhere", 1.0)]).unwrap_err(),
+        TranError::UnknownNode {
+            node: "nowhere".to_owned()
+        }
+    );
+    assert!(matches!(
+        run(&[("out", f64::NAN)]),
+        Err(TranError::BadTran { .. })
+    ));
+}

@@ -8,6 +8,13 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- The BSIM-CMG oracle check now solves an ASAP7 FinFET inverter with the
+  generated block and the real TT cards, and compares its DC transfer curve
+  and switching transient with ngspice (#658).
+- `TransientAnalysis::with_blocks_and_nodeset` starts the startup operating
+  point of a circuit with blocks from given node voltages, as `.nodeset`.
+  The ASAP7 cards need it: their generated block cannot be evaluated at zero
+  drain-source voltage (#658).
 - `tools/oracle/sg13-psp` compares SG13G2's quasi-static PSP library devices
   (the four MOSFETs, both ESD clamps and both MOS capacitors) with ngspice-47
   in terminal currents, conductances and capacitances, and an LV inverter in

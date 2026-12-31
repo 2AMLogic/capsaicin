@@ -365,10 +365,10 @@ def generated(exe, point, deck, *args):
     return actual.stdout
 
 
-def sample(rows, times, where):
+def sample(rows, times, where, step=0.25e-12):
     grid = [row[0] for row in rows]
     for a, b in zip(grid, grid[1:]):
-        if not 0 < b - a <= 0.25e-12 * (1 + 1e-12):
+        if not 0 < b - a <= step * (1 + 1e-12):
             raise ValueError(f"{where}: invalid time step from {a:e} to {b:e} s")
     for t in times:
         i = bisect.bisect_left(grid, t)
@@ -411,6 +411,191 @@ def compare_switch(ngspice, work, exe, card):
     print(
         f"Switch: {len(times)} samples, maximum |delta| "
         f"V(g) {worst['V(g)']:.3g} V, V(d) {worst['V(d)']:.3g} V, Ig {worst['Ig']:.3g} A"
+    )
+
+
+# The ASAP7 complementary inverter of decks/asap7-inverter.sp.in.
+# docs/verilog-a.md gives the reason for each setting.
+INVERTER_CORNER, INVERTER_L, INVERTER_NFIN = "TT", "20e-9", 3
+INVERTER_TEMP, INVERTER_VDD = 25, 0.7
+INVERTER_VIN = tuple(round(0.0125 * k, 4) for k in range(57))  # V, 0 to VDD
+# Name: (absolute, relative) allowance about the ngspice value.
+INVERTER_DC_TOL = {"V(out)": (2e-8, 1e-7), "I(vdd)": (2e-12, 1e-6)}  # V, A
+# s, V: a rising and then a falling input edge.
+INVERTER_PWL = (
+    (0, 0),
+    (20e-12, 0),
+    (30e-12, 0.7),
+    (80e-12, 0.7),
+    (90e-12, 0),
+    (140e-12, 0),
+)
+INVERTER_LOAD, INVERTER_STEP, INVERTER_STOP = 1e-15, 0.05e-12, 140e-12  # F, s, s
+# Midpoints of a 1 ps raster, clear of the current steps at the PWL corners.
+INVERTER_TIMES = tuple((k + 0.5) * 1e-12 for k in range(140))
+INVERTER_TRAN_TOL = {
+    "V(in)": (1e-10, 0),  # V
+    "V(out)": (2e-5, 2e-5),  # V
+    "I(vin)": (3e-9, 1e-4),  # A
+    "I(vdd)": (3e-9, 1e-4),  # A
+}
+
+
+def compare_points(label, axis, got, want, tolerances, worst):
+    """Rows of one value per tolerance entry, at the points of `axis`."""
+    if not len(axis) == len(got) == len(want):
+        raise ValueError(
+            f"{label}: {len(axis)} points declared, {len(got)} from the block, "
+            f"{len(want)} from ngspice"
+        )
+    for at, ours, theirs in zip(axis, got, want):
+        for (name, (atol, rtol)), a, b in zip(
+            tolerances.items(), ours, theirs, strict=True
+        ):
+            error = residual(f"{label} {name} at {at:g}", a, b, atol, rtol)
+            worst[name] = max(worst.get(name, 0.0), error)
+
+
+def inverter_dc_rows(rows, where):
+    """Drop the input column after checking that no input point is missing."""
+    if len(rows) != len(INVERTER_VIN):
+        raise ValueError(
+            f"{where}: expected {len(INVERTER_VIN)} input points, got {len(rows)}"
+        )
+    for vin, row in zip(INVERTER_VIN, rows):
+        if not math.isclose(row[0], vin, rel_tol=0, abs_tol=1e-12):
+            raise ValueError(f"{where}: expected Vin={vin} V, got {row[0]:.17e}")
+    return [row[1:] for row in rows]
+
+
+def check_inverts(where, out):
+    high, low = 0.99 * INVERTER_VDD, 0.01 * INVERTER_VDD
+    if not (max(out) > high and min(out) < low):
+        raise ValueError(
+            f"{where}: V(out) spans {min(out):g} to {max(out):g} V, not the rails"
+        )
+
+
+def check_switches(where, rows):
+    """Both edges: V(out) is high before, low between and high after them."""
+    levels = [list(sample(rows, [t], where, INVERTER_STEP))[0][1] for t in
+              (19.5e-12, 79.5e-12, 139.5e-12)]  # fmt: skip
+    high, low = 0.95 * INVERTER_VDD, 0.05 * INVERTER_VDD
+    if not (levels[0] > high and levels[1] < low and levels[2] > high):
+        raise ValueError(f"{where}: V(out) does not switch both ways: {levels}")
+
+
+def inverter_deck(cards, drive, load, analysis, options):
+    deck = DECK.with_name("asap7-inverter.sp.in").read_text()
+    for key, value in {
+        "CARDS": cards,
+        "VDD": INVERTER_VDD,
+        "DRIVE": drive,
+        "L": INVERTER_L,
+        "NFIN": INVERTER_NFIN,
+        "LOAD": load,
+        "TEMP": INVERTER_TEMP,
+        "OPTIONS": options,
+        "ANALYSIS": "\n".join(analysis),
+    }.items():
+        deck = deck.replace(f"@{key}@", str(value))
+    return deck
+
+
+def check_inverter_log(log, label):
+    for model in ("nmos_rvt", "pmos_rvt"):
+        log = asap7.strip_version_warning(log, model)
+    asap7.check_clean(log, label)
+
+
+def compare_asap7_inverter(work, exe, ngspice, pdk, adapted):
+    cards = adapted / f"7nm_{INVERTER_CORNER}.pm"
+    label = f"ASAP7 {INVERTER_CORNER} inverter"
+    block = [exe, "--inverter", pdk, INVERTER_CORNER, INVERTER_L, INVERTER_NFIN,
+             INVERTER_TEMP, INVERTER_VDD]  # fmt: skip
+
+    def run_block(where, *args):
+        proc = subprocess.run(
+            [*map(str, block), *map(str, args)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode:
+            raise ValueError(f"{where} generated block: {proc.stderr}")
+        return proc.stdout.splitlines()
+
+    where = f"{label} dc"
+    names = ["Vin", *INVERTER_DC_TOL]
+    run = work / "inverter-dc"
+    deck = inverter_deck(
+        cards,
+        0,
+        "",
+        [
+            f"dc vin 0 {INVERTER_VDD} {INVERTER_VIN[1]}",
+            "let supply = -i(vdd)",
+            "wrdata dc.txt v(out) supply",
+        ],
+        "reltol=1e-9 abstol=1e-12 vntol=1e-10",
+    )
+    check_inverter_log(oracle(ngspice, run, deck, where), where)
+    want = inverter_dc_rows(oracle_table(run, "dc.txt", names), f"{where} ngspice")
+    lines = run_block(where, "dc", *INVERTER_VIN)
+    got = inverter_dc_rows(table(lines, names, where), where)
+    for side, rows in ((where, got), (f"{where} ngspice", want)):
+        check_inverts(side, [row[0] for row in rows])
+    worst = {}
+    compare_points(where, INVERTER_VIN, got, want, INVERTER_DC_TOL, worst)
+    print(
+        f"ASAP7 inverter DC: {len(INVERTER_VIN)} points, maximum |delta| "
+        f"V(out) {worst['V(out)']:.3g} V, I(vdd) {worst['I(vdd)']:.3g} A"
+    )
+
+    where = f"{label} tran"
+    names = ["seconds", *INVERTER_TRAN_TOL]
+    run = work / "inverter-tran"
+    pwl = " ".join(f"{t!r} {v!r}" for t, v in INVERTER_PWL)
+    deck = inverter_deck(
+        cards,
+        f"PWL({pwl})",
+        f"cload out 0 {INVERTER_LOAD!r}",
+        [
+            f"tran {INVERTER_STEP!r} {INVERTER_STOP!r} 0 {INVERTER_STEP!r}",
+            "let gate = -i(vin)",
+            "let supply = -i(vdd)",
+            "wrdata tran.txt v(in) v(out) gate supply",
+        ],
+        "method=gear maxord=2 reltol=1e-5 vntol=1e-8 abstol=1e-12",
+    )
+    check_inverter_log(oracle(ngspice, run, deck, where), where)
+    theirs = oracle_table(run, "tran.txt", names)
+    lines = run_block(
+        where,
+        "tran",
+        INVERTER_LOAD,
+        INVERTER_STEP,
+        INVERTER_STOP,
+        *(f"{t!r}:{v!r}" for t, v in INVERTER_PWL),
+    )
+    mine = table(lines, names, where)
+    check_switches(where, mine)
+    check_switches(f"{where} ngspice", theirs)
+    worst = {}
+    compare_points(
+        where,
+        INVERTER_TIMES,
+        list(sample(mine, INVERTER_TIMES, where, INVERTER_STEP)),
+        list(sample(theirs, INVERTER_TIMES, f"{where} ngspice", INVERTER_STEP)),
+        INVERTER_TRAN_TOL,
+        worst,
+    )
+    print(
+        f"ASAP7 inverter transient: {len(INVERTER_TIMES)} samples, maximum |delta| "
+        + ", ".join(
+            f"{name} {worst[name]:.3g} {'V' if name[0] == 'V' else 'A'}"
+            for name in INVERTER_TRAN_TOL
+        )
     )
 
 
@@ -567,6 +752,7 @@ def compare_asap7(work, exe, keep):
     for corner, models in itertools.groupby(bound, key=lambda pair: pair[0]):
         print(f"ASAP7 {corner} bound: {', '.join(model for _, model in models)}")
     asap7.check_bind_errors(work, exe, pdk, length, fins, temp)
+    compare_asap7_inverter(work, exe, ngspice, pdk, adapted)
     compare_asap7_grid(work, exe, ngspice, pdk, adapted, keep)
 
 
@@ -581,7 +767,7 @@ def main():
     parser.add_argument(
         "--asap7",
         action="store_true",
-        help="also compare all 24 pinned ASAP7 card/corner pairs over the grid",
+        help="also compare the 24 pinned ASAP7 card/corner pairs and the inverter",
     )
     args = parser.parse_args()
     if args.check:
