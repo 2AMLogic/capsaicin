@@ -49,8 +49,9 @@ changed, and why it matters. The format is set out in
   is compared with ngspice-47 (#121).
 - The port admittance comparison with ngspice-47 covers all 30 single-MOSFET
   sky130 RF cores and the 171 RF cells that wire FET wrappers directly to
-  their ports. RF cells with internal nodes are not covered: their intrinsic
-  comparison is open (#121) and their port comparison is deferred (#607).
+  their ports. Of the 22 RF cells with internal nodes, ngspice refuses three;
+  the intrinsic charges and capacitances of the other nineteen are compared,
+  and their port comparison is deferred (#607, #121).
 - The BSIM4 intrinsic and four-port capacitances are compared with ngspice-47
   on conducting sky130 and gf180mcu wrappers at further widths, lengths and
   finger counts, forward and reverse (#121).

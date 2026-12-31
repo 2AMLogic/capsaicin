@@ -479,11 +479,12 @@ const CELLS: [(&str, &str, &str); 171] = [
     ("rf_pfet_01v8_mcM04W3p00L0p15", "rf_pfet_01v8", "dgsb"),
 ];
 
-/// The RF subcircuits with a node inside, which need a circuit solve (#607):
+/// The RF subcircuits with a node inside, whose ports need a circuit solve
+/// (#607; `inner.rs` compares their intrinsic charges):
 /// the fifteen `aF` cells the library loads, two cells on internal nodes, two
 /// cells of the 20 V native and zero-threshold devices and three layout
 /// check cells built of `aF` cells.
-const INTERNAL_NODES: [&str; 22] = [
+pub(super) const INTERNAL_NODES: [&str; 22] = [
     "rf_aura_blocking",
     "rf_aura_drc_flag_check",
     "rf_aura_lvs_drc",
@@ -537,7 +538,7 @@ fn assert_inventory(root: &Path) {
 }
 
 /// The forward and the reverse point, in the n-channel frame.
-const POINTS: [[f64; 3]; 2] = [BIASES[1], BIASES[5]];
+pub(super) const POINTS: [[f64; 3]; 2] = [BIASES[1], BIASES[5]];
 const ROLES: [&str; 4] = ["d", "g", "s", "b"];
 
 /// One wrapper call of a cell: the cell port (in `dgsb` order) each of the
@@ -574,7 +575,7 @@ fn logical_lines(path: &Path) -> Vec<String> {
 }
 
 /// The port names and element lines of every subcircuit of a file.
-fn subcircuits(path: &Path) -> Vec<(String, Vec<String>, Vec<Vec<String>>)> {
+pub(super) fn subcircuits(path: &Path) -> Vec<(String, Vec<String>, Vec<Vec<String>>)> {
     let mut found: Vec<(String, Vec<String>, Vec<Vec<String>>)> = Vec::new();
     let mut open = false;
     for line in logical_lines(path) {
@@ -746,6 +747,34 @@ fn point_of(wired: &Wired, volts: [f64; 4]) -> Point {
     )
 }
 
+/// The lines of the five copies of wrapper call `number` of a charge deck, the
+/// body stepped about `bias` (`vd`, `vg`, `vb` against the source).
+pub(super) fn charge_copies(
+    number: usize,
+    (subckt, params): (&str, &str),
+    [vd, vg, vb]: [f64; 3],
+    sign: f64,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (suffix, step) in [
+        ("l", -BODY_STEP),
+        ("m", 0.0),
+        ("h", BODY_STEP),
+        ("j", -BODY_STEP / 2.0),
+        ("k", BODY_STEP / 2.0),
+    ] {
+        let node = format!("{number}{suffix}");
+        let call = format!("x{node} d{node} g{node} s{node} b{node} {subckt} {params}");
+        lines.push(call.trim_end().to_string());
+        for (i, v) in ROLES.into_iter().zip([vd, vg, 0.0, vb + sign * step]) {
+            // Ten digits, as the generator writes them.
+            let v = (v * 1e10).round() / 1e10;
+            lines.push(format!("v{i}{node} {i}{node} 0 {v}"));
+        }
+    }
+    lines
+}
+
 /// The charge deck, one wrapper per distinct call and bias in order of first
 /// use, its numbers and the MOSFETs' five copies.
 fn charge_deck(cells: &[Vec<Wired>]) -> (Vec<String>, BTreeMap<Point, usize>) {
@@ -763,27 +792,9 @@ fn charge_deck(cells: &[Vec<Wired>]) -> (Vec<String>, BTreeMap<Point, usize>) {
                 continue;
             };
             entry.insert(next);
-            let [vd, vg, vb] = wrapper_bias(wired, volts);
-            let sign = cell_sign(cell);
-            for (suffix, step) in [
-                ("l", -BODY_STEP),
-                ("m", 0.0),
-                ("h", BODY_STEP),
-                ("j", -BODY_STEP / 2.0),
-                ("k", BODY_STEP / 2.0),
-            ] {
-                let node = format!("{next}{suffix}");
-                let call = format!(
-                    "x{node} d{node} g{node} s{node} b{node} {} {}",
-                    wired.subckt, wired.params
-                );
-                lines.push(call.trim_end().to_string());
-                for (i, v) in ROLES.into_iter().zip([vd, vg, 0.0, vb + sign * step]) {
-                    // Ten digits, as the generator writes them.
-                    let v = (v * 1e10).round() / 1e10;
-                    lines.push(format!("v{i}{node} {i}{node} 0 {v}"));
-                }
-            }
+            let call = (wired.subckt.as_str(), wired.params.as_str());
+            let bias = wrapper_bias(wired, volts);
+            lines.extend(charge_copies(next, call, bias, cell_sign(cell)));
         }
     }
     lines.push(".end".into());
@@ -937,7 +948,14 @@ fn a_pinned_sky130_rf_cell_matches_the_oracle_at_its_ports() {
                 Network::for_grid(single, &checked, &wired.subckt, "tt", bias, internal)
                     .unwrap_or_else(|e| panic!("{name}: {device}: {e}"))
             };
-            let fet = intrinsic_oracle(&network, &charge, sign, &copy, charge_name, rtol);
+            let fet = intrinsic_oracle(
+                (&network.intrinsic, &network.inst, network.biases()),
+                &charge,
+                sign,
+                &copy,
+                charge_name,
+                rtol,
+            );
             parts.push(Part {
                 ports: wired.ports,
                 network,
