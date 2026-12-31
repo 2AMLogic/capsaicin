@@ -31,11 +31,12 @@
 use capsaicin::mna::{Assembly, Circuit};
 use capsaicin::transient::{Method, Sources, Tran, TranResult, TransientAnalysis, Waveform};
 use capsaicin_diff::compare::{compare, CompareOptions, Comparison, Tolerance};
-use capsaicin_diff::raw::{self, Data, Plot, Variable};
+use capsaicin_diff::raw::{self, Data, Plot};
 use common::{Charge, Diode, KELVIN};
 use std::path::{Path, PathBuf};
 
 mod common;
+mod tran_plot;
 
 /// The committed tolerance of each deck: a sample passes when
 /// `|ours - oracle| <= atol + rtol * |oracle|`, in volts, amperes or
@@ -192,37 +193,20 @@ fn run(name: &str, method: Method) -> TranResult {
     analysis.run().unwrap()
 }
 
-/// The result as a plot of the form the oracle writes.
+/// The result as a plot of the form the oracle writes, with the column
+/// `q(out)` added for `nonlinear-charge-bias`.
 fn plot(name: &str, result: &TranResult) -> Plot {
-    let variable = |name: &str| Variable {
-        name: name.to_owned(),
-        kind: String::new(),
-        extra: Vec::new(),
-    };
-    let n = result.names().len();
-    let points = result.times().len();
-    let mut variables = vec![variable("time")];
-    let mut columns = vec![result.times().to_vec()];
-    for (k, name) in result.names().iter().enumerate() {
-        variables.push(variable(name));
-        columns.push((0..points).map(|p| result.values()[p * n + k]).collect());
-    }
+    let mut plot = tran_plot::plot(result);
     if name == "nonlinear-charge-bias" {
         // The charge of the block at the accepted voltages, `1n (v + v^2)`.
         let out = result.signal("v(out)").unwrap();
-        variables.push(variable("q(out)"));
+        plot.variables.push(tran_plot::variable("q(out)"));
+        let Data::Real(columns) = &mut plot.data else {
+            unreachable!("a transient plot is real");
+        };
         columns.push(out.iter().map(|&v| 1e-9 * (v + v * v)).collect());
     }
-    Plot {
-        title: String::new(),
-        date: None,
-        command: None,
-        plot_name: None,
-        flags: vec!["real".to_owned()],
-        n_points: points,
-        variables,
-        data: Data::Real(columns),
-    }
+    plot
 }
 
 /// The oracle's saved signals of `name`, with the block's charge in
