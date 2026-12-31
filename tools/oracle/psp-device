@@ -42,7 +42,8 @@
 
 set -euo pipefail
 
-SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+SCRIPT_PATH=$(realpath "${BASH_SOURCE[0]}")
+SELF_DIR=${SCRIPT_PATH%/*}
 ROOT=$(cd "$SELF_DIR/../.." && pwd -P)
 OSDI=$SELF_DIR/osdi
 PIN_FILE=$SELF_DIR/osdi.lock

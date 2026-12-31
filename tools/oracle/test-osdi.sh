@@ -121,6 +121,15 @@ fetch() {
   done
 }
 
+# --- device commands invoked through a symlink -------------------------------------
+
+for device in psp-device mom-device; do
+  ln -s "$HERE/$device" "$WORK/$device"
+  "$HERE/$device" --help >"$WORK/direct.help"
+  "$WORK/$device" --help >"$WORK/linked.help"
+  holds "$device --help through a symlink matches direct invocation" cmp "$WORK/direct.help" "$WORK/linked.help"
+done
+
 # --- --version: the compiler, the pins and the model versions ----------------------
 
 pass 'osdi --version exits 0' "$OSDI" --version
