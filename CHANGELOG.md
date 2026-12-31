@@ -19,6 +19,11 @@ changed, and why it matters. The format is set out in
 - `capsaicin_modelcard::Asap7Corner` reads the 24 ASAP7 r1p7 FinFET
   cards. The BSIM-CMG oracle check binds each card and compares the four
   signed terminal currents of both TT RVT devices with ngspice (#675).
+- `capsaicin_modelcard::Library::resolve_wrapper` reads a subcircuit that
+  wraps one compiled (Verilog-A) device, and
+  `tools/oracle/sg13-wrappers` checks the five SG13G2 passive wrappers
+  resolved that way against ngspice in binding, DC, AC and transient
+  (#674).
 - `capsaicin::bsim4::MosfetBlock` solves DC operating points of circuits
   with BSIM4 devices, with internal nodes for the drain and source
   resistances, and matches ngspice-47 on committed circuit decks. It has no

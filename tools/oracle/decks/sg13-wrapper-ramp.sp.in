@@ -1,0 +1,23 @@
+SG13G2 public MoM wrappers: a loaded RC ramp
+.lib "@MODELS@/cornerCAP.lib" cap_typ
+Vt t 0 pwl(0 0 20p 0 120p 1 300p 1 400p 0)
+R1 t a 1k
+Vp a p 0
+Vm m b 0
+R2 b 0 50
+Vf a q 0
+X1 p m @WRAPPER1@ @ARGUMENTS1@
+X2 q 0 @WRAPPER2@ @ARGUMENTS2@
+.temp @TEMP@
+.options method=trap
+.control
+pre_osdi ../cap_cmomi.osdi
+pre_osdi ../cap_cmomf.osdi
+set numdgt=16
+set wr_singlescale
+tran 10p 600p 0 0.1p
+linearize
+wrdata ramp.txt i(vt) i(vp) i(vm) i(vf) v(p) v(m)
+quit
+.endc
+.end

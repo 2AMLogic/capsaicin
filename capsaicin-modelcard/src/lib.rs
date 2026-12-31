@@ -9,6 +9,9 @@
 //!
 //! [2AMLogic/pdks]: https://github.com/2AMLogic/pdks
 //!
+//! Passive devices compiled from Verilog-A sit behind wrappers of their own;
+//! [`wrapper`] resolves those.
+//!
 //! # Load a corner
 //!
 //! sky130 is one file with a `.lib` section per corner; gf180mcu is the
@@ -67,6 +70,7 @@ pub mod library;
 pub mod pdk;
 pub mod psp;
 pub mod resolve;
+pub mod wrapper;
 
 mod ast;
 mod text;
@@ -80,3 +84,4 @@ pub use resolve::{
     BinRule, Binding, Instance, Resistance, ResolveKind, ResolvedInstance, SeriesResistance,
     SeriesResistor, Sg13Hbt, BIN_EDGE_TOLERANCE,
 };
+pub use wrapper::{WrapperDevice, WrapperNode};

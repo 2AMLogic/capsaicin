@@ -42,10 +42,10 @@ pub(crate) struct ModelCard {
     /// `nmos`, `pmos`, `d`, `r`, ...
     pub kind: Box<str>,
     pub params: Vec<Param>,
-    /// Words after the type that belong to no `name = value` pair, such as
-    /// `xikf 4`, which ngspice reads as a parameter. A consumer that checks
-    /// a card's vocabulary must reject or interpret them.
-    pub positionals: Vec<Box<str>>,
+    /// Text the assignment parser could not interpret, such as `xikf 4`,
+    /// with the location of its first word. Consumers requiring the whole
+    /// card must reject or interpret these words.
+    pub unparsed: Option<(String, Location)>,
     pub location: Location,
 }
 
@@ -184,21 +184,7 @@ pub(crate) fn parse_statement(
     }
     let mut positionals = rest.positionals();
     match keyword.as_str() {
-        ".model" => {
-            let name = positionals.next().ok_or_else(|| {
-                Error::new("`.model` needs a name and a type").at(at(first.column))
-            })?;
-            let kind = positionals.next().ok_or_else(|| {
-                Error::new(format!("`.model {name}` needs a type")).at(at(first.column))
-            })?;
-            Ok(Statement::Model(Arc::new(ModelCard {
-                name: name.to_ascii_lowercase().into(),
-                kind: kind.to_ascii_lowercase().into(),
-                params: rest.pairs(&at),
-                positionals: positionals.map(Into::into).collect(),
-                location: at(first.column),
-            })))
-        }
+        ".model" => model_card(&words, at),
         ".subckt" => {
             let name = positionals
                 .next()
@@ -231,10 +217,10 @@ pub(crate) fn parse_statement(
             positionals.map(Into::into).collect(),
             at(first.column),
         )),
-        ".include" => {
-            let path = positionals
-                .next()
-                .ok_or_else(|| Error::new("`.include` needs a file").at(at(first.column)))?;
+        ".include" | ".inc" => {
+            let path = positionals.next().ok_or_else(|| {
+                Error::new(format!("`{keyword}` needs a file")).at(at(first.column))
+            })?;
             Ok(Statement::Include(path.into(), at(first.column)))
         }
         ".lib" => {
@@ -266,6 +252,58 @@ pub(crate) fn parse_statement(
         ".end" => Ok(Statement::End(at(first.column))),
         _ => Ok(Statement::Other(keyword.into_boxed_str(), at(first.column))),
     }
+}
+
+fn model_card(words: &Words, at: impl Fn(usize) -> Location) -> Result<Statement, Error> {
+    let location = at(words[0].column);
+    let name = words
+        .words
+        .get(1)
+        .ok_or_else(|| Error::new("`.model` needs a name and a type").at(location.clone()))?;
+    let name = unwrap(&name.text).to_ascii_lowercase();
+    let kind = words
+        .words
+        .get(2)
+        .filter(|word| assignment(&word.text).is_none())
+        .ok_or_else(|| Error::new(format!("`.model {name}` needs a type")).at(location.clone()))?;
+    let tail = words.view(3);
+    // The statement lexer keeps parentheses together for expressions. A
+    // model card can also group its entire list, so tokenize that list again.
+    let group = match tail.words {
+        [word] => word
+            .text
+            .strip_prefix('(')
+            .and_then(|text| text.strip_suffix(')'))
+            .map(|text| (Words::split(text), word.column)),
+        _ => None,
+    };
+    let (params, offset) = match &group {
+        Some((words, column)) => (words.view(0), *column),
+        None => (tail, 0),
+    };
+    let parameter_at = |column| at(column + offset);
+    let unparsed = if kind.text.contains('(') {
+        Some((kind.text.clone(), at(kind.column)))
+    } else {
+        let mut unassigned = params.unassigned_words().peekable();
+        unassigned
+            .peek()
+            .map(|word| parameter_at(word.column))
+            .map(|location| {
+                let text = unassigned
+                    .map(|word| unwrap(&word.text))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                (text, location)
+            })
+    };
+    Ok(Statement::Model(Arc::new(ModelCard {
+        name: name.into_boxed_str(),
+        kind: unwrap(&kind.text).to_ascii_lowercase().into_boxed_str(),
+        params: params.pairs(&parameter_at),
+        unparsed,
+        location,
+    })))
 }
 
 fn element(
@@ -447,12 +485,16 @@ impl WordsView<'_> {
     }
 
     fn positional_words(&self) -> impl Iterator<Item = &str> {
+        self.unassigned_words().map(|word| word.text.as_str())
+    }
+
+    fn unassigned_words(&self) -> impl Iterator<Item = &Word> {
         let used = self.used();
         self.words
             .iter()
             .enumerate()
             .filter(move |(i, _)| !used[*i])
-            .map(|(_, w)| w.text.as_str())
+            .map(|(_, word)| word)
     }
 
     /// The `name = value` pairs, in order, with quotes and braces removed

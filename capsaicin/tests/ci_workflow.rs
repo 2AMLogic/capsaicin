@@ -1814,6 +1814,7 @@ fn sg13_blocks_run_in_the_models_job_with_its_toolchain() {
     let install = first_run_match(&steps, &[INSTALL_TOOLCHAIN]).expect("no Rust toolchain");
     for command in [
         "tools/oracle/sg13-passives",
+        "tools/oracle/sg13-wrappers",
         "tools/oracle/sg13-hbt",
         "tools/oracle/sg13-mos",
     ] {
