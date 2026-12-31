@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::process::Command;
 
 mod docs_table;
+mod repo_files;
 use docs_table::{column, tables_with_header};
+use repo_files::{repo_file, repo_root};
 
 const REGISTER: &str = "docs/sources.md";
 const PAGE: &str = "docs/bsim4.md";
@@ -24,23 +26,6 @@ const PINNED_DOCS: [&str; 7] = [
 ];
 const INSTALL_SKY130: &str = "403964dc7f9cca5ec1a8cc7b4f2a6f532b781676";
 const INSTALL_MARKERS: [&str; 4] = ["open_pdks", "sky130A", "pdks", "install"];
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .to_path_buf()
-}
-
-fn read_doc(relative: &str) -> Option<String> {
-    let root = repo_root();
-    if !root.join(".git").exists() {
-        eprintln!("skipping: {relative} belongs to the repository, not the crate");
-        return None;
-    }
-    let path = root.join(relative);
-    Some(fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display())))
-}
 
 fn first_table(text: &str, header_parts: &[&str]) -> (Vec<String>, Vec<Vec<String>>) {
     tables_with_header(text, header_parts)
@@ -101,7 +86,7 @@ fn is_iso_date(text: &str) -> bool {
 
 #[test]
 fn register_rows_carry_licence_date_and_access() {
-    let Some(register) = read_doc(REGISTER) else {
+    let Some(register) = repo_file(REGISTER) else {
         return;
     };
     let tables = tables_with_header(&register, &["Source", "Licence", "Date read", "Access"]);
@@ -131,7 +116,7 @@ fn register_rows_carry_licence_date_and_access() {
 
 #[test]
 fn every_manual_the_bsim4_page_cites_is_registered() {
-    let (Some(page), Some(register)) = (read_doc(PAGE), read_doc(REGISTER)) else {
+    let (Some(page), Some(register)) = (repo_file(PAGE), repo_file(REGISTER)) else {
         return;
     };
     let (header, rows) = first_table(&page, &["PDK", "Manual"]);
@@ -154,7 +139,7 @@ fn every_manual_the_bsim4_page_cites_is_registered() {
 
 #[test]
 fn selector_table_covers_every_declared_version() {
-    let Some(page) = read_doc(PAGE) else {
+    let Some(page) = repo_file(PAGE) else {
         return;
     };
     let (versions_header, versions) = first_table(&page, &["PDK", "Manual", "`version`"]);
@@ -197,7 +182,7 @@ fn rf_core_calls(deck: &str) -> BTreeSet<String> {
 
 #[test]
 fn rf_core_inventory_counts_the_subcircuits_in_the_dc_and_ac_decks() {
-    let Some(page) = read_doc(PAGE) else {
+    let Some(page) = repo_file(PAGE) else {
         return;
     };
     let directory = repo_root().join("capsaicin/tests/bsim4_decks");
@@ -350,9 +335,11 @@ fn names_revision(block: &str, revision: &str) -> bool {
 
 #[test]
 fn the_sky130_pin_the_docs_name_is_the_manifest_s() {
-    let (Some(manifest), Some(page), Some(readme)) =
-        (read_doc(MANIFEST), read_doc(PAGE), read_doc(CORPUS_README))
-    else {
+    let (Some(manifest), Some(page), Some(readme)) = (
+        repo_file(MANIFEST),
+        repo_file(PAGE),
+        repo_file(CORPUS_README),
+    ) else {
         return;
     };
     let pin = sky130_pin(&manifest).expect("{MANIFEST} records a sky130_fd_pr source");
@@ -388,7 +375,7 @@ fn the_sky130_pin_the_docs_name_is_the_manifest_s() {
 fn the_install_sky130_revision_is_only_named_as_the_install_s() {
     let mut named = 0;
     for doc in PINNED_DOCS {
-        let Some(text) = read_doc(doc) else {
+        let Some(text) = repo_file(doc) else {
             // A source archive carries no docs: every read is None.
             return;
         };

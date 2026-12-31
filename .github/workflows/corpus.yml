@@ -45,6 +45,7 @@ on:
       - capsaicin/tests/bsim4_decks/**
       - capsaicin/src/diode/**
       - capsaicin/tests/diode_oracle.rs
+      - capsaicin/tests/fixture_support/**
       - capsaicin/tests/diode_support/**
       - capsaicin/tests/diode_decks/**
       - capsaicin/src/bjt/**
@@ -71,6 +72,7 @@ on:
       - capsaicin/tests/bsim4_decks/**
       - capsaicin/src/diode/**
       - capsaicin/tests/diode_oracle.rs
+      - capsaicin/tests/fixture_support/**
       - capsaicin/tests/diode_support/**
       - capsaicin/tests/diode_decks/**
       - capsaicin/src/bjt/**

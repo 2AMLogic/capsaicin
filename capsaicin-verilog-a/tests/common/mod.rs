@@ -1,7 +1,10 @@
-//! Helpers the integration tests share: a run over an in-memory tree, and a
-//! position in a fixture read from the fixture's own text.
+//! Helpers the integration tests share: a run over an in-memory tree, a
+//! position in a fixture read from the fixture's own text, and, in [`model`],
+//! the smoke fixtures and the models lowered from them.
 
 #![allow(dead_code)]
+
+pub mod model;
 
 use std::path::Path;
 
