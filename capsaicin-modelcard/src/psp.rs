@@ -8,7 +8,11 @@
 //! depend on the model: the caller passes the names the model declares, such
 //! as the `PARAMETERS` of a block generated from the PSP source.
 //!
-//! Only the quasi-static card, `psp103va`, is supported.
+//! Both PSP103 cards resolve: the quasi-static `psp103va` and the
+//! non-quasi-static `pspnqs103va`, which SG13G2's wrappers select with
+//! `rfmode=1`. They are different Verilog-A modules (`PSP103VA` and
+//! `PSPNQS103VA`), so a caller binds [`PspDevice::resolved`] to the block of
+//! its `kind`.
 
 use std::collections::BTreeMap;
 
@@ -18,7 +22,8 @@ use crate::error::Error;
 use crate::library::Library;
 use crate::resolve::{resolve_reads, Instance, ResolvedInstance};
 
-/// What ngspice-47 takes on the `N` line of a `psp103va` device, besides the
+/// What ngspice-47 takes on the `N` line of a `psp103va` or `pspnqs103va`
+/// device, besides the
 /// multiplier `m` or `_mfactor`: PSP103's instance parameters, their aliases,
 /// and the `temp` and `dt` of the simulator. Every other name is a model's
 /// alone or nobody's, and ngspice refuses the line. `tools/oracle/sg13-mos`
@@ -157,25 +162,11 @@ impl Library {
             )));
         };
         let fail = |message: String| Err(Error::new(message).at(resolved.location.clone()));
-        let given = || {
-            let pairs: Vec<String> = instance
-                .params
-                .iter()
-                .map(|(n, v)| format!("{n} = {v}"))
-                .collect();
-            pairs.join(", ")
-        };
-        match resolved.kind.as_str() {
-            "psp103va" => {}
-            "pspnqs103va" => {
-                return fail(format!(
-                    "`{}` with {} selects `{}`, a `pspnqs103va` card: the non-quasi-static PSP model is not supported",
-                    instance.name,
-                    given(),
-                    resolved.bin
-                ))
-            }
-            other => return fail(format!("`{}` is a `{other}` card, not PSP", resolved.bin)),
+        if !matches!(resolved.kind.as_str(), "psp103va" | "pspnqs103va") {
+            return fail(format!(
+                "`{}` is a `{}` card, not PSP",
+                resolved.bin, resolved.kind
+            ));
         }
         // `m` stands for the multiplier under either spelling.
         if let Some(name) = resolved
@@ -184,8 +175,8 @@ impl Library {
             .find(|name| *name != "m" && !PSP103_INSTANCE_PARAMETERS.contains(&name.as_str()))
         {
             return fail(format!(
-                "`{}`: unknown parameter `{name}`: not an instance parameter of `psp103va`",
-                resolved.mos
+                "`{}`: unknown parameter `{name}`: not an instance parameter of `{}`",
+                resolved.mos, resolved.kind
             ));
         }
         // PSP's `type` is 1 where the card leaves it out.

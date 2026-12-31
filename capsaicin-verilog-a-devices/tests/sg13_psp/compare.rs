@@ -57,6 +57,13 @@ impl Bound {
         let subckt = library.subckt(name).ok_or("no such wrapper")?;
         let ports = subckt.ports().map(str::to_ascii_lowercase).collect();
         let device = library.resolve_psp(instance)?;
+        if device.resolved.kind != "psp103va" {
+            return Err(format!(
+                "`{name}` selects a `{}` card, not the quasi-static `psp103va`",
+                device.resolved.kind
+            )
+            .into());
+        }
         let overrides: Vec<(&str, Argument)> = device
             .complete_arguments(&PSP103VA::PARAMETERS)?
             .into_iter()

@@ -184,6 +184,21 @@ fn the_arm_taken_gives_the_line_and_the_card() {
 }
 
 #[test]
+fn rfmode_selects_the_non_quasi_static_card() {
+    let device = library("rf")
+        .resolve_psp(&Instance::subckt("nfet").with("rfmode", 1.0))
+        .unwrap();
+    assert_eq!(device.resolved.kind, "pspnqs103va");
+    assert_eq!(device.resolved.bin, "card_rf");
+    assert_eq!(device.ports, ["d", "g", "s", "b"]);
+    assert!(
+        device.unused_inputs.is_empty(),
+        "{:?}",
+        device.unused_inputs
+    );
+}
+
+#[test]
 fn terminals_follow_the_order_of_the_line() {
     let device = library("swap")
         .resolve_psp(&Instance::subckt("swapped"))
@@ -195,11 +210,6 @@ fn terminals_follow_the_order_of_the_line() {
 #[test]
 fn what_is_not_supported_is_named() {
     let lib = library("errors");
-    let error = lib
-        .resolve_psp(&Instance::subckt("nfet").with("rfmode", 1.0))
-        .unwrap_err();
-    assert!(error.message().contains("rfmode = 1"), "{error}");
-    assert!(error.message().contains("pspnqs103va"), "{error}");
     let error = lib.resolve_psp(&Instance::subckt("other")).unwrap_err();
     assert!(error.message().contains("inside `.if`"), "{error}");
 }
