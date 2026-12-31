@@ -2187,11 +2187,21 @@ impl Block for NoJump<'_> {
 
 /// A gate driven where its capacitance moves smoothly with bias: the
 /// current that supplies it is resolved as it is when the block declares
-/// no jump.
+/// no jump. Moving every node of the circuit together changes nothing of
+/// that.
 #[test]
 fn a_varying_mosfet_gate_current_keeps_its_error_control() {
     let mut params = Params::with_polarity(Polarity::Nmos);
-    params.set("toxe", 4e-9);
+    for (name, value) in [
+        ("toxe", 4e-9),
+        ("toxm", 4e-9),
+        ("toxp", 4e-9),
+        ("paramchk", 0.0),
+        ("vth0", 0.4),
+        ("u0", 0.04),
+    ] {
+        params.set(name, value);
+    }
     let card = Dc::new(params, Polarity::Nmos, 27.0);
     let instance = Instance {
         w: 10e-6,
@@ -2201,21 +2211,33 @@ fn a_varying_mosfet_gate_current_keeps_its_error_control() {
     };
     let block = MosfetBlock::new([(&card, &instance)]).unwrap();
     let smooth = NoJump(&block);
-    let mut circuit = Circuit::new();
-    circuit
-        .voltage_source("vb", "bias", "0", 0.4)
-        .current_source("i1", "0", "out", 0.0)
-        .resistor("r1", "out", "bias", 100.0)
-        .voltage_source("vsense", "out", "gate", 0.0)
-        .nonlinear("m1", block.connections(0, ["0", "gate", "0", "0"], "m1"));
-    let assembly = circuit.assemble().unwrap();
-    for method in [Method::Trapezoidal, Method::Gear2] {
+    let methods = [Method::Trapezoidal, Method::Gear2];
+    for (cm, method) in ["0", "cm"]
+        .into_iter()
+        .flat_map(|cm| methods.map(|method| (cm, method)))
+    {
+        let mut circuit = Circuit::new();
+        if cm != "0" {
+            circuit.voltage_source("vcm", cm, "0", 0.0);
+        }
+        circuit
+            .voltage_source("vb", "bias", cm, 0.4)
+            .current_source("i1", cm, "out", 0.0)
+            .resistor("r1", "out", "bias", 100.0)
+            .voltage_source("vsense", "out", "gate", 0.0)
+            .nonlinear("m1", block.connections(0, [cm, "gate", cm, cm], "m1"));
+        let assembly = circuit.assemble().unwrap();
         let run = |block: &dyn Block, tmax: f64| {
             let mut tran = Tran::new(10e-12, 20e-9);
             tran.tmax = Some(tmax);
             tran.method = method;
             let sine = Waveform::sin(0.0, 1e-6, Some(1e9), None, None, None, tran.tstop).unwrap();
-            let sources = Sources::new([("i1", sine)]);
+            let mut sources = vec![("i1", sine)];
+            if cm != "0" {
+                let ramp = [(0.0, 0.0), (5e-9, 0.0), (5.7e-9, 0.5), (20e-9, 0.5)];
+                sources.push(("vcm", Waveform::pwl(ramp.to_vec()).unwrap()));
+            }
+            let sources = Sources::new(sources);
             let blocks: [(&dyn Block, &[usize]); 1] = [(block, &[0])];
             let result = TransientAnalysis::with_blocks(
                 &assembly,
@@ -2247,8 +2269,78 @@ fn a_varying_mosfet_gate_current_keeps_its_error_control() {
         let (ordinary, jumping) = (worst(run(&smooth, 2e-9)), worst(run(&block, 2e-9)));
         assert!(
             jumping < 5e-9,
-            "{method:?}: ammeter error {jumping:e} A, {ordinary:e} A without the jump"
+            "{method:?}, reference {cm}: ammeter error {jumping:e} A, {ordinary:e} A without the jump"
         );
+    }
+}
+
+/// Two drains ramped through zero bias in opposite directions, and a
+/// probe of the difference of their currents. The junction steps of the
+/// two devices add in the probe: an allowance that let their drives cancel
+/// there would stop the run.
+#[test]
+fn a_differential_probe_of_complementary_drains_does_not_stop_the_run() {
+    let device = |polarity: Polarity, vth0: f64| {
+        let mut params = Params::with_polarity(polarity);
+        for (name, value) in [
+            ("toxe", 4e-9),
+            ("toxm", 4e-9),
+            ("toxp", 4e-9),
+            ("paramchk", 0.0),
+            ("vth0", vth0),
+            ("u0", 0.04),
+            ("cjd", 1e-3),
+            ("cjswd", 1e-9),
+            ("cjswgd", 0.1e-9),
+            ("permod", 1.0),
+        ] {
+            params.set(name, value);
+        }
+        Dc::new(params, polarity, 27.0)
+    };
+    let n = device(Polarity::Nmos, 0.4);
+    let p = device(Polarity::Pmos, -0.4);
+    let instance = Instance {
+        w: 2e-6,
+        l: 0.2e-6,
+        ad: 4e-12,
+        pd: 0.0,
+        ..Default::default()
+    };
+    let block = MosfetBlock::new([(&n, &instance), (&p, &instance)]).unwrap();
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("vn", "dn", "0", 0.0)
+        .voltage_source("vp", "dp", "0", 0.0)
+        .nonlinear("mn", block.connections(0, ["dn", "0", "0", "0"], "mn"))
+        .nonlinear("mp", block.connections(1, ["dp", "0", "0", "0"], "mp"))
+        .cccs("fn", "copy", "0", "vn", 1.0)
+        .cccs("fp", "copy", "0", "vp", -1.0)
+        .voltage_source("vcopy", "copy", "0", 0.0);
+    let assembly = circuit.assemble().unwrap();
+    for method in [Method::Trapezoidal, Method::Gear2] {
+        let mut tran = Tran::new(10e-12, 2e-9);
+        tran.method = method;
+        let ramp = |from: f64| {
+            Waveform::pulse(
+                from,
+                -from,
+                Some(0.0),
+                Some(2e-9),
+                Some(1e-9),
+                Some(1e-9),
+                Some(10e-9),
+                tran.tstep,
+                tran.tstop,
+            )
+            .unwrap()
+        };
+        let sources = Sources::new([("vn", ramp(-10e-3)), ("vp", ramp(10e-3))]);
+        let blocks: [(&dyn Block, &[usize]); 1] = [(&block, &[0, 1])];
+        let result =
+            TransientAnalysis::with_blocks(&assembly, tran, &sources, &Default::default(), &blocks)
+                .and_then(|mut analysis| analysis.run());
+        assert!(result.is_ok(), "{method:?}: {:?}", result.err());
     }
 }
 
@@ -2287,16 +2379,23 @@ impl Block for NoRootWithCharge {
 fn a_tied_charge_does_not_hide_a_missing_transient_solution() {
     // Tied at 1 V, then each input on its own source: at 0 V nothing of
     // the charge can round.
-    for (bias, second) in [(1.0, "p"), (0.0, "0")] {
+    // Or tied by a 0 V source, as two nodes at one potential.
+    for (bias, second) in [(1.0, "p"), (0.0, "0"), (1.0, "q")] {
         let mut circuit = Circuit::new();
         circuit
             .voltage_source("v1", "p", "0", bias)
             .nonlinear("none", ["p", second, "x", "0"]);
+        if second == "q" {
+            circuit.voltage_source("vq", "q", "p", 0.0);
+        }
         let assembly = circuit.assemble().unwrap();
-        let initial = InitialConditions {
+        let mut initial = InitialConditions {
             nodes: vec![("p".into(), bias), ("x".into(), 1.0005)],
             ..Default::default()
         };
+        if second == "q" {
+            initial.nodes.push(("q".into(), bias));
+        }
         for method in [Method::Trapezoidal, Method::Gear2] {
             let mut tran = Tran::new(1e-9, 10e-9);
             tran.uic = true;

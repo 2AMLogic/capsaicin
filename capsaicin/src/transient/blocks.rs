@@ -472,6 +472,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                             // charge terms: a resistive term adds nothing here, and
                             // [`predict_currents`] covers its voltage rounding.
                             let charges = group.trial.charges();
+                            let scale = group.placed.block.charge_voltage_scale();
                             // Terminals tied to one node enter as one: their
                             // capacitances cancel before the voltage rounds.
                             let terms: f64 = (0..terminals)
@@ -487,9 +488,18 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                                         .map(|other| charges.capacitance(row, other, lane))
                                         .sum();
                                     let v = group.expansion[col * lanes + lane];
-                                    c.abs() * v.abs().max(group.placed.block.charge_voltage_scale())
+                                    c.abs() * v.abs().max(scale)
                                 })
                                 .sum();
+                            // Distinct nodes at one potential cancel too, which only
+                            // the charge shows: a charge evaluated as zero cannot
+                            // hide a residual. A device with voltages of its own
+                            // rounds them even where its charge cancels.
+                            let terms = if scale > 0.0 {
+                                terms
+                            } else {
+                                terms.min(charges.charge(row, lane).abs())
+                            };
                             base + 64.0 * f64::EPSILON * c.a0.abs() * terms
                         }
                     };

@@ -348,10 +348,13 @@ and the block's limiters and the current check of
 companion, decide when it has settled. A block row with a charge also
 allows `64 eps a0 sum_j |dQ_i/dV_j| max(|V_j|, V_min)` for the rounding of its
 charge terms, with the capacitances of terminals tied to one node summed
-first; its resistive terms add nothing there. The charge itself does not
-enter, so a constant offset in it changes nothing. `V_min` is
+first; its resistive terms add nothing there. `V_min` is
 `Block::charge_voltage_scale`: 1 V for a MOSFET, which holds charge at zero
-terminal voltage, and zero for other blocks. The residual `b - J x`
+terminal voltage, and zero for other blocks. For those other blocks the sum
+is also at most `|Q_i|`, the charge evaluated: distinct nodes at one
+potential can give a charge of exactly zero, which has no rounding to
+allow. A constant offset has no capacitance and so changes nothing.
+The residual `b - J x`
 is formed with each capacitor, inductor, coupling and block term as a
 difference from the iterate, so a large companion of a very short step
 does not round a static current away. The accepted capacitor current is
@@ -393,14 +396,16 @@ one of them are allowed its response, and at a detected crossing the node
 voltages that respond too. Other instances add nothing to it. Second, an
 unknown that has alternated over the last three steps, as the trapezoidal
 rule carries a step on, is allowed the response of every such instance. For
-the response, a current for each terminal charge, summed over the terminal
-voltages, is injected at the terminal's node: in the first case
-`|change of dQ_i/dV_j over the step| |change of V_j| / h`, the size of the
-step that a capacitance change puts in the current, and in the second
-`|dQ_i/dV_j| (vntol + reltol |V_j|) / h`. The step's Jacobian is then
-solved, once per terminal index; the
-magnitudes of the responses are added, so opposite terminal currents do not
-cancel in an observer of their difference. Series and controlled sources
+the response, a current for each terminal charge of each instance, summed
+over the terminal voltages, is injected at the terminal's node: in the first
+case `|change of dQ_i/dV_j over the step| |change of (V_j - V_i)| / h`, the
+size of the step that a capacitance change puts in the current, and in the
+second `|dQ_i/dV_j| (vntol + reltol |V_j - V_i|) / h`. Voltages are taken
+relative to the fed terminal, so a common-mode movement adds nothing
+beyond `vntol`. The step's Jacobian is factored once and solved for each
+current on its own; the magnitudes of the responses are added, so neither
+opposite terminal currents nor the opposite drives of two instances cancel
+in an observer of their difference. Series and controlled sources
 therefore follow the current they carry or copy. A charge that stays linear,
 and the charges of smooth blocks such as a diode, keep the usual weights.
 An instance whose capacitance moves on an otherwise smooth step still earns
