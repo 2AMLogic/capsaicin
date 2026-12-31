@@ -341,32 +341,59 @@ to inventory.
 scaled to it, and evaluates them in one call. It takes terminal voltages in
 the `[terminal][lane]` layout (drain, gate, source, bulk) and writes each
 quantity of the operating point in a `[field][lane]` layout. A refused lane
-holds NaN and its own refusal, and affects no other.
+holds NaN and its own refusal, and affects no other. Charge and gate-network
+evaluations use the separate `Dc` entry points.
 
-The lanes run one after another through the equations of `Dc::evaluate`.
-`capsaicin/tests/bsim4_oracle.rs` holds every field of every lane to
-`Dc::evaluate` bit for bit, and every refusal to the same message, on the
-devices of every committed deck at three fixed biases, so the block agrees
-with ngspice where the single-device comparisons below show that the DC core
-does. It evaluates the DC quantities only: no charges, and no gate network.
+On x86-64 with SSE2 and AArch64 with NEON, `Block::evaluate` processes
+two devices per group. It packs their body parameters at setup, subtracts
+their source voltages in parallel, then solves each device's intrinsic
+nodes. At those nodes it evaluates the lower and upper body-bias limits
+(2.5.8–2.5.10), depletion width and characteristic length (2.4.4–2.4.5)
+with packed doubles. The operating-point current and gate-voltage probes
+reuse these terms because stepping the gate leaves the body bias fixed.
+The rest of the channel equations, derivatives and network iterations run
+per device. The choice of equations follows the [scalar profile](profile/bsim4-eval.md).
 
-There is no SIMD path yet. [`profile/bsim4-eval.md`](profile/bsim4-eval.md)
-records where the time of an evaluation goes and what that says about the
-next step.
+A pair runs scalar if either setup is unavailable or either lower body-bias
+limit is below −30 V, where the scalar continuation uses `hypot`. The last
+unpaired device and targets without these backends also run scalar.
+`Block::evaluate_scalar` evaluates the whole block through that path.
+
+The block tests compare every field with `Dc::evaluate` by its bits,
+including signed zero. They also check the reason for each refusal and
+the NaNs in its output fields. The oracle suite checks each distinct
+device of the committed decks at two fixed biases. It also runs both
+block paths at every operating point in two pinned DC decks and compares
+their outputs with the committed ngspice-47 references.
+
+| Deck | Devices | Quantities compared | Relative tolerance |
+|---|---:|---|---:|
+| `pinned_sky130_nfet_01v8.sp` (tt, 27 °C, substrate network) | 24 | `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds`, `gmbs`, `isub` | `1e-3` |
+| `pinned_gf180mcu_nfet_03v3.sp` (typical, 27 °C) | 29 | `vth`, `vgsteff`, `vdsat`, `vdseff`, `id`, `gm`, `gds`, `gmbs` | `1e-3` |
+
+Both comparisons use the deck suite's floors of `1e-12` A for currents
+and `1e-14` S for conductances. On x86-64 the largest relative error on
+each deck was in `gm`, at `1.08e-8` for sky130 instance `x8` and
+`9.90e-9` for gf180mcu instance `x1`. Both paths gave the same bits.
+Run the following from the workspace root. To print individual errors,
+set `CAPSAICIN_BSIM4_REPORT=1` and pass the test filter
+`both_block_paths_match_the_pinned_pdk_operating_points -- --nocapture`
+to the final command.
+
+```sh
+cargo test --release -p capsaicin --lib bsim4
+cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr --source gf180mcu_fd_pr
+eval "$(cargo run -q -p capsaicin-corpus -- env)"
+CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test --release -p capsaicin --test bsim4_oracle
+```
 
 ## The DC core: feature set and status
 
 **Status (2026-12-29, #120).** The drain current and conductances of the DC
 core are compared with ngspice-47 on the model cards of both PDKs across
 bias, geometry, bin, corner and temperature, on the decks, tolerances and
-exceptions this page records. Reproduce the comparison, with no deck
-skipped, from the corpus trees:
-
-```sh
-cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr --source gf180mcu_fd_pr
-eval "$(cargo run -q -p capsaicin-corpus -- env)"
-CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test --release -p capsaicin --test bsim4_oracle
-```
+exceptions this page records. The [block evaluator commands](#the-block-evaluator)
+above run the full comparison with both pinned libraries required.
 
 What the comparison does not cover:
 

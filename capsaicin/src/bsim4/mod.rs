@@ -24,8 +24,22 @@
 //!
 //! [`Block`] evaluates many instances at once, from and to
 //! struct-of-arrays buffers, with each instance's bias-independent setup
-//! done once. It is scalar: it has no SIMD path yet
-//! (`docs/profile/bsim4-eval.md`).
+//! done once. On x86-64 with SSE2 and AArch64 with NEON, pairs evaluate
+//! the source-relative voltages, effective body bias and depletion lengths
+//! with packed doubles. Network solves and the remaining channel equations
+//! run per lane. Pairs without cached setup or with a lower body-bias limit
+//! below −30 V, odd tails and other targets use scalar arithmetic.
+//! [`Block::evaluate_scalar`] selects it explicitly.
+//!
+//! Reproduce the per-field bit comparisons and the ngspice-47 checks on
+//! the pinned sky130 and gf180mcu decks from the workspace root.
+//!
+//! ```sh
+//! cargo test --release -p capsaicin --lib bsim4
+//! cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr --source gf180mcu_fd_pr
+//! eval "$(cargo run -q -p capsaicin-corpus -- env)"
+//! CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test --release -p capsaicin --test bsim4_oracle
+//! ```
 //!
 //! The reference is the BSIM4.5.0 manual (BSIM Group, UC Berkeley, 2005,
 //! `docs/sources.md`, row "BSIM4.5.0 manual"). The Berkeley reference code
@@ -33,6 +47,7 @@
 //! (`CONTRIBUTING.md`, the licence boundary).
 
 mod block;
+mod body;
 mod charge;
 pub mod dc;
 mod junction;
