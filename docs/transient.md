@@ -392,7 +392,8 @@ crosses its supply (`tests/transient_nonlinear.rs`). The states of the
 circuit still bound the step. A source current there keeps the alternation
 the trapezoidal rule leaves in it; its integral does not alternate.
 
-At startup and after a restart the controller compares a backward Euler step with two half steps. The norm
+At startup and after a restart the controller compares a
+backward Euler step with two half steps. The norm
 includes the built-in capacitor voltages and inductor currents, the
 terminal charges that enter the circuit equations and the
 [excess-phase states](bjt.md#excess-phase). For a block charge
