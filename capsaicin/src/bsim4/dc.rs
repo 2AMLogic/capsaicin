@@ -1915,65 +1915,6 @@ impl Dc {
         ))
     }
 
-    /// The body bias seen by the model (2.5.8 to 2.5.10), the depletion
-    /// width (2.4.5) and the characteristic length `lt` (2.4.4), for an
-    /// n-channel device.
-    pub(super) fn body<const TRACK: bool>(&self, s: &Sized, vbs: Tangent<TRACK>) -> Body<TRACK> {
-        let p = &self.params;
-        let delta1 = 0.001;
-        const DEFAULT_MIN_VBC: f64 = -30.0;
-        // `Vbc` is limited to -3..-30 V for a negative `k2`, the card's
-        // with its stress shift, and is -30 V for a non-negative one. A
-        // `vbm` below that limit takes its place, as the oracle applies
-        // it (`docs/bsim4.md`).
-        let vbc = if s.k2 < 0.0 {
-            let t = 0.5 * s.k1 / s.k2;
-            (0.9 * (s.phis - t * t)).clamp(DEFAULT_MIN_VBC, -3.0)
-        } else {
-            DEFAULT_MIN_VBC
-        }
-        .min(p.vbm);
-        // Smooth the lower limit first, then the upper limit. Both steps
-        // contribute at either sign of the applied body bias.
-        let vbs_limited = if vbc >= DEFAULT_MIN_VBC {
-            // Keep the rounding of the original form in the default range,
-            // where it affects the residual of the loaded body solve.
-            let lower = vbs - vbc - delta1;
-            vbc + 0.5 * (lower + (lower * lower - 4.0 * delta1 * vbc).sqrt())
-        } else {
-            // Rationalize the square-root difference. Above the limit, start
-            // from Vbs so a distant Vbc cannot round away the bias steps
-            // used for the body conductance.
-            let half_gap = 0.5 * vbs - 0.5 * vbc - 0.5 * delta1;
-            let smoothing = -delta1 * vbc;
-            let root = half_gap.hypot(Tangent::from(smoothing.sqrt()));
-            if half_gap.value >= 0.0 {
-                let correction = (0.5 * smoothing) / (0.5 * root + 0.5 * half_gap);
-                vbs + (correction - delta1)
-            } else {
-                vbc + (0.5 * smoothing) / (0.5 * root - 0.5 * half_gap)
-            }
-        };
-        let upper_limit = 0.95 * s.phis;
-        let upper = upper_limit - vbs_limited - delta1;
-        let vbs_eff =
-            upper_limit - 0.5 * (upper + (upper * upper + 4.0 * delta1 * upper_limit).sqrt());
-
-        self.at_effective_body_bias(s, vbs_eff)
-    }
-
-    fn at_effective_body_bias<const TRACK: bool>(
-        &self,
-        s: &Sized,
-        vbs_eff: Tangent<TRACK>,
-    ) -> Body<TRACK> {
-        let p = &self.params;
-        let ndep = p.ndep * 1.0e6;
-        let xdep = (2.0 * ORACLE_EPS_SI * (s.phis - vbs_eff) / (ORACLE_CHARGE * ndep)).sqrt();
-        let lt = (ORACLE_EPS_SI * xdep / self.coxe()).sqrt();
-        Body { vbs_eff, xdep, lt }
-    }
-
     /// The subthreshold swing factor (3.2.3) and what else the threshold
     /// and the gate overdrive need of it: the short-channel factor of the
     /// `cdsc` term.
@@ -2249,10 +2190,20 @@ impl Dc {
         vgs: f64,
         vbs: f64,
     ) -> Result<OperatingPoint, Unsupported> {
-        let dc = self;
-        let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
-        let mut point = dc.biased(inst, at.vds, at.vgs, at.vbs)?;
-        let diodes = dc.diodes(inst)?;
+        let at = self.intrinsic_biases(inst, vds, vgs, vbs)?;
+        self.evaluate_intrinsic(inst, at, None)
+    }
+
+    /// Finish the point at the solved intrinsic nodes. A block can supply
+    /// the value-only body terms at the operating source for this bias.
+    pub(super) fn evaluate_intrinsic(
+        &self,
+        inst: &Instance,
+        at: Intrinsic,
+        body: Option<Body<false>>,
+    ) -> Result<OperatingPoint, Unsupported> {
+        let mut point = self.biased(inst, at.vds, at.vgs, at.vbs, body)?;
+        let diodes = self.diodes(inst)?;
         let (ibs, gbs) = diodes[0].current(at.junctions[0]);
         let (ibd, gbd) = diodes[1].current(at.junctions[1]);
         (point.ibs, point.gbs) = (inst.m * ibs, inst.m * gbs);
@@ -2269,9 +2220,19 @@ impl Dc {
         vds: f64,
         vgs: f64,
         vbs: f64,
+        body: Option<Body<false>>,
     ) -> Result<OperatingPoint, Unsupported> {
         let (d, g, b) = forward_biases(vds, vgs, vbs);
-        let core = self.core_n::<false>(inst, d.into(), g.into(), b.into(), None)?;
+        let sized = self.size(inst)?;
+        let body = body.unwrap_or_else(|| self.body(&sized, b.into()));
+        // Stepping the gate leaves the body bias at the same operating
+        // source, even in reverse. Form the stepped gate in the external
+        // frame first to preserve the rounding of the finite difference.
+        let gate_core = |vg, op: Option<&Core>| {
+            let (_, gate, _) = forward_biases(vds, vg, vbs);
+            self.channel_at(inst, [d.into(), gate.into(), b.into()], op, &sized, &body)
+        };
+        let core = gate_core(vgs, None)?;
         let forward = frame_sign(vds) > 0.0;
         let sign = if forward { self.sign() } else { -self.sign() };
         // The conductances are taken in the applied terminal voltages, so
@@ -2368,7 +2329,7 @@ impl Dc {
         };
         let gm = slope(
             i0,
-            &|h| self.signed_biased(inst, vds, vgs + polarity * h, vbs, Some(&core)),
+            &|h| Ok(sign * gate_core(vgs + polarity * h, Some(&core))?.id),
             &|| local_slope(1.0, 0.0),
         )?;
         let gmb = slope(
@@ -2403,7 +2364,6 @@ impl Dc {
             operating_gds - (gm + gmb)
         };
         // The leakage belongs to the physical terminals: no frame swap.
-        let sized = self.size(inst)?;
         let biases = [vds, vgs, vbs];
         let along = |seed: usize| {
             let v = std::array::from_fn(|i| Tangent::<true>::new(biases[i], f64::from(i == seed)));
@@ -2634,11 +2594,22 @@ impl Dc {
         vbs: Tangent<TRACK>,
         op: Option<&Core>,
     ) -> Result<Core, Unsupported> {
+        let s = self.size(inst)?;
+        let b = self.body(&s, vbs);
+        self.channel_at(inst, [vds, vgs, vbs], op, &s, &b)
+    }
+
+    fn channel_at<const TRACK: bool>(
+        &self,
+        inst: &Instance,
+        [vds, vgs, vbs]: [Tangent<TRACK>; 3],
+        op: Option<&Core>,
+        s: &Sized,
+        b: &Body<TRACK>,
+    ) -> Result<Core, Unsupported> {
         #[cfg(test)]
         super::block::CORE_CALLS.with(|calls| calls.set(calls.get() + 1));
         let p = &self.params;
-        let s = self.size(inst)?;
-        let b = self.body::<TRACK>(&s, vbs);
         let vt = self.vt();
         // Low-field mobility including temperature (12.2.1), the same at
         // both `tempmod` values, and the length-dependent pocket-implant
@@ -2660,7 +2631,7 @@ impl Dc {
         let [uat, ubt, uct, udt] = self.mobility_coefficients_at_temperature();
         let vsat = self.saturation_velocity_at_temperature() * self.stress_velocity(inst)?;
 
-        let overdrive = self.threshold_and_overdrive(&s, &b, vds, vgs, op)?;
+        let overdrive = self.threshold_and_overdrive(s, b, vds, vgs, op)?;
         let vth = overdrive.vth;
         let vgsteff = overdrive.voltage;
         let epsox = p.epsrox * ORACLE_EPS0;
@@ -2747,7 +2718,7 @@ impl Dc {
             (Release::Bsim46, 3) => {
                 // (5.13) with a prefactor of 2. The exponent follows the
                 // same power law at every tempmod, after geometry scaling.
-                let factor = 2.0 / (1.0 + vgsteff / self.high_k_threshold_overdrive(&s));
+                let factor = 2.0 / (1.0 + vgsteff / self.high_k_threshold_overdrive(s));
                 udt * factor.powf(p.ucs)
             }
             (Release::Bsim46, _) => {
@@ -3048,8 +3019,8 @@ impl Dc {
             // the derivative of Vgsteff with respect to effective body bias.
             let limit_overdrive = match op {
                 Some(op) if vbs.slope != 0.0 || vbs.value != op.vbs => {
-                    let body = self.at_effective_body_bias(&s, op.vbs_eff + (vbs - op.vbs));
-                    self.threshold_and_overdrive(&s, &body, vds, vgs, Some(op))?
+                    let body = self.at_effective_body_bias(s, op.vbs_eff + (vbs - op.vbs));
+                    self.threshold_and_overdrive(s, &body, vds, vgs, Some(op))?
                         .voltage
                 }
                 _ => vgsteff,
@@ -3163,7 +3134,7 @@ fn smooth_positive<const TRACK: bool>(value: Tangent<TRACK>, smoothing: f64) -> 
 
 /// Voltages relative to the operating source of the equivalent n-channel
 /// device. A negative drain bias swaps the source and drain.
-fn forward_biases(vds: f64, vgs: f64, vbs: f64) -> (f64, f64, f64) {
+pub(super) fn forward_biases(vds: f64, vgs: f64, vbs: f64) -> (f64, f64, f64) {
     if vds < 0.0 {
         (-vds, vgs - vds, vbs - vds)
     } else {

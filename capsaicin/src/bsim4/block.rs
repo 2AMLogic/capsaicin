@@ -7,13 +7,41 @@
 //! `[terminal][lane]` layout of [`newton`](crate::newton) and writes every
 //! quantity of the [`OperatingPoint`] in a `[field][lane]` layout.
 //!
-//! The lanes run one after another through the scalar equations of
-//! [`dc`](super::dc), so a lane equals [`Dc::evaluate`] bit for bit and is
-//! held to the oracle wherever that is. There is no SIMD path: the profile
-//! that has to come first is `docs/profile/bsim4-eval.md`.
+//! On x86-64 with SSE2 and AArch64 with NEON, a pair with cached setup
+//! and both lower body-bias limits at or above −30 V shares packed voltage
+//! subtraction, body-bias limiting and depletion-length arithmetic. The
+//! terminal and substrate networks solve independently. Other pairs, an
+//! unpaired lane and other targets use the scalar path. [`Block::evaluate_scalar`]
+//! selects that path for the whole block.
 
 use super::dc::{Dc, LeakageConductances, OperatingPoint, Setup, Unsupported};
 use super::params::Instance;
+
+#[cfg(any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(target_arch = "aarch64", target_feature = "neon"),
+))]
+mod simd;
+
+#[cfg(not(any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(target_arch = "aarch64", target_feature = "neon"),
+)))]
+mod simd {
+    use super::{Block, Lane, Outputs, Unsupported};
+
+    #[derive(Clone, Debug)]
+    pub(super) struct Groups;
+
+    impl Groups {
+        pub(super) fn new(_: &[Result<Lane, Unsupported>]) -> Self {
+            Self
+        }
+        pub(super) fn evaluate(&self, _: &Block, _: &[f64], _: &mut Outputs) -> usize {
+            0
+        }
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -92,6 +120,7 @@ struct Lane {
 #[derive(Clone, Debug)]
 pub struct Block {
     lanes: Vec<Result<Lane, Unsupported>>,
+    groups: simd::Groups,
 }
 
 impl Block {
@@ -99,7 +128,7 @@ impl Block {
     /// and instance [`Dc::evaluate`] refuses at every bias keeps that
     /// refusal, which every evaluation reports for it alone.
     pub fn new<'a>(devices: impl IntoIterator<Item = (&'a Dc, &'a Instance)>) -> Self {
-        let lanes = devices
+        let lanes: Vec<_> = devices
             .into_iter()
             .map(|(card, instance)| {
                 let mut dc = card.for_current(instance)?;
@@ -114,7 +143,8 @@ impl Block {
                 })
             })
             .collect();
-        Self { lanes }
+        let groups = simd::Groups::new(&lanes);
+        Self { lanes, groups }
     }
 
     /// The number of instances.
@@ -132,10 +162,27 @@ impl Block {
     /// If `v` does not hold four voltages per lane, or `out` was made for
     /// another number of lanes.
     pub fn evaluate(&self, v: &[f64], out: &mut Outputs) {
+        self.check_layout(v, out);
+        let done = self.groups.evaluate(self, v, out);
+        self.scalar_lanes(done..self.lanes(), v, out);
+    }
+
+    /// Evaluates all lanes with scalar arithmetic, with the same layouts
+    /// and panics as [`Self::evaluate`].
+    pub fn evaluate_scalar(&self, v: &[f64], out: &mut Outputs) {
+        self.check_layout(v, out);
+        self.scalar_lanes(0..self.lanes(), v, out);
+    }
+
+    fn check_layout(&self, v: &[f64], out: &Outputs) {
+        assert_eq!(v.len(), TERMINALS * self.lanes(), "four voltages per lane");
+        assert_eq!(out.lanes(), self.lanes(), "outputs for this block's lanes");
+    }
+
+    fn scalar_lanes(&self, range: std::ops::Range<usize>, v: &[f64], out: &mut Outputs) {
         let lanes = self.lanes();
-        assert_eq!(v.len(), TERMINALS * lanes, "four voltages per lane");
-        assert_eq!(out.lanes(), lanes, "outputs for this block's lanes");
-        for (i, lane) in self.lanes.iter().enumerate() {
+        for i in range {
+            let lane = &self.lanes[i];
             let [d, g, s, b] = std::array::from_fn(|t| v[t * lanes + i]);
             let result = lane
                 .as_ref()
@@ -230,7 +277,7 @@ mod tests {
     use super::*;
     use crate::bsim4::{Params, Polarity};
 
-    fn card(polarity: Polarity, extra: &[(&str, f64)]) -> Dc {
+    fn card(polarity: Polarity, temp: f64, extra: &[(&str, f64)]) -> Dc {
         let mut p = Params::with_polarity(polarity);
         for &(name, value) in [("toxe", 4.0e-9), ("u0", 0.04), ("beta0", 20.0)]
             .iter()
@@ -238,7 +285,7 @@ mod tests {
         {
             assert!(p.set(name, value), "{name}");
         }
-        Dc::new(p, polarity, 27.0)
+        Dc::new(p, polarity, temp)
     }
 
     fn instance(w: f64, l: f64) -> Instance {
@@ -257,19 +304,30 @@ mod tests {
     fn devices() -> Vec<(Dc, Instance)> {
         let leakage = [("agidl", 1.0e-8), ("bgidl", 1.0e9), ("cgidl", 0.3)];
         let mut devices = Vec::new();
-        for polarity in [Polarity::Nmos, Polarity::Pmos] {
-            for extra in [
-                &[][..],
-                &[("rsh", 5.0)],
-                &[("rbodymod", 1.0)],
-                &[("rdsmod", 1.0), ("rsw", 100.0), ("rdw", 100.0)],
-                &leakage,
+        for extra in [
+            &[][..],
+            &[("rsh", 5.0)],
+            &[("rbodymod", 1.0)],
+            &[("rdsmod", 1.0), ("rsw", 100.0), ("rdw", 100.0)],
+            &leakage,
+            &[("vbm", -100.0)], // the scalar continuation of the body limiter
+        ] {
+            for (polarity, temp) in [
+                (Polarity::Nmos, 27.0),
+                (Polarity::Pmos, 27.0),
+                (Polarity::Nmos, -40.0),
+                (Polarity::Pmos, 125.0),
             ] {
-                devices.push((card(polarity, extra), instance(1.0e-6, 0.15e-6)));
-                devices.push((card(polarity, extra), instance(10.0e-6, 1.0e-6)));
+                for (w, l) in [(1.0e-6, 0.15e-6), (10.0e-6, 1.0e-6)] {
+                    let mut inst = instance(w, l);
+                    inst.temp = temp;
+                    devices.push((card(polarity, temp, extra), inst));
+                }
             }
         }
-        devices.push((card(Polarity::Nmos, &[]), instance(1.0e-6, -1.0)));
+        // The refused setup shares a pair with a valid lane. The final
+        // valid lane goes through the scalar tail.
+        devices.insert(1, (card(Polarity::Nmos, 27.0, &[]), instance(1.0e-6, -1.0)));
         devices
     }
 
@@ -279,6 +337,7 @@ mod tests {
         let block = Block::new(devices.iter().map(|(dc, inst)| (dc, inst)));
         let lanes = block.lanes();
         let mut out = Outputs::new(lanes);
+        let mut scalar = Outputs::new(lanes);
         let (mut evaluated, mut refused) = (0, 0);
         for step in 0..40 {
             // A different bias in every lane, with the source off ground
@@ -293,26 +352,17 @@ mod tests {
                 })
                 .collect();
             block.evaluate(&v, &mut out);
+            block.evaluate_scalar(&v, &mut scalar);
             for (i, (dc, inst)) in devices.iter().enumerate() {
                 let [d, g, s, b] = std::array::from_fn(|t| v[t * lanes + i]);
                 let single = dc.evaluate(inst, d - s, g - s, b - s);
-                match (&single, out.point(i)) {
-                    (Ok(want), Ok(got)) => {
-                        evaluated += 1;
-                        for &field in Field::ALL {
-                            assert_eq!(
-                                field.of(&got).to_bits(),
-                                field.of(want).to_bits(),
-                                "step {step} lane {i} {field:?}"
-                            );
-                        }
-                    }
-                    (Err(want), Err(got)) => {
-                        refused += 1;
-                        assert_eq!(&got, want, "step {step} lane {i}");
-                        assert!(Field::ALL.iter().all(|&f| out.field(f)[i].is_nan()));
-                    }
-                    (_, got) => panic!("step {step} lane {i}: {single:?} against {got:?}"),
+                for result in [&out, &scalar] {
+                    assert_lane(result, i, &single);
+                }
+                if single.is_ok() {
+                    evaluated += 1;
+                } else {
+                    refused += 1;
                 }
             }
         }
@@ -321,6 +371,66 @@ mod tests {
             evaluated > 30 * lanes && refused >= 40,
             "{evaluated} {refused}"
         );
+    }
+
+    fn assert_lane(out: &Outputs, i: usize, want: &Result<OperatingPoint, Unsupported>) {
+        assert_eq!(
+            out.status(i),
+            want.as_ref().map(|_| ()).map_err(Clone::clone)
+        );
+        for &field in Field::ALL {
+            let value = out.field(field)[i];
+            match want {
+                Ok(point) => assert_eq!(
+                    value.to_bits(),
+                    field.of(point).to_bits(),
+                    "lane {i} {field:?}"
+                ),
+                Err(_) => assert!(value.is_nan(), "lane {i} {field:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn empty_single_pair_and_tail_preserve_signed_zero() {
+        let n = card(Polarity::Nmos, 27.0, &[]);
+        let inst = instance(1e-6, 1e-6);
+        for lanes in 0..=3 {
+            let block = Block::new(std::iter::repeat_n((&n, &inst), lanes));
+            let mut v = vec![0.0; TERMINALS * lanes];
+            let mut out = Outputs::new(lanes);
+            // Opposite signs for the drain zeros in the same SIMD group.
+            for (i, vd) in v[..lanes].iter_mut().enumerate() {
+                *vd = if i % 2 == 0 { -0.0 } else { 0.0 };
+            }
+            for evaluate in [Block::evaluate_scalar, Block::evaluate] {
+                evaluate(&block, &v, &mut out);
+                for (i, &vd) in v[..lanes].iter().enumerate() {
+                    let want = n.evaluate(&inst, vd, 0.0, 0.0);
+                    assert_eq!(want.as_ref().unwrap().id.to_bits(), vd.to_bits());
+                    assert_lane(&out, i, &want);
+                }
+            }
+        }
+    }
+
+    #[cfg(any(
+        all(target_arch = "x86_64", target_feature = "sse2"),
+        all(target_arch = "aarch64", target_feature = "neon"),
+    ))]
+    #[test]
+    fn normal_evaluation_uses_packed_channel_roots() {
+        let n = card(Polarity::Nmos, 27.0, &[]);
+        let inst = instance(1e-6, 1e-6);
+        let block = Block::new([(&n, &inst); 2]);
+        let v = [1.2, 0.2, 1.0, 0.8, 0.0, 0.1, 0.0, -0.3];
+        let mut out = Outputs::new(2);
+        simd::PACKED_ROOTS.set(0);
+        block.evaluate_scalar(&v, &mut out);
+        assert_eq!(simd::PACKED_ROOTS.get(), 0);
+        block.evaluate(&v, &mut out);
+        assert!(simd::PACKED_ROOTS.get() > 0);
+        assert!(out.status(0).is_ok() && out.status(1).is_ok());
     }
 
     #[test]

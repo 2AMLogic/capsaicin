@@ -3816,12 +3816,6 @@ fn compare_deck(deck: &Path, circuit: &Deck, library: Option<&Library>) {
                 dc.evaluate(inst, vds, vgs, vbs)
                     .unwrap_or_else(|e| panic!("{deck_name}: @{instance}: {e}"))
             });
-            // The oracle reports the conductances of the equivalent n-channel
-            // device in voltages relative to the operating source, which is
-            // the external drain when the device conducts in reverse, and
-            // `id` as positive into that device's drain for either polarity
-            // of the card. Convert the applied-terminal values by the chain
-            // rule and the sign of the card.
             // At zero drain bias across the MOSFET's terminals, the junction
             // currents across unequal or equal resistances decide which
             // intrinsic node is the lower: the source junction's current
@@ -3831,29 +3825,10 @@ fn compare_deck(deck: &Path, circuit: &Deck, library: Option<&Library>) {
             } else {
                 type_sign * vds < 0.0
             };
-            let (id, gm, gds, gmb) = if reverse {
-                (
-                    -type_sign * point.id,
-                    -point.gm,
-                    point.gds + point.gm + point.gmb,
-                    -point.gmb,
-                )
-            } else {
-                (type_sign * point.id, point.gm, point.gds, point.gmb)
-            };
+            if parameter == "id" {
+                assert_eq!(dc.drain_current(inst, vds, vgs, vbs).unwrap(), point.id);
+            }
             let (got, floor) = match parameter.as_str() {
-                "vgsteff" => (point.vgsteff, 0.0),
-                "vdsat" => (point.vdsat, 0.0),
-                "vdseff" => (point.vdseff, 0.0),
-                "id" => {
-                    assert_eq!(dc.drain_current(inst, vds, vgs, vbs).unwrap(), point.id);
-                    (id, 1e-12)
-                }
-                "isub" => (point.isub, 1e-12),
-                "ibs" => (point.ibs, JUNCTION_CURRENT_FLOOR),
-                "ibd" => (point.ibd, JUNCTION_CURRENT_FLOOR),
-                "gbs" => (point.gbs, JUNCTION_CONDUCTANCE_FLOOR),
-                "gbd" => (point.gbd, JUNCTION_CONDUCTANCE_FLOOR),
                 // Gate tunneling is off on every card of both PDKs
                 // (`igcmod = igbmod = 0`): no current is modelled, and the
                 // oracle prints none.
@@ -3874,15 +3849,48 @@ fn compare_deck(deck: &Path, circuit: &Deck, library: Option<&Library>) {
                     let side = usize::from(parameter == "capbd");
                     (junctions[side].capacitance, JUNCTION_CAPACITANCE_FLOOR)
                 }
-                "igidl" => (point.igidl, 1e-12),
-                "igisl" => (point.igisl, 1e-12),
-                "gm" => (gm, 1e-14),
-                "gds" => (gds, 1e-14),
-                "gmbs" => (gmb, 1e-14),
-                other => panic!("{deck_name}: {other} is not compared yet"),
+                name => dc_observable(point, name, type_sign, reverse),
             };
             check(&deck_name, &instance, &parameter, got, want, floor, rtol);
         }
+    }
+}
+
+/// DC block fields in the oracle's operating frame and their comparison floors.
+fn dc_observable(point: &OperatingPoint, name: &str, type_sign: f64, reverse: bool) -> (f64, f64) {
+    // The oracle reports the conductances of the equivalent n-channel
+    // device in voltages relative to the operating source, which is
+    // the external drain when the device conducts in reverse, and
+    // `id` as positive into that device's drain for either polarity
+    // of the card. Convert the applied-terminal values by the chain
+    // rule and the sign of the card.
+    let (id, gm, gds, gmb) = if reverse {
+        (
+            -type_sign * point.id,
+            -point.gm,
+            point.gds + point.gm + point.gmb,
+            -point.gmb,
+        )
+    } else {
+        (type_sign * point.id, point.gm, point.gds, point.gmb)
+    };
+    match name {
+        "vth" => (point.vth, 0.0),
+        "vgsteff" => (point.vgsteff, 0.0),
+        "vdsat" => (point.vdsat, 0.0),
+        "vdseff" => (point.vdseff, 0.0),
+        "id" => (id, 1e-12),
+        "isub" => (point.isub, 1e-12),
+        "ibs" => (point.ibs, JUNCTION_CURRENT_FLOOR),
+        "ibd" => (point.ibd, JUNCTION_CURRENT_FLOOR),
+        "gbs" => (point.gbs, JUNCTION_CONDUCTANCE_FLOOR),
+        "gbd" => (point.gbd, JUNCTION_CONDUCTANCE_FLOOR),
+        "igidl" => (point.igidl, 1e-12),
+        "igisl" => (point.igisl, 1e-12),
+        "gm" => (gm, 1e-14),
+        "gds" => (gds, 1e-14),
+        "gmbs" => (gmb, 1e-14),
+        other => panic!("no DC observable {other}"),
     }
 }
 
@@ -4564,6 +4572,28 @@ fn a_velocity_overshoot_that_reverses_the_saturation_field_is_refused() {
         assert!(dc.vth(&inst, vds, vgs, vbs).is_ok(), "{}", device.name);
         let low = dc.evaluate(&inst, 0.05, vgs, vbs).unwrap();
         assert!(low.id > 0.0 && low.gds > 0.0, "{}", device.name);
+
+        // Cross the refusal boundary in opposite directions in one pair.
+        // Reusing the outputs must clear both the error and the old values.
+        let block = Block::new([(&dc, &inst); 2]);
+        let good = Ok(low);
+        let refused = Err(reason.clone());
+        for evaluate in [Block::evaluate_scalar, Block::evaluate] {
+            let mut out = Outputs::new(2);
+            for (drains, expected) in [
+                ([0.05, vds], [&good, &refused]),
+                ([vds, 0.05], [&refused, &good]),
+            ] {
+                evaluate(
+                    &block,
+                    &[drains[0], drains[1], vgs, vgs, 0.0, 0.0, vbs, vbs],
+                    &mut out,
+                );
+                for (i, point) in expected.into_iter().enumerate() {
+                    check_block_lane(&out, i, point, deck);
+                }
+            }
+        }
     }
 }
 
@@ -5975,6 +6005,34 @@ fn the_body_column_in_saturation_is_the_derivative_of_the_oracle_s_charges() {
     }
 }
 
+/// Compare a block lane with the single-device entry point, including
+/// every output field when the device refuses.
+fn check_block_lane(
+    out: &Outputs,
+    lane: usize,
+    single: &Result<OperatingPoint, Unsupported>,
+    what: &str,
+) {
+    match (single, out.point(lane)) {
+        (Ok(want), Ok(got)) => {
+            for &field in Field::ALL {
+                assert_eq!(
+                    field.of(&got).to_bits(),
+                    field.of(want).to_bits(),
+                    "{what}: {field:?}"
+                );
+            }
+        }
+        (Err(want), Err(got)) => {
+            assert_eq!(&got, want, "{what}");
+            for &field in Field::ALL {
+                assert!(out.field(field)[lane].is_nan(), "{what}: {field:?}");
+            }
+        }
+        (_, got) => panic!("{what}: {single:?} against {got:?}"),
+    }
+}
+
 /// The block evaluator (`Block`) on every device of every deck, against
 /// `Dc::evaluate`, which the comparisons above hold to the oracle: the same
 /// bits in every field, and the same refusal. The biases are a fixed pair in
@@ -6007,6 +6065,7 @@ fn the_block_evaluator_equals_the_single_device_evaluation_on_every_deck() {
         let block = Block::new(cards.iter().zip(fets.iter().map(|fet| &fet.instance)));
         let lanes = fets.len();
         let mut out = Outputs::new(lanes);
+        let mut scalar = Outputs::new(lanes);
         for [vds, vgs, vbs] in [[1.8, 0.9, -0.5], [-0.6, 1.2, -1.0]] {
             let mut v = vec![0.0; 4 * lanes];
             for (i, fet) in fets.iter().enumerate() {
@@ -6019,29 +6078,95 @@ fn the_block_evaluator_equals_the_single_device_evaluation_on_every_deck() {
                 v[3 * lanes + i] = sign * vbs;
             }
             block.evaluate(&v, &mut out);
+            block.evaluate_scalar(&v, &mut scalar);
             for (i, (dc, fet)) in cards.iter().zip(&fets).enumerate() {
                 let single = dc.evaluate(&fet.instance, v[i], v[lanes + i], v[3 * lanes + i]);
                 let what = format!("{deck_name}: {} at {vds} {vgs} {vbs}", fet.oracle);
-                match (&single, out.point(i)) {
-                    (Ok(want), Ok(got)) => {
-                        evaluated += 1;
-                        for &field in Field::ALL {
-                            assert_eq!(
-                                field.of(&got).to_bits(),
-                                field.of(want).to_bits(),
-                                "{what}: {field:?}"
-                            );
-                        }
-                    }
-                    (Err(want), Err(got)) => {
-                        refused += 1;
-                        assert_eq!(&got, want, "{what}");
-                    }
-                    (_, got) => panic!("{what}: {single:?} against {got:?}"),
+                for result in [&out, &scalar] {
+                    check_block_lane(result, i, &single, &what);
+                }
+                if single.is_ok() {
+                    evaluated += 1;
+                } else {
+                    refused += 1;
                 }
             }
         }
     }
     println!("block evaluator: {evaluated} points equal, {refused} refused alike");
     assert!(evaluated > 0 || std::env::var_os("CAPSAICIN_BSIM4_DECK").is_some());
+}
+
+/// The two profiled PDK devices at the actual operating points of their
+/// committed DC decks. Both wrappers wire all four ports directly to the
+/// MOSFET. Resolve the port mapping and check that assumption before using
+/// the deck voltages. Every row of each ngspice file gates both paths.
+#[test]
+fn both_block_paths_match_the_pinned_pdk_operating_points() {
+    let mut loaded = Libraries::new();
+    for name in ["pinned_sky130_nfet_01v8.sp", "pinned_gf180mcu_nfet_03v3.sp"] {
+        let path = decks_dir().join(name);
+        let deck = parse(&path);
+        let library = load_library(&deck, name, &mut loaded);
+        if library.is_none() {
+            assert!(!require_pdk(), "{name} requires its pinned PDK");
+            continue;
+        }
+        let devices = resolve_deck(&deck, library, name);
+        let checked = checked_geometries(&deck, &devices);
+        let cards: Vec<_> = devices
+            .iter()
+            .map(|fet| dc_for_device(fet, &checked))
+            .collect();
+        let block = Block::new(cards.iter().zip(devices.iter().map(|fet| &fet.instance)));
+        let lanes = devices.len();
+        assert!(lanes >= 2);
+        let mut volts = vec![0.0; 4 * lanes];
+        for (i, fet) in devices.iter().enumerate() {
+            for (terminal, wire) in fet.series.iter().enumerate() {
+                let wire = wire.as_ref().expect("independent path to a port");
+                assert!(
+                    wire.resistors.is_empty(),
+                    "{name}: {} terminal {terminal}",
+                    fet.oracle
+                );
+                let port = fet
+                    .ports
+                    .iter()
+                    .position(|p| p.eq_ignore_ascii_case(&wire.port))
+                    .unwrap();
+                let node = &fet.nodes[port];
+                volts[terminal * lanes + i] = if node == "0" { 0.0 } else { deck.nodes[node] };
+            }
+        }
+
+        let mut packed = Outputs::new(lanes);
+        let mut scalar = Outputs::new(lanes);
+        block.evaluate(&volts, &mut packed);
+        block.evaluate_scalar(&volts, &mut scalar);
+        for (i, (card, fet)) in cards.iter().zip(&devices).enumerate() {
+            let [d, g, s, b] = std::array::from_fn(|t| volts[t * lanes + i]);
+            let single = card.evaluate(&fet.instance, d - s, g - s, b - s);
+            for out in [&packed, &scalar] {
+                check_block_lane(out, i, &single, &format!("{name}: {}", fet.oracle));
+            }
+        }
+
+        let expected_path = path.with_extension("expected");
+        let text = expected_text(&expected_path);
+        let rtol = tolerance(&expected_path, &text);
+        for (instance, parameter, want) in expected(&text) {
+            let i = devices
+                .iter()
+                .position(|fet| fet.oracle.eq_ignore_ascii_case(&instance))
+                .unwrap();
+            // All points in these two decks are NMOS in forward operation.
+            assert_eq!(devices[i].polarity, Polarity::Nmos);
+            assert!(volts[i] > volts[2 * lanes + i]);
+            for out in [&packed, &scalar] {
+                let (got, floor) = dc_observable(&out.point(i).unwrap(), &parameter, 1.0, false);
+                check(name, &instance, &parameter, got, want, floor, rtol);
+            }
+        }
+    }
 }
