@@ -51,20 +51,8 @@ COMMAND=tools/oracle/psp-device
 ORACLE_HOME=${CAPSAICIN_ORACLE_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/capsaicin/oracle}
 COMPARE=$ROOT/capsaicin-verilog-a-devices/tests/psp_block
 
-die() { printf 'psp-device: %s\n' "$*" >&2; exit 1; }
-log() { printf 'psp-device: %s\n' "$*" >&2; }
-usage() {
-  awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
-}
-
-# lock_value KEY: the value of the KEY= line of the pin file.
-lock_value() {
-  local v
-  v=$(sed -n "s/^$1=//p" "$PIN_FILE") || die "cannot read $PIN_FILE"
-  v=${v%%$'\n'*}
-  [ -n "$v" ] || die "$PIN_FILE has no $1= line"
-  printf '%s\n' "$v"
-}
+# shellcheck source=tools/oracle/device-common.sh
+source "$SELF_DIR/device-common.sh"
 
 # generate SOURCE-ROOT: write the block of the module to standard output,
 # from the checkout at SOURCE-ROOT. Every path is relative to that root, so
@@ -81,27 +69,6 @@ generate() {
       --module "$MODULE" "$PSP_DIR/psp103.va" 2>"$WORK/emit.err" \
       | rustfmt --edition 2021 --config-path "$CRATE/rustfmt.toml"
   )
-}
-
-# outside_repository DIR: DIR as an absolute path with its links resolved,
-# refused when it is the repository or lies inside it. Nothing is created:
-# the part of DIR that exists is resolved and the rest appended.
-outside_repository() {
-  local at=$1 rest='' real
-  case $at in /*) ;; *) at=$PWD/$at ;; esac
-  while [ ! -d "$at" ]; do
-    case ${at##*/} in
-      ..) die "$1 goes up from a directory that does not exist" ;;
-    esac
-    rest=/${at##*/}$rest
-    at=$(dirname "$at")
-  done
-  real=$(cd "$at" && pwd -P)
-  real=${real%/}$rest
-  case $real/ in
-    "$ROOT"/*) die "$1 is inside the repository: set CAPSAICIN_ORACLE_HOME outside it" ;;
-  esac
-  printf '%s\n' "$real"
 }
 
 # statement FILE: the licence statement of the release notes FILE, the lines
@@ -188,11 +155,6 @@ export CAPSAICIN_ORACLE_HOME=$ORACLE_HOME
 # CRATE is set only once this run has created it.
 CRATE=''
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/psp-device.XXXXXX")
-# shellcheck disable=SC2317 # run by the trap
-cleanup() {
-  rm -rf "${WORK:?}"
-  if [ -n "$CRATE" ] && [ "$KEEP" != 1 ]; then rm -rf "${CRATE:?}"; fi
-}
 trap cleanup EXIT
 
 SOURCE=$("$OSDI" --source)
