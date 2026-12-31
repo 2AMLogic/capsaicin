@@ -42,8 +42,16 @@
 
 set -euo pipefail
 
-SCRIPT_PATH=$(realpath "${BASH_SOURCE[0]}")
-SELF_DIR=${SCRIPT_PATH%/*}
+# Locate the shared helpers even through symlinks on systems without realpath.
+script_path=${BASH_SOURCE[0]}
+while [ -L "$script_path" ]; do
+  target=$(readlink "$script_path")
+  case $target in
+    /*) script_path=$target ;;
+    *) script_path=$(dirname "$script_path")/$target ;;
+  esac
+done
+SELF_DIR=$(CDPATH='' cd -P -- "$(dirname "$script_path")" && pwd -P)
 ROOT=$(cd "$SELF_DIR/../.." && pwd -P)
 OSDI=$SELF_DIR/osdi
 PIN_FILE=$SELF_DIR/osdi.lock
