@@ -12,6 +12,9 @@ changed, and why it matters. The format is set out in
   and HV MOSFET wrappers to the inputs of a PSP device, checked against
   ngspice-47 by `tools/oracle/sg13-mos`. The reader now evaluates `.if`
   blocks inside subcircuits (#660).
+- `capsaicin_modelcard::Asap7Corner` reads the 24 ASAP7 r1p7 FinFET
+  cards. The BSIM-CMG oracle check binds each card and compares the four
+  signed terminal currents of both TT RVT devices with ngspice (#675).
 - `capsaicin::bsim4::MosfetBlock` solves DC operating points of circuits
   with BSIM4 devices, with internal nodes for the drain and source
   resistances, and matches ngspice-47 on committed circuit decks. It has no
@@ -111,6 +114,9 @@ changed, and why it matters. The format is set out in
 - `tools/oracle/sg13-passives` checks the generated SG13G2 resistor and
   MOS varactor blocks against pinned ngspice, including resistor
   self-heating, varactor admittance and ramp current (#588).
+- `tools/oracle/sg13-passives` compares the complete SG13G2 varactor with
+  ngspice, including its terminal wiring, leakage, gate admittance and loaded
+  ramp response (#677).
 - `tools/oracle/psp-matrix` records terminal currents, conductances and
   capacitances at 480 PSP operating points. `tools/oracle/psp-device`
   compares the generated block with those measurements (#576).
@@ -206,6 +212,11 @@ changed, and why it matters. The format is set out in
   singular circuit. Transient startup can initialize the node from its
   charge balance. `Block` has a new method, `gmin_only_while_stepping`, false
   by default (#594).
+
+### Removed
+
+- The Verilog-A model API dropped its name lookup for instance multiplier
+  aliases. Callers can check the names in `Model::mfactor_aliases` (#664).
 
 ### Fixed
 

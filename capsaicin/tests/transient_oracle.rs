@@ -15,12 +15,14 @@
 
 use capsaicin::transient::{Method, TranResult, TransientAnalysis};
 use capsaicin_diff::compare::{compare, CompareOptions, Comparison, Tolerance};
-use capsaicin_diff::raw::{self, Data, Plot, Variable};
+use capsaicin_diff::raw::{self, Data, Plot};
 use std::path::{Path, PathBuf};
 
 #[path = "transient/deck.rs"]
 mod transient;
 use transient::deck;
+mod tran_plot;
+use tran_plot::plot;
 
 /// The committed tolerance of each deck: a sample passes when
 /// `|ours - oracle| <= atol + rtol * |oracle|`, in volts or amperes.
@@ -80,33 +82,6 @@ fn run(text: &str, method: Method, breakpoints: bool) -> TranResult {
         .unwrap()
         .run()
         .unwrap()
-}
-
-/// The result as a plot of the form the oracle writes.
-fn plot(result: &TranResult) -> Plot {
-    let variable = |name: &str| Variable {
-        name: name.to_owned(),
-        kind: String::new(),
-        extra: Vec::new(),
-    };
-    let n = result.names().len();
-    let points = result.times().len();
-    let mut variables = vec![variable("time")];
-    let mut columns = vec![result.times().to_vec()];
-    for (k, name) in result.names().iter().enumerate() {
-        variables.push(variable(name));
-        columns.push((0..points).map(|p| result.values()[p * n + k]).collect());
-    }
-    Plot {
-        title: String::new(),
-        date: None,
-        command: None,
-        plot_name: None,
-        flags: vec!["real".to_owned()],
-        n_points: points,
-        variables,
-        data: Data::Real(columns),
-    }
 }
 
 /// Compares `actual` with the oracle's `name.raw` on every vector the

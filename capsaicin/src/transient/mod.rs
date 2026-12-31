@@ -1241,7 +1241,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         } else if predicted {
             self.error(coefficients.error_factor, h)
         } else {
-            match self.halving_error(t_new, &coefficients)? {
+            match self.halving_error(t_new)? {
                 StepCheck::Estimate(error) => error,
                 StepCheck::NewtonFailure(reason) => {
                     return self.reject(t, proposal, h, 0.0, Failure::Newton(reason));
@@ -1279,9 +1279,10 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 self.predict_restart_currents()?;
             } else {
                 self.predict_restart_currents_blocks()?;
-                // The commit reads the capacitor companions of the step.
-                self.load(t_new, &coefficients, StepStart::Accepted);
             }
+            // The half steps and the restart predictor leave companions of
+            // their own, and the commit reads those of the whole step.
+            self.load_capacitor_companions(&coefficients, StepStart::Accepted);
         }
         self.before_jump = None;
         // Nothing of the step is published until the jump is solved too.
@@ -1536,9 +1537,10 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// from those and the sources, and a jump that an inconsistent initial
     /// state forces on them does not shrink with the step.
     ///
-    /// Leaves the whole step in `solved` and the history as it was. When
+    /// Leaves the whole step in `solved` and the history as it was, but not
+    /// its system: an accepted step reloads its capacitor companions. When
     /// no time lies between the endpoints there is no correction to weigh.
-    fn halving_error(&mut self, t_new: f64, whole: &Coefficients) -> Result<StepCheck, TranError> {
+    fn halving_error(&mut self, t_new: f64) -> Result<StepCheck, TranError> {
         let t = self.state.time;
         let middle = t + 0.5 * (t_new - t);
         if middle <= t || middle >= t_new {
@@ -1565,7 +1567,6 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             swap(&mut group.whole_trial, &mut group.trial);
         }
         self.solved.copy_from_slice(&self.predicted);
-        self.load(t_new, whole, StepStart::Accepted);
         Ok(checked)
     }
 
@@ -1876,32 +1877,16 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
     /// `t_new`. Allocates nothing.
     fn load(&mut self, t_new: f64, c: &Coefficients, start: StepStart) {
         self.load_sources(t_new);
+        self.load_capacitor_companions(c, start);
         // A circuit with blocks solves for the Newton update from absolute
         // voltages: the update is the increment.
         let increments = self.groups.is_empty() && self.uses_voltage_increments();
         let a = self.assembly;
         let s = &self.state;
-        let (x, capacitor_voltage) = match start {
-            StepStart::Accepted => (&s.x, &s.capacitor_voltage),
-            StepStart::Startup | StepStart::Staged => {
-                (&self.staged_x, &self.staged_capacitor_voltage)
-            }
+        let x = match start {
+            StepStart::Accepted => &s.x,
+            StepStart::Startup | StepStart::Staged => &self.staged_x,
         };
-        for k in 0..self.admittance.len() {
-            let farads = a.capacitors.farads[k];
-            self.admittance[k] = c.a0 * farads;
-            let voltage = if !self.groups.is_empty() {
-                let slot = a.capacitors.current[k];
-                difference(&self.solved, (slot.p, slot.m)) - capacitor_voltage[k]
-            } else if increments {
-                0.0
-            } else {
-                -capacitor_voltage[k]
-            };
-            self.capacitor_source[k] = self.admittance[k] * voltage
-                - c.a2 * farads * s.capacitor_delta[k]
-                - c.kappa * s.capacitor_current[k];
-        }
         for k in 0..self.inductor_impedance.len() {
             let henries = a.inductors.henries[k];
             let branch = a.inductors.slots[k].branch.rhs as usize;
@@ -1999,6 +1984,34 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         }
     }
 
+    /// The admittance and equivalent source of each capacitor's companion
+    /// model for a step with `c`. With blocks the source is the current at
+    /// the iterate in `solved`.
+    fn load_capacitor_companions(&mut self, c: &Coefficients, start: StepStart) {
+        let increments = self.groups.is_empty() && self.uses_voltage_increments();
+        let a = self.assembly;
+        let s = &self.state;
+        let capacitor_voltage = match start {
+            StepStart::Accepted => &s.capacitor_voltage,
+            StepStart::Startup | StepStart::Staged => &self.staged_capacitor_voltage,
+        };
+        for k in 0..self.admittance.len() {
+            let farads = a.capacitors.farads[k];
+            self.admittance[k] = c.a0 * farads;
+            let voltage = if !self.groups.is_empty() {
+                let slot = a.capacitors.current[k];
+                difference(&self.solved, (slot.p, slot.m)) - capacitor_voltage[k]
+            } else if increments {
+                0.0
+            } else {
+                -capacitor_voltage[k]
+            };
+            self.capacitor_source[k] = self.admittance[k] * voltage
+                - c.a2 * farads * s.capacitor_delta[k]
+                - c.kappa * s.capacitor_current[k];
+        }
+    }
+
     /// The value of every independent source at `t`: its waveform's, or
     /// its DC value when it has none.
     fn load_sources(&mut self, t: f64) {
@@ -2075,27 +2088,50 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         if self.solved.is_empty() {
             return Ok(());
         }
-        let values = self.matrix.values();
-        let rhs = self.matrix.rhs_values();
-        // Check before factorization so a NaN cannot look singular.
-        check_finite(values, time)?;
-        check_finite(rhs, time)?;
-        let symbolic = &self.symbolic;
-        let factors = match &mut self.numeric {
-            Some(factors) => {
-                if S::refactor(symbolic, factors, values).is_err() || S::needs_new_pivots(factors) {
-                    if let Err(error) = S::repivot(symbolic, factors, values) {
-                        self.numeric = None;
-                        return Err(factor_error(error, time));
-                    }
-                }
-                factors
-            }
-            empty => empty.insert(S::factor(symbolic, values).map_err(|e| factor_error(e, time))?),
-        };
-        S::solve(factors, rhs, &mut self.solved);
-        check_finite(&self.solved, time)
+        solve_sparse::<S>(
+            &self.symbolic,
+            &mut self.numeric,
+            self.matrix.values(),
+            self.matrix.rhs_values(),
+            &mut self.solved,
+        )
+        .map_err(|error| match error {
+            SparseSolveError::NotFinite => TranError::NotFinite { time },
+            SparseSolveError::Factor(error) => factor_error(error, time),
+        })
     }
+}
+
+enum SparseSolveError {
+    NotFinite,
+    Factor(FactorizeError),
+}
+
+/// Solves a newly stamped system, reusing its factors while the pivots hold.
+fn solve_sparse<S: SparseLu<Value = f64>>(
+    symbolic: &S::Symbolic,
+    numeric: &mut Option<S::Numeric>,
+    values: &[f64],
+    rhs: &[f64],
+    out: &mut [f64],
+) -> Result<(), SparseSolveError> {
+    // Check before factorization so a NaN cannot look singular.
+    check_finite(values, SparseSolveError::NotFinite)?;
+    check_finite(rhs, SparseSolveError::NotFinite)?;
+    let factors = match numeric {
+        Some(factors) => {
+            if S::refactor(symbolic, factors, values).is_err() || S::needs_new_pivots(factors) {
+                if let Err(error) = S::repivot(symbolic, factors, values) {
+                    *numeric = None;
+                    return Err(SparseSolveError::Factor(error));
+                }
+            }
+            factors
+        }
+        empty => empty.insert(S::factor(symbolic, values).map_err(SparseSolveError::Factor)?),
+    };
+    S::solve(factors, rhs, out);
+    check_finite(out, SparseSolveError::NotFinite)
 }
 
 fn factor_error(error: FactorizeError, time: f64) -> TranError {
@@ -2105,11 +2141,11 @@ fn factor_error(error: FactorizeError, time: f64) -> TranError {
     }
 }
 
-fn check_finite(values: &[f64], time: f64) -> Result<(), TranError> {
+fn check_finite<E>(values: &[f64], error: E) -> Result<(), E> {
     if values.iter().all(|v| v.is_finite()) {
         Ok(())
     } else {
-        Err(TranError::NotFinite { time })
+        Err(error)
     }
 }
 
@@ -2162,7 +2198,7 @@ impl<S: SparseLu<Value = f64>> Clamped<S> {
         let numeric = if dimension == 0 {
             None
         } else {
-            check_finite(&values, time)?;
+            check_finite(&values, TranError::NotFinite { time })?;
             Some(S::factor(&symbolic, &values).map_err(|e| factor_error(e, time))?)
         };
         let mut clamped = Self {
@@ -2181,9 +2217,9 @@ impl<S: SparseLu<Value = f64>> Clamped<S> {
         let Some(factors) = &mut self.numeric else {
             return Ok(());
         };
-        check_finite(&self.rhs, time)?;
+        check_finite(&self.rhs, TranError::NotFinite { time })?;
         S::solve(factors, &self.rhs, &mut self.out);
-        check_finite(&self.out, time)
+        check_finite(&self.out, TranError::NotFinite { time })
     }
 }
 

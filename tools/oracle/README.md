@@ -376,7 +376,7 @@ run the same command as the x86-64 oracle CI job. It needs Python 3.9 or newer,
 Cargo and the oracle build prerequisites.
 
 ```sh
-tools/oracle/bsimcmg-device --check
+tools/oracle/bsimcmg-device --check --asap7
 ```
 
 Both the default run and `--check` emit the block, build a fresh crate under
@@ -394,6 +394,13 @@ the 4 × 4 external admittance at DC and four positive frequencies, and the
 gate voltage, drain voltage and gate current in time. See the
 [DC setup and source pins](../../docs/verilog-a.md#the-bsim-cmg-dc-block)
 and [charge, AC and switching measurements](../../docs/verilog-a.md#bsim-cmg-charge-ac-and-switching).
+
+### ASAP7 r1p7 model cards
+
+With `--asap7` the same command verifies the original and adapted TT, FF and
+SS files, binds all 24 cards and compares both TT RVT devices with ngspice.
+The model guide records the pins, instance geometry, tolerances and measured
+differences for each terminal. [ASAP7 r1p7 model cards](../../docs/verilog-a.md#asap7-r1p7-model-cards)
 
 ## The MoM capacitor blocks
 
@@ -443,6 +450,13 @@ check current, differential conductance and temperature rise. The MOSVAR
 decks check DC source currents, complex admittance, capacitance and a
 Gear-2 voltage ramp in each direction. Both blocks also undergo a bitwise comparison of a
 mixed multi-instance evaluation with its singleton evaluations.
+
+The same command resolves the complete `sg13_hv_svaricap` at two geometries
+and checks its wiring, effective parameters and well resistance against
+ngspice. It compares DC leakage, complex gate admittance, and the loaded
+gate voltage and current during a ramp. With `--keep`, each `probe_*`
+directory contains both expansions and the measured resistance.
+[Wrapper decks, tolerances and omission checks](../../docs/verilog-a.md#the-complete-sg13g2-varactor).
 
 | Measurement on 2026-12-29 | Host | Simulation threads | ngspice | openvaf-r |
 |---|---|---:|---:|---|
