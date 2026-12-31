@@ -6,6 +6,7 @@
 //! initial guess to convergence, limiters and dense solver included,
 //! without allocating.
 
+use capsaicin::bsim4::{Dc, Instance, MosfetBlock, Params, Polarity};
 use capsaicin::mna::Circuit;
 use capsaicin::newton::{OperatingPoint, Options};
 
@@ -83,6 +84,51 @@ fn a_source_stepping_solve_allocates_nothing() {
 
     // Every step of the ramp scales the independent sources before it
     // stamps them.
+    let (result, count) = counted(|| op.source_stepping());
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(count, 0, "the solve allocated {count} times");
+}
+
+/// The BSIM4 block writes its batched evaluation straight into the loop's
+/// buffers: a pair of lanes and an odd one, internal nodes, a p-channel
+/// card and a substrate current.
+#[test]
+fn a_bsim4_solve_allocates_nothing() {
+    let card = |polarity, extra: &[(&str, f64)]| {
+        let mut params = Params::with_polarity(polarity);
+        for &(name, value) in [("toxe", 4e-9)].iter().chain(extra) {
+            assert!(params.set(name, value), "{name}");
+        }
+        Dc::new(params, polarity, 27.0)
+    };
+    let n = card(
+        Polarity::Nmos,
+        &[("rsh", 100.0), ("alpha0", 1e-6), ("beta0", 10.0)],
+    );
+    let p = card(Polarity::Pmos, &[("rdsmod", 1.0), ("rsw", 200.0)]);
+    let instance = Instance {
+        nrd: 2.0,
+        ..Instance::default()
+    };
+    let block = MosfetBlock::new([(&n, &instance), (&p, &instance), (&n, &instance)]).unwrap();
+
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("vdd", "vdd", "0", 1.8)
+        .voltage_source("vg", "g", "0", 0.9)
+        .resistor("r1", "vdd", "a", 1e4)
+        .resistor("r2", "b", "0", 1e4)
+        .nonlinear("m1", block.connections(0, ["a", "g", "0", "0"], "m1"))
+        .nonlinear("m2", block.connections(1, ["b", "g", "vdd", "vdd"], "m2"))
+        .nonlinear("m3", block.connections(2, ["vdd", "g", "a", "0"], "m3"));
+    let assembly = circuit.assemble().unwrap();
+    let instances = ["m1", "m2", "m3"].map(|name| assembly.nonlinear.find(name).unwrap());
+    let mut op = OperatingPoint::new(&assembly, &Options::default());
+    op.block(&block, &instances).unwrap();
+
+    // The first solve reads the block's charges once, for its time
+    // integrals; what follows is the iteration alone.
+    op.iterate(1e-12, 1.0).unwrap();
     let (result, count) = counted(|| op.source_stepping());
     assert!(result.is_ok(), "{result:?}");
     assert_eq!(count, 0, "the solve allocated {count} times");

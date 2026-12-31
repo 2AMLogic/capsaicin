@@ -90,11 +90,12 @@ oracle, no unmeasured performance claims, and measure before optimizing.
 
 - **Deck-to-raw command (#437).** Run the analyses named by the deck and
   write the results to an ngspice-readable raw file.
-- **BSIM4 circuit integration (#123, #124).** Drive the block evaluator
-  through the existing Newton loop and check it against a committed deck
-  and tolerance. Then compare an inverter, ring oscillator and two-stage
-  op-amp on both PDKs at the operating point and, where applicable, in
-  transient.
+- **BSIM4 circuits (#124).** The block evaluator runs in the Newton loop
+  for DC operating points
+  ([the BSIM4 block](docs/newton.md#the-bsim4-block)). Compare an inverter,
+  ring oscillator and two-stage op-amp on both PDKs at the operating point
+  and, where applicable, in transient, which also needs the block to stamp
+  its charges.
 
 ## Later
 
@@ -118,10 +119,9 @@ oracle, no unmeasured performance claims, and measure before optimizing.
 ## Blocked and waiting
 
 - The deck-to-raw command (#437) needs the linear deck analysis in #434.
-- The BSIM4 Newton integration (#123) needs the evaluator in #122. The
-  first BSIM4 circuits (#124) need both. The remaining sky130 port and
-  circuit comparisons (#607), including the 19 RF cells with measured
-  intrinsic charges, need #123 to solve the internal node voltages.
+- The remaining sky130 port and circuit comparisons (#607), including the
+  19 RF cells with measured intrinsic charges, need the internal node
+  voltages solved in a circuit.
 - In-process sweeps (#20, phase 2) depend on the linear core and BSIM4
   circuit support.
 - The analog co-simulation adapter (#316) awaits a crates.io release of

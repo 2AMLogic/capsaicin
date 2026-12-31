@@ -1761,6 +1761,57 @@ impl Dc {
         )
     }
 
+    /// Whether the card and instance put a resistance, and so an internal
+    /// node, at the drain and at the source.
+    pub(super) fn resistive_terminals(&self, inst: &Instance) -> [bool; 2] {
+        let [source, drain] = self.diffusion_resistances(inst);
+        [drain, source].map(|r| self.params.rdsmod == 1 || r > 0.0)
+    }
+
+    /// [`Dc::series_resistances`] on a card [`Dc::for_current`] has already
+    /// scaled to `inst`.
+    pub(super) fn scaled_series_resistances(
+        &self,
+        inst: &Instance,
+        gate: f64,
+        body: f64,
+        nodes: [f64; 2],
+    ) -> Result<[f64; 2], Unsupported> {
+        let sign = self.sign();
+        self.check_contact_body(sign * (body - nodes[0]))?;
+        self.terminal_resistances(
+            self.resistance_width(inst)?,
+            [sign * gate, sign * body],
+            nodes.map(|v| sign * v),
+            self.diffusion_resistances(inst),
+            inst.m,
+        )
+    }
+
+    /// The derivatives of [`Dc::substrate_conductances`] at solved intrinsic
+    /// biases, on a card already scaled to `inst`.
+    pub(super) fn scaled_substrate_conductances(
+        &self,
+        inst: &Instance,
+        at: Intrinsic,
+    ) -> Result<[f64; 3], Unsupported> {
+        let (d, g, b) = forward_biases(at.vds, at.vgs, at.vbs);
+        let op = self.core_n::<false>(inst, d.into(), g.into(), b.into(), None)?;
+        let mut slopes = [0.0; 3];
+        for (k, slope) in slopes.iter_mut().enumerate() {
+            let seed = |i, v| Tangent::<true>::new(v, f64::from(i == k));
+            let local = self.core_n(inst, seed(0, d), seed(1, g), seed(2, b), Some(&op))?;
+            *slope = inst.m * local.isub_slope;
+        }
+        if at.vds < 0.0 {
+            slopes[0] = -slopes.iter().sum::<f64>();
+        }
+        if slopes.iter().any(|s| !s.is_finite()) {
+            return Err(Unsupported("a non-finite substrate conductance"));
+        }
+        Ok(slopes)
+    }
+
     /// Solve the intrinsic biases behind the source and drain resistances
     /// at the terminal biases `vds`, `vgs`, `vbs` of the equivalent
     /// n-channel device. These are the diffusion resistances, in series with
@@ -2414,21 +2465,7 @@ impl Dc {
     ) -> Result<[f64; 3], Unsupported> {
         let dc = self.for_current(inst)?;
         let at = dc.intrinsic_biases(inst, vds, vgs, vbs)?;
-        let (d, g, b) = forward_biases(at.vds, at.vgs, at.vbs);
-        let op = dc.core_n::<false>(inst, d.into(), g.into(), b.into(), None)?;
-        let mut slopes = [0.0; 3];
-        for (k, slope) in slopes.iter_mut().enumerate() {
-            let seed = |i, v| Tangent::<true>::new(v, f64::from(i == k));
-            let local = dc.core_n(inst, seed(0, d), seed(1, g), seed(2, b), Some(&op))?;
-            *slope = inst.m * local.isub_slope;
-        }
-        if at.vds < 0.0 {
-            slopes[0] = -slopes.iter().sum::<f64>();
-        }
-        if slopes.iter().any(|s| !s.is_finite()) {
-            return Err(Unsupported("a non-finite substrate conductance"));
-        }
-        Ok(slopes)
+        dc.scaled_substrate_conductances(inst, at)
     }
 
     /// The two small-signal elements of the gate network of `rgatemod = 3`

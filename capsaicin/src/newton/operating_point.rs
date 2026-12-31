@@ -405,6 +405,8 @@ struct Group<'a> {
     /// The time integrals among those currents, as their index in
     /// `absolute` and the tolerance on the integrand.
     integrals: Vec<(usize, f64)>,
+    /// Whether `integrals` has been sampled, which may have found none.
+    sampled: bool,
 
     /// The rounding allowance of each predicted current.
     rounding: Vec<f64>,
@@ -636,6 +638,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                 })
                 .collect(),
             integrals: Vec::new(),
+            sampled: false,
             rounding: vec![0.0; lanes * block.terminals()],
             output: Linearized::new(block.terminals(), lanes),
         });
@@ -677,7 +680,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
             // The tolerances of the time integrals are sampled at the start
             // of the analysis (LRM 4.5.14), which the charge evaluation
             // states, and kept by the gmin and source steps.
-            if group.integrals.is_empty() && group.placed.block.has_charge() {
+            if !group.sampled && group.placed.block.has_charge() {
                 let (terminals, lanes) = (group.placed.terminals, group.placed.lanes);
                 let mut charges = Charges::new(terminals, lanes);
                 (group.placed.block).evaluate_charge(&group.expansion, &mut charges);
@@ -697,6 +700,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
                     }
                 }
                 group.integrals = integrals;
+                group.sampled = true;
             }
         }
         let mut check_currents = false;
@@ -972,6 +976,7 @@ impl<'a, S: LinearSolver> OperatingPoint<'a, S> {
     fn forget_tolerances(&mut self) {
         for group in &mut self.groups {
             group.integrals.clear();
+            group.sampled = false;
         }
     }
 

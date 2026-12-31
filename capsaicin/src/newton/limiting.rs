@@ -153,8 +153,11 @@ pub(crate) fn apply_limiters(
                 let voltage = limiter.limit(lane, new, old);
                 if voltage != new {
                     let request = present_negative + voltage;
+                    // The furthest request in the direction the set
+                    // limits: the lowest, or the highest at a sign of -1.
                     lowest = if changed {
-                        lowest.min(request)
+                        let sign = limiter.sign(lane);
+                        sign * (sign * lowest).min(sign * request)
                     } else {
                         request
                     };
