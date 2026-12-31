@@ -34,8 +34,8 @@ changed, and why it matters. The format is set out in
 - The same four-port comparison covers sky130's `nfet_20v0`,
   `nfet_20v0_nvt` and `pfet_20v0`, with their bias-dependent drift resistor
   and parasitic diodes, at every catalogue corner, temperature and bias
-  but two: the zero-bias tuples of `nfet_20v0` at `leak` and `wafer`,
-  −40 °C, sit on a C-V jump and stay open (#121).
+  including the zero-bias tuples of `nfet_20v0`, which sit on a C-V jump
+  (#121).
 - Callers can stamp BSIM4 source and drain contacts using
   `Dc::series_resistances` and evaluate the device at the internal nodes
   with `Dc::with_resistances_outside`. The four-port capacitance comparison
@@ -47,6 +47,10 @@ changed, and why it matters. The format is set out in
 - `Dc::gate_network` evaluates the gate electrode and channel-reflected
   resistances of `rgatemod = 3`, and the sky130 RF FETs' four-port admittance
   is compared with ngspice-47 (#121).
+- The port admittance comparison with ngspice-47 covers all 30 single-MOSFET
+  sky130 RF cores and the 171 RF cells that wire FET wrappers directly to
+  their ports. RF cells with internal nodes are not covered: their intrinsic
+  comparison is open (#121) and their port comparison is deferred (#607).
 - The BSIM4 intrinsic and four-port capacitances are compared with ngspice-47
   on conducting sky130 and gf180mcu wrappers at further widths, lengths and
   finger counts, forward and reverse (#121).

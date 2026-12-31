@@ -233,9 +233,10 @@ impl Drift {
     }
 }
 
-/// The current from anode to cathode, the conductance and the capacitance a
-/// diode shows with `across` between its pins, behind its series resistance.
-fn diode_at(block: &diode::DiodeBlock, across: f64) -> (f64, f64, f64) {
+/// A diode with `across` between its pins: the current from anode to cathode,
+/// the conductance and the capacitance of its junction, and the conductance
+/// of the series resistance in front of them.
+fn diode_at(block: &diode::DiodeBlock, across: f64) -> (f64, f64, f64, f64) {
     // Terminals: anode, cathode and the node behind the series resistance,
     // which every card here has.
     let mut internal = across;
@@ -252,16 +253,18 @@ fn diode_at(block: &diode::DiodeBlock, across: f64) -> (f64, f64, f64) {
             let junction = out.conductance(2, 2, 0) - series;
             let mut charges = Charges::new(3, 1);
             block.evaluate_charge(&[across, 0.0, internal], &mut charges);
-            // Y = (g + jwc) / (1 + rs (g + jwc)), at w c rs << 1.
-            let divider = 1.0 + junction / series;
-            return (
-                current,
-                junction / divider,
-                charges.capacitance(2, 2, 0) / (divider * divider),
-            );
+            return (current, junction, charges.capacitance(2, 2, 0), series);
         }
     }
     panic!("the diode's internal node did not settle at {across} V");
+}
+
+/// The conductance and the capacitance at `omega` of a junction behind a
+/// series conductance: the parts of `y / (1 + y / series)`, `y = g + jwc`.
+fn behind_series(g: f64, c: f64, series: f64, omega: f64) -> (f64, f64) {
+    let (real, imaginary) = (1.0 + g / series, omega * c / series);
+    let norm = real * real + imaginary * imaginary;
+    ((g * real + omega * c * imaginary) / norm, c / norm)
 }
 
 impl Network {
@@ -287,7 +290,7 @@ impl Network {
             }
         }
         for (node, block) in drift.into_iter().flat_map(|d| &d.diodes) {
-            let (current, _, _) = diode_at(block, self.sign * (v[B] - v[*node]));
+            let (current, ..) = diode_at(block, self.sign * (v[B] - v[*node]));
             // The anode is the body on the n-channel cards.
             flow(*node, B, -self.sign * current);
         }
@@ -389,7 +392,7 @@ impl Network {
 
     /// Stamp the bias dependence of the external resistances, and the drift
     /// resistor and the diodes, linearized at `v`.
-    pub(super) fn stamp_drift(&self, g: &mut Admittance, c: &mut Admittance) {
+    pub(super) fn stamp_drift(&self, g: &mut Admittance, c: &mut Admittance, omega: f64) {
         // External resistances that read the gate or the body carry their
         // dependence into the matrix, as the drift resistor does.
         if self.external.is_some() {
@@ -424,8 +427,9 @@ impl Network {
             g[D1][k] -= slope;
         }
         for (node, block) in &drift.diodes {
-            let (_, conductance, capacitance) =
+            let (_, junction, capacitance, series) =
                 diode_at(block, self.sign * (self.v[B] - self.v[*node]));
+            let (conductance, capacitance) = behind_series(junction, capacitance, series, omega);
             between(g, *node, B, conductance);
             between(c, *node, B, capacitance);
         }

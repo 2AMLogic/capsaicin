@@ -59,7 +59,10 @@ oracle, no unmeasured performance claims, and measure before optimizing.
   The comparison of drain current and conductances with the oracle on both
   PDKs' cards (#120) is complete, with the exceptions that page lists.
   The charge and capacitance comparison (#121) covers all 80,145 catalogue
-  tuples. Port comparisons of directly connected sky130 RF cells remain open.
+  tuples, the 30 single-MOSFET sky130 RF cores and the 171 RF cells wired
+  directly to their ports. For RF cells with internal nodes, the intrinsic
+  comparison is still open (#121) and the port comparison waits for a circuit
+  solve (#607).
 - **Sweep engine (#20), phase 1 done.** The job model
   ([`docs/sweeps.md`](docs/sweeps.md)), Monte Carlo semantics and sampling
   ([`docs/monte-carlo.md`](docs/monte-carlo.md)), and the benchmark protocol
@@ -97,17 +100,13 @@ model.
   phase 1 completes; none is filed yet apart from #316 (below).
 - **The rest of BSIM4 phase 2** (#16), in the epic's order after #120. Each
   step is done when its comparison with the oracle is committed and passes:
-  1. Charge and capacitance models and gate currents (#121). The RF AC
-     decks sample nine single-MOSFET subcircuits. The next comparison is
-     the port matrix of a cell made of several wrappers, each wired to the
-     cell ports. [RF coverage and pending cases](docs/bsim4.md#the-rf-wrappers-at-their-ports).
-  2. The struct-of-arrays block evaluator (#122): a committed profile
+  1. The struct-of-arrays block evaluator (#122): a committed profile
      before any SIMD work, and the SIMD and scalar paths bit-compared.
-  3. Newton integration (#123): the loop with device limiting, gmin and
+  2. Newton integration (#123): the loop with device limiting, gmin and
      source stepping is on `main` (PR #125, PR #141). Still open is a BSIM4
      block on the production evaluator of #122, driven by that loop and
      held to the oracle by a committed deck and tolerance.
-  4. First circuits (#124): an inverter, a ring oscillator and a two-stage
+  3. First circuits (#124): an inverter, a ring oscillator and a two-stage
      op-amp on both PDKs, matching ngspice at the operating point and,
      where it applies, in transient, which takes the analyses of the
      linear core as well.
@@ -138,8 +137,8 @@ model.
 ## Blocked and waiting
 
 - **Linear core phase 2** waits on phase 1, which is #15 and PR #82.
-- **BSIM4 phase 2** waits in the order above: #122 on #120 and #121, the
-  BSIM4 block of #123 on #120 to #122, and #124 on #120 to #123 and on
+- **BSIM4 phase 2** waits in the order above: the BSIM4 block of #123 on
+  #122, and #124 on #122 and #123 and on
   the operating point and transient analysis of the linear core.
 - **Sweep engine phase 2** is blocked by the linear core and BSIM4 (#20;
   the review confirms the gate on #16).

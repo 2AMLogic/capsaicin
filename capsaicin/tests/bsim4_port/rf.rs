@@ -6,7 +6,7 @@
 use super::*;
 
 /// Cell, sign and call, `CELLS` of `update_rf.py`.
-const CELLS: [(&str, f64, &str); 10] = [
+pub(super) const CELLS: [(&str, f64, &str); 31] = [
     (
         "sky130_fd_pr__rf_nfet_01v8_bM02",
         1.0,
@@ -57,14 +57,103 @@ const CELLS: [(&str, f64, &str); 10] = [
         1.0,
         "w=1.65 l=0.15 m=2",
     ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_bM02W3p00",
+        1.0,
+        "ad=0.421 pd=3.29 as=0.843 ps=6.58 l=0.15 m=2 nrd=40.44 nrs=20.22",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_bM02W5p00",
+        1.0,
+        "ad=0.707 pd=5.33 as=1.414 ps=10.66 l=0.15 m=2 nrd=24.27 nrs=12.13",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_bM04W3p00",
+        1.0,
+        "ad=0.421 pd=3.29 as=0.632 ps=4.94 l=0.15 m=4 nrd=40.44 nrs=26.96",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_bM04W5p00",
+        1.0,
+        "ad=0.707 pd=5.33 as=1.061 ps=8.00 l=0.15 m=4 nrd=24.27 nrs=16.18",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_lvt_bM02W3p00",
+        1.0,
+        "w=3.00 l=0.15 m=2",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_lvt_bM02W5p00",
+        1.0,
+        "l=0.15 m=2",
+    ),
+    ("sky130_fd_pr__rf_nfet_01v8_lvt_bM02W5p00L0p18", 1.0, "m=2"),
+    ("sky130_fd_pr__rf_nfet_01v8_lvt_bM02W5p00L0p25", 1.0, "m=2"),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_lvt_bM04W3p00",
+        1.0,
+        "w=3.00 l=0.15 m=4",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_01v8_lvt_bM04W5p00",
+        1.0,
+        "l=0.15 m=4",
+    ),
+    ("sky130_fd_pr__rf_nfet_01v8_lvt_bM04W5p00L0p18", 1.0, "m=4"),
+    ("sky130_fd_pr__rf_nfet_01v8_lvt_bM04W5p00L0p25", 1.0, "m=4"),
+    (
+        "sky130_fd_pr__rf_nfet_g5v0d10v5_bM02W5p00",
+        1.0,
+        "ad=0.707 pd=5.33 as=1.414 ps=10.66 l=0.50 m=2 nrd=24.267 nrs=12.133",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_g5v0d10v5_bM04W5p00",
+        1.0,
+        "ad=0.707 pd=5.33 as=1.06 ps=7.995 l=0.50 m=4 nrd=24.267 nrs=16.178",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_g5v0d10v5_bM04W7p00",
+        1.0,
+        "ad=0.993 pd=7.37 as=1.49 ps=11.055 l=0.50 m=4 nrd=17.33 nrs=11.56",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_g5v0d10v5_bM10W5p00",
+        1.0,
+        "ad=0.707 pd=5.33 as=0.85 ps=6.396 l=0.50 m=10 nrd=24.27 nrs=20.22",
+    ),
+    (
+        "sky130_fd_pr__rf_nfet_g5v0d10v5_bM10W7p00",
+        1.0,
+        "ad=0.993 pd=7.37 as=1.19 ps=8.844 l=0.50 m=10 nrd=17.33 nrs=14.44",
+    ),
+    (
+        "sky130_fd_pr__rf_pfet_01v8_bM02W3p00",
+        -1.0,
+        "ad=0.421 pd=3.29 as=0.843 ps=6.58 l=0.15 m=2 nrd=133.33 nrs=66.67",
+    ),
+    (
+        "sky130_fd_pr__rf_pfet_01v8_bM02W5p00",
+        -1.0,
+        "ad=0.707 pd=5.33 as=1.414 ps=10.66 l=0.15 m=2 nrd=80.00 nrs=40.00",
+    ),
+    (
+        "sky130_fd_pr__rf_pfet_01v8_bM04W3p00",
+        -1.0,
+        "ad=0.421 pd=3.29 as=0.632 ps=4.94 l=0.15 m=4 nrd=133.33 nrs=88.89",
+    ),
+    (
+        "sky130_fd_pr__rf_pfet_01v8_bM04W5p00",
+        -1.0,
+        "ad=0.707 pd=5.33 as=1.061 ps=8.00 l=0.15 m=4 nrd=80.00 nrs=53.33",
+    ),
 ];
 /// The frequencies of the AC reference and the suffix of their observables.
-const FREQUENCIES: [(&str, f64); 2] = [("", 1e6), ("_hf", 1e9)];
+pub(super) const FREQUENCIES: [(&str, f64); 2] = [("", 1e6), ("_hf", 1e9)];
 /// The conductance floor of `docs/models.md`.
-const CONDUCTANCE_FLOOR: f64 = 1e-14;
+pub(super) const CONDUCTANCE_FLOOR: f64 = 1e-14;
 /// The port entries, by device number, that miss the raw AC response and are
 /// held to the adjusted reference (`docs/bsim4.md`).
-const EXCEPTIONS: [(usize, &str); 7] = [
+const EXCEPTIONS: [(usize, &str); 21] = [
     (4, "ggb_hf"),
     (11, "ggd_hf"),
     (18, "ggb_hf"),
@@ -72,11 +161,25 @@ const EXCEPTIONS: [(usize, &str); 7] = [
     (32, "ggd_hf"),
     (44, "ggd_hf"),
     (59, "ggd_hf"),
+    (74, "ggb_hf"),
+    (102, "cdb"),
+    (102, "cdb_hf"),
+    (109, "cdb"),
+    (109, "cdb_hf"),
+    (130, "cdb"),
+    (130, "cdb_hf"),
+    (137, "cdb"),
+    (137, "cdb_hf"),
+    (144, "cdb"),
+    (144, "cdb_hf"),
+    (151, "cdb"),
+    (151, "cdb_hf"),
+    (158, "ggb_hf"),
 ];
 /// The number of the other entries that miss with no gate network, and with
 /// every node of the substrate network at the body port.
-const GATE_NEEDED: usize = 1636;
-const BODY_NEEDED: usize = 1786;
+const GATE_NEEDED: usize = 5353;
+const BODY_NEEDED: usize = 5407;
 
 fn points() -> impl Iterator<Item = (usize, (&'static str, f64, &'static str), [f64; 3])> {
     CELLS
@@ -141,9 +244,31 @@ fn charge_deck() -> Vec<String> {
     lines
 }
 
+/// Every observable of the five copies of each numbered device of a charge
+/// deck.
+pub(super) fn charge_keys(devices: impl Iterator<Item = usize>) -> Vec<(String, String)> {
+    let mut keys = Vec::new();
+    for n in devices {
+        for suffix in ["l", "m", "h", "j", "k"] {
+            let device = format!("x{n}{suffix}");
+            for kind in ["qd", "qg", "qs", "qb", "vds", "vgs", "vbs"] {
+                keys.push((device.clone(), kind.to_string()));
+            }
+            if suffix == "m" {
+                for i in ["d", "g", "b", "s"] {
+                    for j in ["d", "g", "b"] {
+                        keys.push((device.clone(), format!("c{i}{j}")));
+                    }
+                }
+            }
+        }
+    }
+    keys
+}
+
 /// The entries of the three port matrices: capacitance at each frequency and
 /// conductance at the second.
-fn port_names() -> Vec<(usize, usize, usize, String)> {
+pub(super) fn port_names() -> Vec<(usize, usize, usize, String)> {
     let mut names = Vec::new();
     for (which, (suffix, _)) in FREQUENCIES.into_iter().enumerate() {
         for (i, row) in ["d", "g", "s", "b"].into_iter().enumerate() {
@@ -160,7 +285,7 @@ fn port_names() -> Vec<(usize, usize, usize, String)> {
 
 /// Whether a port entry misses its reference. A nonfinite value on either
 /// side is a failure and never a match: its error compares false.
-fn misses(got: f64, want: f64, floor: f64, rtol: f64, what: &str) -> bool {
+pub(super) fn misses(got: f64, want: f64, floor: f64, rtol: f64, what: &str) -> bool {
     assert!(
         got.is_finite() && want.is_finite(),
         "{what}: nonfinite port entry, here {got:e}, oracle {want:e}"
@@ -186,14 +311,19 @@ fn a_nonfinite_port_entry_is_not_a_match() {
 /// The adjusted references of one candidate matrix: its own port response,
 /// those of the oracle's two intrinsic matrices, and raw AC plus the change
 /// between them.
-struct Judged {
-    ours: [Matrix; 4],
-    printed: [Matrix; 4],
-    change: [Matrix; 4],
-    adjusted: [Matrix; 4],
+pub(super) struct Judged {
+    pub(super) ours: [Matrix; 4],
+    pub(super) printed: [Matrix; 4],
+    pub(super) change: [Matrix; 4],
+    pub(super) adjusted: [Matrix; 4],
 }
 
-fn judge(network: &Network, candidate: Matrix, raw: &[Matrix; 4], oracle: &Intrinsic) -> Judged {
+pub(super) fn judge(
+    network: &Network,
+    candidate: Matrix,
+    raw: &[Matrix; 4],
+    oracle: &Intrinsic,
+) -> Judged {
     let printed = responses(network, oracle.printed);
     let derived = responses(network, oracle.derivative);
     let change: [Matrix; 4] = std::array::from_fn(|w| {
@@ -210,14 +340,131 @@ fn judge(network: &Network, candidate: Matrix, raw: &[Matrix; 4], oracle: &Intri
     }
 }
 
+/// The oracle's intrinsic matrices of one FET, from the printed terms and
+/// with the body column taken from its charges at a full and at half a step.
+pub(super) struct FetOracle {
+    pub(super) candidate: Matrix,
+    pub(super) oracle: Intrinsic,
+    pub(super) fine: Intrinsic,
+    /// Whether the printed body column stands clear of the derivative.
+    pub(super) disagrees: bool,
+    /// The physical column of the intrinsic body.
+    pub(super) body: usize,
+    /// Whether the oracle solved the FET with drain and source exchanged.
+    pub(super) reverse: bool,
+}
+
+/// Holds the network's intrinsic biases, charges and 16 derivatives to the
+/// five copies `<device>l`, `m`, `h`, `j` and `k` of a charge deck.
+pub(super) fn intrinsic_oracle(
+    network: &Network,
+    charge: &dyn Fn(&str, &str) -> f64,
+    sign: f64,
+    device: &str,
+    charge_name: &str,
+    rtol: f64,
+) -> FetOracle {
+    let [low, middle, high, fine_low, fine_high] =
+        ["l", "m", "h", "j", "k"].map(|s| format!("{device}{s}"));
+    let [vds, vgs, vbs] = network.biases();
+    for (v, got) in [("vds", vds), ("vgs", vgs), ("vbs", vbs)] {
+        let what = format!("{charge_name} @{middle}[{v}]");
+        hold(&what, sign * got, charge(&middle, v), 1e-9, 1e-6);
+    }
+    let terminals = network
+        .intrinsic
+        .terminal_charges(&network.inst, vds, vgs, vbs)
+        .unwrap();
+    let reverse = sign * vds < 0.0;
+    assert_eq!(
+        reverse,
+        charge(&middle, "vds") < 0.0,
+        "{charge_name}: {device}"
+    );
+    // `d`, `g` and `b` against the operating source, as the oracle solved
+    // them: the resistances move all three with the body port.
+    let operating = |copy: &str| {
+        let [vds, vgs, vbs] = ["vds", "vgs", "vbs"].map(|v| charge(copy, v));
+        [vds.abs(), vgs - vds.min(0.0), vbs - vds.min(0.0)]
+    };
+    // The differences between the two copies to each side of the middle.
+    let between_copies = |down: &str, up: &str| -> [f64; 3] {
+        let [down, up] = [operating(down), operating(up)];
+        std::array::from_fn(|k| up[k] - down[k])
+    };
+    let step = between_copies(&low, &high);
+    let fine_step = between_copies(&fine_low, &fine_high);
+    assert!(
+        step[2].abs() > BODY_STEP,
+        "{charge_name}: {device}: {step:?}"
+    );
+    let mut derivative = [0.0; 4];
+    // The same at half the step.
+    let mut half = [0.0; 4];
+    for (row, i) in (*b"dgsb").into_iter().enumerate() {
+        let q = format!("q{}", i as char);
+        let observable = terminal_observable(&terminals, &q, sign, reverse);
+        let what = format!("{charge_name} @{device}[{q}]");
+        hold(&what, observable.0, charge(&middle, &q), observable.1, rtol);
+        let printed = ["d", "g"].map(|j| charge(&middle, &format!("c{}{j}", i as char)));
+        derivative[row] =
+            (charge(&high, &q) - charge(&low, &q) - printed[0] * step[0] - printed[1] * step[1])
+                / step[2];
+        half[row] = (charge(&fine_high, &q)
+            - charge(&fine_low, &q)
+            - printed[0] * fine_step[0]
+            - printed[1] * fine_step[1])
+            / fine_step[2];
+        for (column, want) in [
+            ("d", printed[0]),
+            ("g", printed[1]),
+            ("b", derivative[row]),
+            ("s", -printed[0] - printed[1] - derivative[row]),
+        ] {
+            let column = format!("c{}{column}", i as char);
+            let (got, floor) = terminal_observable(&terminals, &column, sign, reverse);
+            let what = format!("{charge_name} @{device}[{column}]");
+            hold(&what, got, want, floor, rtol);
+        }
+    }
+    let columns = (*b"dgsb")
+        .map(|i| (*b"dgb").map(|j| charge(&middle, &format!("c{}{}", i as char, j as char))));
+    let oracle = Intrinsic::new(columns, derivative, reverse);
+    let fine = Intrinsic::new(columns, half, reverse);
+    // The printed body column is not the derivative of the oracle's own
+    // charges: the difference stands well clear of what halving the step
+    // moves.
+    let body = operating_to_physical(b'b', reverse);
+    let disagrees = (0..4).any(|row| {
+        let derivative = oracle.derivative[row][body];
+        (derivative - oracle.printed[row][body]).abs()
+            > 8.0 * (derivative - fine.derivative[row][body]).abs()
+                + 16.0 * f64::EPSILON * derivative.abs()
+    });
+
+    let candidate = terminals.capacitance;
+    FetOracle {
+        candidate,
+        oracle,
+        fine,
+        disagrees,
+        body,
+        reverse,
+    }
+}
+
 /// `[C at 1 MHz, G at 1 GHz, C at 1 GHz]` of the network with `intrinsic`.
-fn responses(network: &Network, intrinsic: Matrix) -> [Matrix; 4] {
+pub(super) fn responses(network: &Network, intrinsic: Matrix) -> [Matrix; 4] {
     let [g, c] = network.admittance(intrinsic, FREQUENCIES[0].1);
     let [g_hf, c_hf] = network.admittance(intrinsic, FREQUENCIES[1].1);
     [g, c, g_hf, c_hf]
 }
 
-fn rf_network(fet: &Resolved, checked: &HashMap<String, [f64; 3]>, bias: [f64; 3]) -> Network {
+pub(super) fn rf_network(
+    fet: &Resolved,
+    checked: &HashMap<String, [f64; 3]>,
+    bias: [f64; 3],
+) -> Network {
     assert!(fet.series.iter().flatten().all(|r| r.resistors.is_empty()));
     assert_eq!((fet.params.rdsmod, fet.params.rgatemod), (1, 3));
     let bare = Resolved {
@@ -285,27 +532,14 @@ fn a_pinned_sky130_rf_wrapper_matches_the_oracle_at_its_ports() {
         &charge_deck(),
     );
     let charge_rows = expected(&expected_text(&charge_path.with_extension("expected")));
-    let mut charge_keys = Vec::new();
     let mut ac_keys = Vec::new();
     for (n, ..) in points() {
-        for suffix in ["l", "m", "h", "j", "k"] {
-            let device = format!("x{n}{suffix}");
-            for kind in ["qd", "qg", "qs", "qb", "vds", "vgs", "vbs"] {
-                charge_keys.push((device.clone(), kind.to_string()));
-            }
-            if suffix == "m" {
-                for i in ["d", "g", "b", "s"] {
-                    for j in ["d", "g", "b"] {
-                        charge_keys.push((device.clone(), format!("c{i}{j}")));
-                    }
-                }
-            }
-        }
         for (.., entry) in port_names() {
             ac_keys.push((format!("x{n}"), entry));
         }
     }
-    assert_keys(charge_name, &charge_rows, charge_keys);
+    let keys = charge_keys(points().map(|(n, ..)| n));
+    assert_keys(charge_name, &charge_rows, keys);
     let charge = oracle_values(&charge_rows, charge_name);
     let reference = path.with_extension("expected");
     let text = expected_text(&reference);
@@ -338,80 +572,15 @@ fn a_pinned_sky130_rf_wrapper_matches_the_oracle_at_its_ports() {
         let mut network = rf_network(&found, &checked, bias);
 
         // The intrinsic biases, charges and matrix.
-        let [low, middle, high, fine_low, fine_high] =
-            ["l", "m", "h", "j", "k"].map(|s| format!("{device}{s}"));
-        let [vds, vgs, vbs] = network.biases();
-        for (v, got) in [("vds", vds), ("vgs", vgs), ("vbs", vbs)] {
-            let what = format!("{charge_name} @{middle}[{v}]");
-            hold(&what, sign * got, charge(&middle, v), 1e-9, 1e-6);
-        }
-        let terminals = network
-            .intrinsic
-            .terminal_charges(&network.inst, vds, vgs, vbs)
-            .unwrap();
-        let reverse = sign * vds < 0.0;
-        assert_eq!(reverse, charge(&middle, "vds") < 0.0, "{name}: {device}");
-        // `d`, `g` and `b` against the operating source, as the oracle solved
-        // them: the resistances move all three with the body port.
-        let operating = |copy: &str| {
-            let [vds, vgs, vbs] = ["vds", "vgs", "vbs"].map(|v| charge(copy, v));
-            [vds.abs(), vgs - vds.min(0.0), vbs - vds.min(0.0)]
-        };
-        // The differences between the two copies to each side of the middle.
-        let between_copies = |down: &str, up: &str| -> [f64; 3] {
-            let [down, up] = [operating(down), operating(up)];
-            std::array::from_fn(|k| up[k] - down[k])
-        };
-        let step = between_copies(&low, &high);
-        let fine_step = between_copies(&fine_low, &fine_high);
-        assert!(step[2].abs() > BODY_STEP, "{name}: {device}: {step:?}");
-        let mut derivative = [0.0; 4];
-        // The same at half the step.
-        let mut half = [0.0; 4];
-        for (row, i) in (*b"dgsb").into_iter().enumerate() {
-            let q = format!("q{}", i as char);
-            let observable = terminal_observable(&terminals, &q, sign, reverse);
-            let what = format!("{charge_name} @{device}[{q}]");
-            hold(&what, observable.0, charge(&middle, &q), observable.1, rtol);
-            let printed = ["d", "g"].map(|j| charge(&middle, &format!("c{}{j}", i as char)));
-            derivative[row] = (charge(&high, &q)
-                - charge(&low, &q)
-                - printed[0] * step[0]
-                - printed[1] * step[1])
-                / step[2];
-            half[row] = (charge(&fine_high, &q)
-                - charge(&fine_low, &q)
-                - printed[0] * fine_step[0]
-                - printed[1] * fine_step[1])
-                / fine_step[2];
-            for (column, want) in [
-                ("d", printed[0]),
-                ("g", printed[1]),
-                ("b", derivative[row]),
-                ("s", -printed[0] - printed[1] - derivative[row]),
-            ] {
-                let column = format!("c{}{column}", i as char);
-                let (got, floor) = terminal_observable(&terminals, &column, sign, reverse);
-                let what = format!("{charge_name} @{device}[{column}]");
-                hold(&what, got, want, floor, rtol);
-            }
-        }
-        let columns = (*b"dgsb")
-            .map(|i| (*b"dgb").map(|j| charge(&middle, &format!("c{}{}", i as char, j as char))));
-        let oracle = Intrinsic::new(columns, derivative, reverse);
-        let fine = Intrinsic::new(columns, half, reverse);
-        // The printed body column is not the derivative of the oracle's own
-        // charges: the difference stands well clear of what halving the step
-        // moves.
-        let body = operating_to_physical(b'b', reverse);
-        let disagrees = (0..4).any(|row| {
-            let derivative = oracle.derivative[row][body];
-            (derivative - oracle.printed[row][body]).abs()
-                > 8.0 * (derivative - fine.derivative[row][body]).abs()
-                    + 16.0 * f64::EPSILON * derivative.abs()
-        });
+        let FetOracle {
+            candidate,
+            oracle,
+            fine,
+            disagrees,
+            body,
+            reverse,
+        } = intrinsic_oracle(&network, &charge, sign, &device, charge_name, rtol);
 
-        let candidate = terminals.capacitance;
         // Raw AC by matrix; `port_names` covers every entry it reads.
         let mut raw = [[[0.0; 4]; 4]; 4];
         for (which, i, j, entry) in port_names() {
