@@ -405,7 +405,11 @@ SS files, binds all 24 cards and compares both TT RVT devices with ngspice.
 It then compares all 24 card and corner pairs over 864 declared cases: DC
 currents and conductances, admittances and charges, with
 [`decks/asap7-ports.sp.in`](decks/asap7-ports.sp.in) and the grid in
-[`asap7.py`](asap7.py). The x86-64 oracle CI job adds `--keep` and passes
+[`asap7.py`](asap7.py). It also compares an inverter of the two TT RVT cards,
+[`decks/asap7-inverter.sp.in`](decks/asap7-inverter.sp.in), over its DC
+transfer curve and a rising and a falling transient edge
+([settings, tolerances and limits](../../docs/verilog-a.md#the-complementary-inverter)).
+The x86-64 oracle CI job adds `--keep` and passes
 the retained directory to `python3 tools/oracle/test_asap7_grid.py` to check
 the expanded decks, raw measurements and comparison failure cases.
 The model guide records the grid, pins, instance geometry, tolerances and

@@ -139,22 +139,29 @@ def prepare(work):
     return pdk, adapted
 
 
-def check_diagnostics(log, model):
+def strip_version_warning(log, model):
     # ngspice prints a three-line diagnostic for the HSPICE version metadata.
     # Match the whole record so an adjacent ignored parameter still fails.
-    remaining = re.sub(
+    return re.sub(
         rf"^[ \t]*Warning: Model issue on line \d+ :\s*\n[ \t]*\.model {re.escape(model)} "
         r"bsimcmg [^\n]*\n[ \t]*unrecognized parameter \(version\) - ignored[ \t]*$",
         "",
         log,
         flags=re.MULTILINE | re.IGNORECASE,
     )
+
+
+def check_clean(log, label):
     if re.search(
         r"\b(warning|error|fatal|unrecognized|unknown|ignored)\b",
-        remaining,
+        log,
         re.IGNORECASE,
     ):
-        raise ValueError(f"ASAP7 {model}: unexpected ngspice diagnostic:\n{log}")
+        raise ValueError(f"{label}: unexpected ngspice diagnostic:\n{log}")
+
+
+def check_diagnostics(log, model):
+    check_clean(strip_version_warning(log, model), f"ASAP7 {model}")
 
 
 def check_bind_errors(work, exe, pdk, length, fins, temp):

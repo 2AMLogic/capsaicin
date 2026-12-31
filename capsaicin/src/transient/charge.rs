@@ -253,17 +253,23 @@ impl Trial {
     /// conductance, charge, capacitance, `dq/dt` and device state of instance `lane`
     /// is finite.
     pub fn is_finite(&self, lane: usize) -> bool {
-        self.state.is_some()
+        self.history_is_finite(lane)
             && self.linearized.is_finite(lane)
+            && self.derivative[lane..]
+                .iter()
+                .step_by(self.lanes())
+                .all(|value| value.is_finite())
+    }
+
+    /// As [`Self::is_finite`], for what an initial history takes from the
+    /// trial: the charges, capacitances and device states of instance `lane`.
+    pub(super) fn history_is_finite(&self, lane: usize) -> bool {
+        self.state.is_some()
             && self
                 .device_state
                 .chunks_exact(self.lanes())
                 .all(|field| field[lane].is_finite())
             && self.charges.is_finite(lane)
-            && self.derivative[lane..]
-                .iter()
-                .step_by(self.lanes())
-                .all(|value| value.is_finite())
     }
 }
 

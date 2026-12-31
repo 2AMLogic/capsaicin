@@ -1834,3 +1834,141 @@ fn a_huge_conductance_still_converges_at_an_exact_solution() {
     point.block(&block, &[0]).unwrap();
     point.solve().unwrap();
 }
+
+/// A conductance that cannot be evaluated at zero volts, as a compiled
+/// model whose card meets `pow(0, 0)` there.
+struct NotAtZero;
+
+impl Block for NotAtZero {
+    fn terminals(&self) -> usize {
+        2
+    }
+
+    fn evaluate(&self, v: &[f64], _gmin: f64, out: &mut Linearized) {
+        let lanes = out.lanes();
+        for lane in 0..lanes {
+            let voltage = v[lane] - v[lanes + lane];
+            // NaN at zero volts, exactly one elsewhere.
+            let one = if voltage == 0.0 { f64::NAN } else { 1.0 };
+            out.set_current(0, lane, 1e-3 * voltage * one);
+            out.set_current(1, lane, -1e-3 * voltage * one);
+            for (row, column, sign) in [(0, 0, 1.0), (0, 1, -1.0), (1, 0, -1.0), (1, 1, 1.0)] {
+                out.set_conductance(row, column, lane, sign * 1e-3 * one);
+            }
+        }
+    }
+}
+
+#[test]
+fn nodeset_starts_the_operating_point_without_holding_the_node() {
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 1.0)
+        .resistor("r1", "in", "out", 1e3)
+        .nonlinear("d1", ["out", "0"]);
+    let assembly = circuit.assemble().unwrap();
+    let (tran, sources) = (Tran::new(1e-9, 10e-9), Sources::default());
+    let initial = InitialConditions::default();
+    let run = |nodeset: &[(&str, f64)]| {
+        TransientAnalysis::with_blocks_and_nodeset(
+            &assembly,
+            tran.clone(),
+            &sources,
+            &initial,
+            nodeset,
+            &[(&NotAtZero, &[0])],
+        )
+        .and_then(|mut analysis| analysis.run())
+    };
+
+    assert!(matches!(run(&[]), Err(TranError::OperatingPoint(_))));
+    // The divider sets the node to 0.5 V, whatever the guess was.
+    let result = run(&[("in", 1.0), ("out", 0.9)]).unwrap();
+    for &out in &result.signal("v(out)").unwrap() {
+        assert!((out - 0.5).abs() < 1e-9, "{out}");
+    }
+    assert_eq!(
+        run(&[("nowhere", 1.0)]).unwrap_err(),
+        TranError::UnknownNode {
+            node: "nowhere".to_owned()
+        }
+    );
+    assert!(matches!(
+        run(&[("out", f64::NAN)]),
+        Err(TranError::BadTran { .. })
+    ));
+}
+
+/// A capacitor to an otherwise floating node, which makes the DC system
+/// singular and starts the run through the charge-based fallback.
+struct Floating;
+
+impl Block for Floating {
+    fn terminals(&self) -> usize {
+        2
+    }
+
+    fn evaluate(&self, _v: &[f64], _gmin: f64, out: &mut Linearized) {
+        out.clear();
+    }
+
+    fn gmin_only_while_stepping(&self) -> bool {
+        true
+    }
+
+    fn has_charge(&self) -> bool {
+        true
+    }
+
+    fn evaluate_charge(&self, v: &[f64], out: &mut Charges) {
+        let charge = 1e-12 * (v[0] - v[1]);
+        for (row, sign) in [(0, 1.0), (1, -1.0)] {
+            out.set_charge(row, 0, sign * charge);
+            out.set_capacitance(row, 0, 0, sign * 1e-12);
+            out.set_capacitance(row, 1, 0, -sign * 1e-12);
+        }
+    }
+}
+
+#[test]
+fn nodeset_survives_the_charge_based_startup() {
+    let run = |assembly: &Assembly, nodeset: &[(&str, f64)], device: &dyn Block| {
+        TransientAnalysis::with_blocks_and_nodeset(
+            assembly,
+            Tran::new(1e-9, 10e-9),
+            &Sources::default(),
+            &InitialConditions::default(),
+            nodeset,
+            &[(device, &[0]), (&Floating, &[1])],
+        )
+        .and_then(|mut analysis| analysis.run())
+        .unwrap()
+    };
+
+    // i = 1e-3 (v^3 - v) has operating points at -1, 0 and 1 V.
+    let bistable = Polynomial::new(-1e-3, 1e-3);
+    let mut circuit = Circuit::new();
+    circuit
+        .nonlinear("d1", ["out", "0"])
+        .nonlinear("cf", ["out", "float"]);
+    let assembly = circuit.assemble().unwrap();
+    for guess in [1.0, -1.0] {
+        let result = run(&assembly, &[("out", guess), ("float", guess)], &bistable);
+        for &out in &result.signal("v(out)").unwrap() {
+            assert!((out - guess).abs() < 1e-6, "{out}");
+        }
+    }
+
+    // A block that is not finite at zero bias, started away from it.
+    let mut circuit = Circuit::new();
+    circuit
+        .voltage_source("v1", "in", "0", 1.0)
+        .resistor("r1", "in", "out", 1e3)
+        .nonlinear("d1", ["out", "0"])
+        .nonlinear("cf", ["out", "float"]);
+    let assembly = circuit.assemble().unwrap();
+    let result = run(&assembly, &[("in", 1.0), ("out", 0.9)], &NotAtZero);
+    for &out in &result.signal("v(out)").unwrap() {
+        assert!((out - 0.5).abs() < 1e-6, "{out}");
+    }
+}

@@ -3309,9 +3309,73 @@ With `abstol = 1e-16` A the Rust solve does not converge at, for one, TT
 `nmos_rvt`, 20 nm, three fins, 25 °C in saturation.
 
 The grid does not cover `NQSMOD`, `RGATEMOD` or `SHMOD` other than 0, noise,
-or transient response on the real cards. The ASAP7 inverter comparison is
-#658. The largest differences above are from the command at the start of this
-section on x86-64 Linux.
+or transient response. The inverter below is the transient comparison on the
+real cards. The largest differences above are from the command at the start of
+this section on x86-64 Linux.
+
+##### The complementary inverter
+
+`tools/oracle/bsimcmg-device --check --asap7` also solves an inverter of
+`nmos_rvt` and `pmos_rvt` in the engine and in ngspice. The
+[deck](../tools/oracle/decks/asap7-inverter.sp.in) and the circuit in
+[the comparison driver](../capsaicin-verilog-a-devices/tests/bsimcmg_block/compare.rs)
+are written independently and hold the same nets and values. Both transistors
+are lanes of one generated block, each with its own `di` and `si`.
+
+| Setting | Value | Source |
+|---|---|---|
+| Corner | TT | the pinned `7nm_TT_160803.pm` cards |
+| Nets, `d g s b` | n-channel `out in 0 0`, p-channel `out in vdd vdd` | |
+| `L`, `NFIN` (both) | 20 nm, 3 | the inverter of `ngspice/asap7/example.sp.in` in the pinned `2AMLogic/pdks`; BSIM-CMG 107.0.0 declares `L` in `[1 nm, ∞)` and `NFIN` in `(0, ∞)` |
+| Supply | 0.7 V | the same example |
+| Temperature | 25 °C | the cards' `tnom` |
+
+**Starting state.** Both analyses start from the logic state of a low input:
+`out` and the n-channel internal drain at 0.7 V, and the p-channel internal
+drain at 0.699 V. ngspice gets `.nodeset` on `vdd` and `out`. The DC sweep
+continues from each solution to the next point on both sides, and the
+transient starts from its own operating point
+(`TransientAnalysis::with_blocks_and_nodeset`).
+
+A starting state is required on the Rust side. The cards leave `DVTP1 = 0`,
+so the model evaluates `pow(vdsx, 0)`, and `vdsx` rounds to exactly zero
+when the intrinsic |Vds| is below about 1 nV. `pow(0.0, y)` requires a
+positive exponent (LRM Table 4-14), so the generated block returns NaN there,
+as at the all-zero start of a solve. ngspice's compiled model returns finite
+currents at that point. An operating point that needs a solution with
+|Vds| = 0 therefore fails in the engine on these cards.
+
+**DC.** `Vin` runs from 0 to 0.7 V in 12.5 mV steps, 57 points, with
+`reltol = 1e-9`, `abstol = 1e-12` A and `vntol = 1e-10` V on both sides
+(`gmin = 0` in the engine). Both outputs must reach within 1 % of each rail,
+and every input point must be present.
+
+**Transient.** The input is `PWL(0 0 20p 0 30p 0.7 80p 0.7 90p 0 140p 0)`,
+the load 1 fF from `out` to ground, the step ceiling 0.05 ps and the method
+Gear 2, with `reltol = 1e-5`, `abstol = 1e-12` A and `vntol = 1e-8` V on both
+sides. Each side is interpolated linearly to the same 140 times, the midpoints
+of a 1 ps raster, which avoids the current steps at the PWL corners. A time
+without a sample on both sides of it, or a step above the ceiling, fails.
+`V(out)` must be high at 19.5 ps, low at 79.5 ps and high at 139.5 ps.
+
+`I(vdd)` is the current the supply delivers into the circuit and `I(vin)` the
+current the input source delivers into the two gates: each is minus the
+source's branch current. The rule is
+`|Rust − ngspice| ≤ absolute + relative × |ngspice|`.
+
+| Analysis | Signal | Absolute | Relative | Largest absolute difference |
+|---|---|---:|---:|---:|
+| DC | `V(out)` | 2e-8 V | 1e-7 | 2.49e-9 V |
+| DC | `I(vdd)` | 2e-12 A | 1e-6 | 5.39e-13 A |
+| Transient | `V(in)` | 1e-10 V | 0 | 2.22e-16 V |
+| Transient | `V(out)` | 2e-5 V | 2e-5 | 6.41e-6 V |
+| Transient | `I(vin)` | 3e-9 A | 1e-4 | 5.86e-10 A |
+| Transient | `I(vdd)` | 3e-9 A | 1e-4 | 6.53e-10 A |
+
+The DC current floor covers the access-resistance roundoff described above,
+steps of about 1.1e-13 A. Not covered: the FF and SS corners, the other
+threshold variants, other geometries, supplies, temperatures and loads, more
+than one stage, and noise.
 
 #### BSIM-CMG charge, AC and switching
 

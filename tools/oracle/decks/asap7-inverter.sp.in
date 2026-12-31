@@ -1,0 +1,23 @@
+* Complementary inverter of the ASAP7 r1p7 RVT cards, for
+* tools/oracle/bsimcmg-device --asap7, which fills in the words between at
+* signs. The same nets, instance values, supply and load are in
+* capsaicin-verilog-a-devices/tests/bsimcmg_block/compare.rs.
+* Ports are d g s b. Each instance has its own internal access nodes.
+.include "@CARDS@"
+vdd vdd 0 @VDD@
+vin in 0 @DRIVE@
+Nmn out in 0 0 nmos_rvt l=@L@ nfin=@NFIN@
+Nmp out in vdd vdd pmos_rvt l=@L@ nfin=@NFIN@
+@LOAD@
+* The starting state of a low input, as on the Rust side.
+.nodeset v(vdd)=@VDD@ v(out)=@VDD@
+.temp @TEMP@
+.options @OPTIONS@
+.control
+pre_osdi ../source/bsimcmg.osdi
+set numdgt=17
+set wr_singlescale
+@ANALYSIS@
+quit
+.endc
+.end
