@@ -21,13 +21,28 @@ changed, and why it matters. The format is set out in
   capacitance step between two sets of terminal voltages. Transient step
   control can restart at that crossing and still checks the currents of
   independent branches (#124).
+
+- `tools/oracle/sg13-psp` compares SG13G2's quasi-static PSP library devices
+  (the four MOSFETs, both ESD clamps and both MOS capacitors) with ngspice-47
+  in terminal currents, conductances and capacitances, and an LV inverter in
+  DC and transient. `PspDevice::complete_arguments` refuses a card parameter
+  the model does not declare (#661).
 - `capsaicin_modelcard::Library::resolve_psp` binds IHP SG13G2's nominal LV
   and HV MOSFET wrappers to the inputs of a PSP device, checked against
   ngspice-47 by `tools/oracle/sg13-mos`. The reader now evaluates `.if`
   blocks inside subcircuits (#660).
+- The BSIM-CMG oracle check now compares terminal currents, DC conductances
+  and AC admittances with ngspice across 864 operating points on all 24
+  ASAP7 card/corner pairs. It checks charge conservation and all 36 charge
+  derivatives at each point (#681).
 - `capsaicin_modelcard::Asap7Corner` reads the 24 ASAP7 r1p7 FinFET
   cards. The BSIM-CMG oracle check binds each card and compares the four
   signed terminal currents of both TT RVT devices with ngspice (#675).
+- `capsaicin_modelcard::Library::resolve_wrapper` reads a subcircuit that
+  wraps one compiled (Verilog-A) device, and
+  `tools/oracle/sg13-wrappers` checks the five SG13G2 passive wrappers
+  resolved that way against ngspice in binding, DC, AC and transient
+  (#674).
 - `capsaicin::bsim4::MosfetBlock` solves DC operating points of circuits
   with BSIM4 devices, with internal nodes for the drain and source
   resistances, and matches ngspice-47 on committed circuit decks (#123).
@@ -100,6 +115,9 @@ changed, and why it matters. The format is set out in
   `$simparam` reads with explicitly supplied initial values.
   `-D__VAMS_COMPACT_MODELING__` selects compact-model source variants
   such as VBIC 1.3 (#601).
+- `capsaicin-modelcard` binds all six SG13G2 NPN HBT wrappers for DC.
+  `tools/oracle/sg13-hbt` checks their electrical and thermal behavior
+  against both VBIC 1.3 and the PDK's native level-9 wrappers (#678).
 - `tools/oracle/sg13-hbt` generates the pinned SG13G2 VBIC 1.3 block and
   compares its npn and pnp DC terminal currents with ngspice running the
   OpenVAF build of the same source (#601).

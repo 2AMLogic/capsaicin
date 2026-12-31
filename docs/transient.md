@@ -381,19 +381,17 @@ available for a retry. The staging buffers are allocated once per run.
 **Error control.** With a predictor, the controller weighs the correction
 of every unknown, including each block node, and separately the first-order
 error of the [excess-phase states](bjt.md#excess-phase). When a branch
-current dominates a failed estimate, a source supplying a moving charge of
-a block whose capacitance can jump (`Block::capacitance_may_jump`, true for
-a MOSFET) gets an additional current allowance. Sources tied together in
-series carry one current and are treated alike, so an ideal ammeter changes
-nothing. For each such terminal, sum
-`|dQ_i/dV_j| (vntol + reltol |V_j|) / h` over the terminal voltages.
-The sum converts the voltage tolerance into charge over the step. Other
-branches, and the charges of smooth blocks such as a diode, keep the usual
-weights.
-
-The allowance is not limited to the step at a corner: the trapezoidal rule
-carries the current's step on as an alternation. A smooth step of a MOSFET
-charge therefore also gets it when its current fails the ordinary test.
+current dominates a failed estimate and a current may step there, source
+currents get an additional allowance. A current may step when a capacitance
+of a block with `Block::capacitance_may_jump` (true for a MOSFET) moves by
+more than 1e-6 of itself over the step, or when a current has alternated over
+the last three steps, as the trapezoidal rule carries a step on. For each
+terminal charge of such a block, `|dQ_i/dV_j| (vntol + reltol |V_j|) / h`,
+summed over the terminal voltages, is injected at the terminal's node, and
+the step's Jacobian is solved for the response of every current. Series and
+controlled sources therefore follow the current they carry or copy. A charge
+that stays linear, and the charges of smooth blocks such as a diode, keep the
+usual weights.
 
 `Block::capacitance_crossing` checks the accepted and trial voltages for
 a corner. In BSIM4 this includes the drain/source exchange and the
@@ -402,8 +400,9 @@ The controller shortens a failing step across a corner to at most the
 step ceiling times the square root of `reltol`, subject to time resolution,
 and restarts there. The current on the crossing step spans both sides.
 For prediction, twice the first half-step current less the whole-step
-current on the new side estimates the right-hand limit. The ammeter and
-stepped-capacitance tests in `tests/transient_nonlinear.rs` cover both cases.
+current on the new side estimates the right-hand limit. The ammeter,
+MOSFET-gate and stepped-capacitance tests in `tests/transient_nonlinear.rs`
+cover these cases.
 
 At startup and after a restart the controller compares a
 backward Euler step with two half steps. The norm

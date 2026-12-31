@@ -1,9 +1,82 @@
 """Provide the original ASAP7 r1p7 cards and their sibling-pinned OSDI adaptation."""
 
+import itertools
 import re
 import shutil
 import subprocess
 from pathlib import Path
+
+CORNERS = ("TT", "FF", "SS")
+MODELS = tuple(
+    f"{kind}_{variant}"
+    for kind, variant in itertools.product(
+        ("nmos", "pmos"), ("lvt", "rvt", "slvt", "sram")
+    )
+)
+
+# The comparison grid. docs/verilog-a.md gives the reason for each value.
+LENGTHS = ("20e-9", "21e-9")  # m: the sibling example and the card L
+FINS = (1, 3)
+TEMPERATURES = (25, 100)  # C: the card TNOM and a hot point
+# (Vd, Vg) in volts for an n-channel card. A p-channel card reverses both signs.
+CORE_BIASES = {
+    "off": (0.7, 0.0),
+    "subthreshold": (0.7, 0.1),
+    "linear": (0.05, 0.7),
+    "saturation": (0.7, 0.7),
+}
+# Run for every pair at REPRESENTATIVE only.
+EXTRA_BIASES = {
+    "accumulation": (0.7, -0.7),
+    "reverse": (-0.05, 0.7),
+}
+REPRESENTATIVE = [("21e-9", 1, t) for t in TEMPERATURES]
+
+
+def cases():
+    """Every declared (corner, model, length, fins, celsius, region, vd, vg)."""
+    core = itertools.product(LENGTHS, FINS, TEMPERATURES)
+    points = [(*at, *bias) for at, bias in itertools.product(core, CORE_BIASES.items())]
+    points += [
+        (*at, *bias)
+        for at, bias in itertools.product(REPRESENTATIVE, EXTRA_BIASES.items())
+    ]
+    for corner, model in itertools.product(CORNERS, MODELS):
+        sign = 1 if model.startswith("nmos") else -1
+        for length, fins, temp, region, (d, g) in points:
+            yield corner, model, length, fins, temp, region, sign * d, sign * g
+
+
+def check_grid(records):
+    """Account for the required physical inputs of each pair, independent of run order."""
+    # Index by geometry, temperature and n-channel-equivalent bias. The region
+    # is a label to verify, never part of the identity of an operating point.
+    required = {}
+    for length, fins, temp in itertools.product(LENGTHS, FINS, TEMPERATURES):
+        biases = CORE_BIASES
+        if (length, fins, temp) in REPRESENTATIVE:
+            biases = biases | EXTRA_BIASES
+        for region, (vd, vg) in biases.items():
+            required[float(length), fins, temp, vd, vg] = region
+
+    remaining = {pair: required.copy() for pair in itertools.product(CORNERS, MODELS)}
+    for corner, model, length, fins, temp, region, vd, vg in records:
+        pair = (corner, model)
+        sign = -1 if model.startswith("pmos") else 1
+        point = (float(length), fins, temp, sign * vd, sign * vg)
+        where = f"{corner} {model} L={length} NFIN={fins} {temp} C {region} Vd={vd:g} Vg={vg:g}"
+        if pair not in remaining or point not in remaining[pair]:
+            raise ValueError(f"{where}: repeated or unexpected ASAP7 operating point")
+        expected = remaining[pair].pop(point)
+        if region != expected:
+            raise ValueError(f"{where}: expected region {expected} at this bias")
+    for (corner, model), missing in remaining.items():
+        if missing:
+            point, region = next(iter(missing.items()))
+            raise ValueError(
+                f"{corner} {model}: missing {len(missing)} ASAP7 operating points "
+                f"including {region} {point} (L, NFIN, temp, n-channel Vd and Vg)"
+            )
 
 
 def lock(path):

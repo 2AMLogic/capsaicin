@@ -22,7 +22,7 @@
 use crate::mna::NO_SLOT;
 use crate::newton::block::{gather, predict_currents, rounding_floor, Placed};
 use crate::newton::tolerance::within;
-use crate::newton::{Linearized, Options, Reason};
+use crate::newton::{Charges, Linearized, Options, Reason};
 use crate::solver::{FactorizeError, SparseLu};
 use std::mem::swap;
 
@@ -65,6 +65,9 @@ pub(super) struct Group<'a> {
     /// The solution's terminal voltages while they are limited, then the
     /// expansion point before the last one: `[terminal][instance]`.
     present: Vec<f64>,
+    /// The charges at the accepted point, to compare a trial's
+    /// capacitances against.
+    before: Charges,
     /// The expansion point of the last evaluation: `[terminal][instance]`.
     expansion: Vec<f64>,
     /// Currents the last linearisation predicts at the candidate solution.
@@ -96,6 +99,7 @@ impl<'a> Group<'a> {
         Self {
             placed,
             present: vec![0.0; points],
+            before: Charges::new(terminals, lanes),
             expansion: vec![0.0; points],
             predicted: vec![0.0; points],
             absolute: vec![0.0; points],
@@ -458,10 +462,21 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                             // charge terms: a resistive term adds nothing here, and
                             // [`predict_currents`] covers its voltage rounding.
                             let charges = group.trial.charges();
+                            // Terminals tied to one node enter as one: their
+                            // capacitances cancel before the voltage rounds.
                             let terms: f64 = (0..terminals)
                                 .map(|col| {
-                                    let v = group.expansion[col * lanes + lane];
-                                    (charges.capacitance(row, col, lane) * v).abs()
+                                    let at = group.placed.node(lane, col);
+                                    let tied =
+                                        |other: &usize| group.placed.node(lane, *other) == at;
+                                    if at == NO_SLOT || (0..col).any(|other| tied(&other)) {
+                                        return 0.0;
+                                    }
+                                    let c: f64 = (col..terminals)
+                                        .filter(tied)
+                                        .map(|other| charges.capacitance(row, other, lane))
+                                        .sum();
+                                    (c * group.expansion[col * lanes + lane]).abs()
                                 })
                                 .sum();
                             let q = charges.charge(row, lane);
@@ -734,6 +749,36 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 .block
                 .capacitance_crossing(&group.present, &group.expansion)
         })
+    }
+
+    /// Whether a capacitance of a block that can jump differs between the
+    /// accepted point and the trial by more than `fraction` of its own.
+    pub(super) fn capacitance_varies(&mut self, fraction: f64) -> bool {
+        for group in &mut self.groups {
+            let p = &group.placed;
+            if !p.block.capacitance_may_jump() {
+                continue;
+            }
+            let (t, l) = (p.terminals, p.lanes);
+            gather(&self.state.x, &p.nodes, t, l, &mut group.present);
+            gather(&self.solved, &p.nodes, t, l, &mut group.expansion);
+            p.block.evaluate_charge(&group.present, &mut group.before);
+            let now = group.trial.charges();
+            for lane in 0..l {
+                for row in 0..t {
+                    for col in 0..t {
+                        let (a, b) = (
+                            group.before.capacitance(row, col, lane),
+                            now.capacitance(row, col, lane),
+                        );
+                        if (a - b).abs() > fraction * now.capacitance(row, row, lane).abs() {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Commits the endpoint trial against the history it was solved from.

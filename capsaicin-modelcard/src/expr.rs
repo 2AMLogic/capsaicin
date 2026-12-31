@@ -111,8 +111,16 @@ impl Expr {
     /// `pi`, `e`, `temper`, `time` and `hertz`, and not the nodes a
     /// `v(a, b)` names. Each once, in the order met.
     pub fn parameters(&self) -> Vec<&str> {
+        let mut names = self.parameter_references();
+        names.retain(|name| !matches!(*name, "pi" | "e" | "time" | "hertz"));
+        names
+    }
+
+    /// Names that can refer to parameters in a value expression.
+    /// `temper` always reads the circuit temperature in this context.
+    pub(crate) fn parameter_references(&self) -> Vec<&str> {
         let mut names = self.identifiers();
-        names.retain(|name| !matches!(*name, "pi" | "e" | "temper" | "time" | "hertz"));
+        names.retain(|name| *name != "temper");
         names
     }
 
@@ -184,7 +192,7 @@ impl Expr {
     /// name (`tests/temper_oracle.rs`). A parameter named `pi`, `e`,
     /// `time` or `hertz` does replace its built-in.
     pub fn eval_at_temperature(&self, scope: &dyn Scope, celsius: f64) -> Result<Value, Error> {
-        let (number, shifted) = self.eval_pair(scope, celsius)?;
+        let (number, shifted) = self.eval_pair(scope, celsius, spice::ThreeArgLimit::Clamp)?;
         Ok(Value {
             number,
             statistical: shifted.is_some_and(|s| s != number),
@@ -197,13 +205,17 @@ impl Expr {
         &self,
         scope: &dyn Scope,
         celsius: f64,
+        limit: spice::ThreeArgLimit,
     ) -> Result<(f64, Option<f64>), Error> {
         self.0
-            .eval_shifted(&Constants {
-                scope,
-                temper: Some(celsius),
-                nodes: self.node_voltages(),
-            })
+            .eval_shifted_with_limit(
+                &Constants {
+                    scope,
+                    temper: Some(celsius),
+                    nodes: self.node_voltages(),
+                },
+                limit,
+            )
             .map_err(|e| Error::new(e.message))
     }
 

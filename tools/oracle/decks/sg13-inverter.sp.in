@@ -1,0 +1,21 @@
+* SG13G2 LV inverter on the PDK's own wrappers, for tools/oracle/sg13-psp.
+* tools/oracle/sg13-psp fills in the words between at signs: the corner
+* library, the gate drive, the analysis and the OSDI model. The same
+* geometries, supply and load are in
+* capsaicin-verilog-a-devices/tests/sg13_psp/compare.rs.
+.lib "@LIBRARY@" mos_tt
+.temp 27
+.options reltol=@RELTOL@ abstol=@ABSTOL@ vntol=@VNTOL@ method=gear maxord=2
+vdd vdd 0 1.2
+vin in 0 @DRIVE@
+xn out in 0 0 sg13_lv_nmos w=1u l=0.13u
+xp out in vdd vdd sg13_lv_pmos w=2u l=0.13u
+@LOAD@
+.control
+pre_osdi @OSDI@
+set numdgt=15
+set wr_singlescale
+@ANALYSIS@
+quit
+.endc
+.end

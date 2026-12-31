@@ -114,8 +114,11 @@ installs the models on every run because they take under a minute to compile.
 Then it installs the toolchain and runs `tools/oracle/psp-device --check`
 ([below](#the-psp-block)), once the oracle has confirmed the expected file
 the block is held to. The same job runs the [BSIM-CMG comparison](#the-bsim-cmg-block),
-`tools/oracle/mom-device --check`, `tools/oracle/sg13-passives` and
-`tools/oracle/sg13-mos`. `capsaicin/tests/ci_workflow.rs` holds
+`tools/oracle/mom-device --check`, `tools/oracle/sg13-passives`,
+[`tools/oracle/sg13-wrappers`](#sg13g2-passive-wrappers),
+[`tools/oracle/sg13-mos`](#sg13g2-mosfet-wrappers) and
+[`tools/oracle/sg13-psp`](#sg13g2-psp-library-devices-and-inverter).
+`capsaicin/tests/ci_workflow.rs` holds
 the job to the order of those steps and to the cache it shares.
 
 [`.github/workflows/netlist.yml`](../../.github/workflows/netlist.yml) and
@@ -372,8 +375,8 @@ Nothing is timed, so the comparison makes no speed claim.
 ## The BSIM-CMG block
 
 From the repository root, on a platform supported by the pinned OSDI compiler,
-run the same command as the x86-64 oracle CI job. It needs Python 3.9 or newer,
-Cargo and the oracle build prerequisites.
+run the comparison below. It needs Python 3.9 or newer, Cargo and the oracle
+build prerequisites.
 
 ```sh
 tools/oracle/bsimcmg-device --check --asap7
@@ -399,8 +402,14 @@ and [charge, AC and switching measurements](../../docs/verilog-a.md#bsim-cmg-cha
 
 With `--asap7` the same command verifies the original and adapted TT, FF and
 SS files, binds all 24 cards and compares both TT RVT devices with ngspice.
-The model guide records the pins, instance geometry, tolerances and measured
-differences for each terminal. [ASAP7 r1p7 model cards](../../docs/verilog-a.md#asap7-r1p7-model-cards)
+It then compares all 24 card and corner pairs over 864 declared cases: DC
+currents and conductances, admittances and charges, with
+[`decks/asap7-ports.sp.in`](decks/asap7-ports.sp.in) and the grid in
+[`asap7.py`](asap7.py). The x86-64 oracle CI job adds `--keep` and passes
+the retained directory to `python3 tools/oracle/test_asap7_grid.py` to check
+the expanded decks, raw measurements and comparison failure cases.
+The model guide records the grid, pins, instance geometry, tolerances and
+measured differences. [ASAP7 r1p7 model cards](../../docs/verilog-a.md#asap7-r1p7-model-cards)
 
 ## The MoM capacitor blocks
 
@@ -467,6 +476,16 @@ plus 1e-9 relative). The maximum MOSVAR ramp error was 1.64e-10 A
 (1e-12 A plus 5e-4 relative). The full results table includes the AC
 components and capacitance. [Measured errors and tolerances](../../docs/verilog-a.md#r3_cmc-and-mosvar).
 
+## SG13G2 passive wrappers
+
+Run `tools/oracle/sg13-wrappers` from the repository root, with the same
+requirements as `sg13-passives`; `--keep` and `--pdk PATH` are as above.
+It resolves the public `rsil`, `rhigh`, `rppd`, `cap_cmomi` and
+`cap_cmomf` wrappers from the pinned PDK files with `capsaicin-modelcard`,
+and compares the bindings, DC, AC and a loaded ramp with live ngspice
+running the same `X` lines. There is no committed table of values.
+[Coverage and tolerances](../../docs/verilog-a.md#sg13g2-passive-wrappers).
+
 ## SG13G2 MOSFET wrappers
 
 Run `tools/oracle/sg13-mos` from the repository root, with the same
@@ -525,22 +544,162 @@ missing value, a current moved by 100 tolerances passing the comparison, and
 a `.lib mos_nope` section or `rfmode=1` that is not refused with its
 diagnostic. There is no committed table: each run compares with a live
 ngspice. Wider geometry, bias and temperature coverage, and circuits, are
-not part of this check. The x86-64 `models` job runs it.
+not part of this check ([`sg13-psp`](#sg13g2-psp-library-devices-and-inverter)
+covers them). The x86-64 `models` job runs it.
+
+## SG13G2 PSP library devices and inverter
+
+```sh
+tools/oracle/sg13-psp            # or --pdk PATH, a checkout at PSP_REF
+```
+
+It binds every quasi-static PSP wrapper of SG13G2 from the unmodified PDK
+libraries through `capsaicin-modelcard` to the PSP block capsaicin's compiler
+generates, and compares it, and an inverter of two of them, with live ngspice.
+The requirements are those of `sg13-mos`. The x86-64 `models` job runs it.
+
+**Revisions.** The wrappers, the cards and the PSP 103.8.2 source both
+simulators compile are all read at `PSP_REF` of `osdi.lock`
+(`e73adb4045731ddec21634146d536380057f6a26`). The corpus manifest pins a
+later revision of the PDK, `5cccb161`, which vendors PSP 103.6; this check
+reads nothing from it.
+
+**Case table.** It is `WRAPPERS` and `RUNS` in [`sg13-psp`](sg13-psp): each
+run of a wrapper is solved at all the wrapper's biases. Lengths and widths
+are in µm, temperatures in °C.
+
+| Wrapper | Runs: corner, temperature, inputs (defaults where none) |
+|---|---|
+| `sg13_lv_nmos`, `sg13_lv_pmos` | tt 27, W/L 1/0.13 (p: 2/0.13); tt 125, 4/0.5 `ng=2 m=3`; ss -40, as the first; ff 85, 4/0.5 `ng=3`; sf 27 and fs 27, as the first |
+| `sg13_hv_nmos`, `sg13_hv_pmos` | the same corners and temperatures, W/L 2/0.45 (p: 2/0.4) and 6/1 |
+| `nmoscl_2` | tt 27; tt 125 `m=2`; ss -40, `w=84u l=0.5u ng=2` |
+| `nmoscl_4` | tt 27; ff 125 `m=3` |
+| `sg13_moscap_n`, `sg13_moscap_p` | `moscap_tt` 27; 125, 4/2 `m=3`; -40, 2/0.5 |
+
+| Wrappers | Biases in volts, in the order of the wrapper's ports |
+|---|---|
+| `sg13_lv_nmos` (d g s b) | (1.2, 0, 0, 0), (0.05, 1.2, 0, 0), (1.2, 1.2, 0, 0), (0.8, 0.7, 0.1, -0.2) |
+| `sg13_lv_pmos` | (0, 1.2, 1.2, 1.2), (1.15, 0, 1.2, 1.2), (0, 0, 1.2, 1.2), (0.4, 0.5, 1.1, 1.4) |
+| `sg13_hv_nmos` | (3.3, 0, 0, 0), (0.05, 3.3, 0, 0), (3.3, 3.3, 0, 0), (2.0, 1.8, 0.2, -0.3) |
+| `sg13_hv_pmos` | (0, 3.3, 3.3, 3.3), (3.25, 0, 3.3, 3.3), (0, 0, 3.3, 3.3), (1.3, 1.5, 3.1, 3.5) |
+| clamps (VDD VSS) | (0, 0), (0.6, 0), (1.2, 0), (1.3, 0.1), (-0.3, 0) |
+| capacitors (G SUB, G NW) | (-1.2, 0), (-0.5, 0), (0, 0), (0.5, 0), (1.4, 0.2) |
+
+**Port extraction.** Every port of a wrapper has its own voltage source to
+ground, in both simulators. The current into a port is minus its source's DC
+current. For each port *j* one copy of the wrapper is driven with 1 V AC at
+that port and 0 V at the others, at 1 MHz, the internal nodes left free;
+with `y` minus the AC current of port *i*'s source, `G_ij = Re y` and
+`C_ij = Im y / (2 pi 1 MHz)`. The reference is ngspice's own AC analysis of
+the PDK's subcircuit with its OSDI compilation of PSP; nothing of capsaicin
+is in it. capsaicin's side takes its capacitances from the generated block's
+charge Jacobians. For the clamp and capacitor wrappers the nodes, model name
+and arguments of the expanded `N` line are compared with ngspice's too
+(arguments to a relative 1e-12); `sg13-mos` does that for the MOSFETs.
+
+**Tolerances**, the metric of [`docs/models.md`](../../docs/models.md): two
+values pass when both magnitudes are at or below the floor, or their
+difference is at most 1e-3 of the larger. Floors: 1e-12 A, 1e-14 S, 1e-18 F.
+
+**Refusals.** A card parameter the model does not declare
+(`PspDevice::complete_arguments`), an instance parameter the wrapper does not
+read, and a corner parameter that does not resolve (the capacitor wrappers
+without their `moscap_tt` section) each fail with a diagnostic.
+
+**Inverter.** `sg13_lv_nmos` `w=1u l=0.13u` and `sg13_lv_pmos`
+`w=2u l=0.13u`, `mos_tt`, 27 °C, 1.2 V. The ngspice deck is
+[`decks/sg13-inverter.sp.in`](decks/sg13-inverter.sp.in); capsaicin's
+circuit is in
+[`compare.rs`](../../capsaicin-verilog-a-devices/tests/sg13_psp/compare.rs).
+
+| Analysis | Stimulus | Compared | Tolerance, absolute + relative |
+|---|---|---|---|
+| DC transfer | input 0 to 1.2 V in 25 mV steps, no load | output voltage | 1e-6 V + 1e-6 |
+| | | supply current | 1e-12 A + 1e-5 |
+| Transient | 5 fF load; input rises over 50–100 ps, falls over 300–350 ps, ends at 550 ps; Gear-2, 0.25 ps ceiling | output voltage | 1e-4 V + 1e-4 |
+| | | input current | 1e-8 A + 1e-3 |
+| | | supply current | 1e-7 A + 1e-3 |
+
+Both simulators run the transient at `reltol` 1e-5, `vntol` 1e-8 V and
+`abstol` 1e-12 A, and each waveform is interpolated linearly at 110 common
+times, 5 ps apart from 2.5 ps, which miss the current steps at the input's
+corners.
+
+**The reference must solve directly.** The run fails if ngspice reports gmin
+or source stepping, or a transient operating point. With `abstol=1e-16` A,
+`sg13_lv_pmos` off at 27 °C falls back to a transient operating point whose
+terminal currents do not sum to zero: the gate reads 2.97e-12 A against
+1.77e-12 A, a difference of `gmin` times 1.2 V. The decks use 1e-15 A, at
+which it solves directly and agrees with capsaicin.
+
+**The comparison fails on perturbed values.** For each wrapper the run moves
+its largest current, conductance and capacitance by ten tolerances and
+requires a failure, and does the same to each compared waveform of the
+inverter.
+
+**What the cases can and cannot detect.**
+
+- A charge derivative that is wrong by more than 1e-3 of an entry above the
+  floor, at one of the biases of the table, shows as a capacitance.
+- A constant offset in a terminal charge is not seen anywhere: AC reads
+  `dQ/dV` and a transient reads differences of charge.
+- A derivative that is wrong only between the listed biases is not seen by
+  the port cases. The inverter integrates charge differences along its own
+  trajectory only, for one geometry of each LV MOSFET, at 27 °C.
+- Entries at or below a floor on both sides are not discriminated. They
+  include many small gate and off-state currents (the counts are printed).
+- A charge or derivative that acts only away from 1 MHz, such as an error in
+  an internal node's time constant, is below what 1 MHz resolves.
+- Errors common to both compilers, or in PSP itself, are not seen.
+
+**Not covered.** `rfmode=1` (non-quasi-static, #662); the mismatch and
+statistical sections; `ss`, `ff`, `sf` and `fs` for a clamp beyond the runs
+above; `pre_layout=0`; `trise` other than 0; `as`, `ad`, `ps` and `pd` given
+by the instance; `.option scale` (checked for one MOSFET by `sg13-mos`);
+junction breakdown and biases outside the tables; noise; circuits other than
+the inverter, and the clamps, capacitors and HV MOSFETs in a transient.
+
+**One record, 2026-12-31.** Intel Xeon Platinum 8488C, x86-64 Linux, one
+thread per solve, the ngspice of `ngspice.lock` (47), PSP 103.8.2 by
+OpenVAF-r v24.0.2mob; command `tools/oracle/sg13-psp`. The worst share of a
+tolerance (1 is the limit):
+
+| Family | Current | Conductance | Capacitance | Entries at or below the floor, I / G / C |
+|---|---:|---:|---:|---|
+| LV MOSFET | 0.094 | 0.085 | 3.8e-10 | 22 of 192 / 40 of 768 / 20 of 768 |
+| HV MOSFET | 0.0035 | 0.17 | 5.6e-10 | 67 of 192 / 48 of 768 / 23 of 768 |
+| clamp | 0.00025 | 0.0018 | 3.4e-12 | 10 of 50 / 0 of 100 / 0 of 100 |
+| capacitor | 0.22 | 0.060 | 4.3e-12 | 20 of 60 / 0 of 120 / 0 of 120 |
+
+| Inverter | Worst share of the tolerance | Largest difference |
+|---|---|---|
+| DC | output 3.6e-4, supply current 2.8e-5 | not recorded |
+| Transient | output 0.088, input current 0.13, supply current 0.069 | 1.9e-5 V, 1.7e-8 A, 8.1e-9 A |
 
 ## SG13G2 HBT block
 
-Run `tools/oracle/sg13-hbt` from the repository root, with the same
-requirements as `sg13-passives`, whose source pinning it reuses. It builds
-VBIC 1.3 with openvaf-r and with capsaicin's own compiler, under the same
-macros, and compares collector, base, emitter and substrate currents of an
-npn and a pnp on a DC grid at 27 °C, within 1e-15 A plus 1e-9 relative.
-Both circuits use the same `gmin`. The generated block initializes the
-model's `$simparam("gmin")` to that value and uses the VBIC fallbacks for
-`scale`, `shrink` and `pnjmaxi`.
-The model card is in the script; it is not the PDK's. `--keep` and
-`--pdk PATH` are as above. There is no committed table of values: each run
-compares with a live ngspice. The x86-64 `models` job runs it.
-[Grid, coverage and measured errors](../../docs/verilog-a.md#vbic-13).
+Run `tools/oracle/sg13-hbt` from the repository root with the same
+requirements as `sg13-passives`. It builds the four- and five-terminal
+VBIC 1.3 models with openvaf-r and capsaicin using the same macros,
+`gmin=1e-12`, and the model's analysis-start fallbacks for `scale`,
+`shrink` and `pnjmaxi`.
+
+The four-terminal synthetic NPN/PNP check compares 280 DC currents at
+27 °C. The SG13G2 check binds all six PDK wrappers and compares 792 DC
+observables per reference at 27 and 75 °C. It reports agreement with
+ngspice running OpenVAF and, separately, with ngspice running the shipped
+level-9 wrappers. A corner-override check also measures ngspice's scalar
+`.param` substitution at both temperatures and verifies that the binder
+accepts the literal override and diagnoses a definition reading `temper`.
+The x86-64 `models` job runs these checks.
+[Binding, grid, tolerances and measured differences](../../docs/verilog-a.md#sg13g2-hbt-wrappers-in-dc).
+
+- `--pdk PATH` reuses a checkout at the Verilog-A revision in `osdi.lock`.
+- `--corpus-home PATH` verifies and reuses a corpus installed with
+  `capsaicin-corpus fetch --source ihp_open_pdk`. By default the check
+  fetches the cards at the corpus pin in its own work directory.
+- `--keep` prints the external directory containing the compiled devices,
+  decks, expanded native cards and measurements for each reference.
 
 ## Licence
 

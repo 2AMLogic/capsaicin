@@ -18,9 +18,11 @@ name: Oracle
 # tools/oracle/mom-device does the same for the SG13G2 MoM capacitors.
 # tools/oracle/sg13-passives also checks the R3_CMC and MOSVAR blocks against
 # live ngspice and recorded values. tools/oracle/sg13-hbt compares the VBIC
-# block with live ngspice. tools/oracle/sg13-mos binds the SG13G2 MOSFET
-# wrappers from the PDK's library and compares their arguments and DC
-# currents with live ngspice.
+# block with live ngspice. tools/oracle/sg13-wrappers compares the public
+# passive wrappers from the PDK library with live ngspice. tools/oracle/sg13-mos
+# checks the MOSFET wrappers' arguments and DC currents. tools/oracle/sg13-psp
+# compares the quasi-static PSP wrappers (MOSFETs, clamps, MOS capacitors) and
+# an inverter with live ngspice in DC, AC and transient.
 # See tools/oracle/README.md.
 
 on:
@@ -147,8 +149,11 @@ jobs:
         # and the models are not touched.
         run: tools/oracle/psp-device --check
 
-      - name: Compare synthetic BSIM-CMG devices and the pinned ASAP7 cards with ngspice
-        run: tools/oracle/bsimcmg-device --check --asap7
+      - name: Compare synthetic BSIM-CMG devices and all 24 pinned ASAP7 card/corner pairs with ngspice
+        shell: bash
+        run: |
+          tools/oracle/bsimcmg-device --check --asap7 --keep | tee "$RUNNER_TEMP/bsimcmg.log"
+          python3 -B tools/oracle/test_asap7_grid.py "$(sed -n 's/^Kept //p' "$RUNNER_TEMP/bsimcmg.log")"
 
       - name: Generate the MoM capacitor blocks and compare them with the oracle
         # DC, AC and transient against the decks' expected files, which the
@@ -158,8 +163,14 @@ jobs:
       - name: Compare the generated SG13G2 resistor and varactor blocks with ngspice
         run: tools/oracle/sg13-passives
 
+      - name: Compare the SG13G2 passive wrappers, resolved from the library, with ngspice
+        run: tools/oracle/sg13-wrappers
+
       - name: Compare the generated SG13G2 HBT block with ngspice
         run: tools/oracle/sg13-hbt
 
       - name: Bind the SG13G2 MOSFET wrappers to the PSP block and compare with ngspice
         run: tools/oracle/sg13-mos
+
+      - name: Compare the SG13G2 PSP library devices and an inverter with ngspice
+        run: tools/oracle/sg13-psp

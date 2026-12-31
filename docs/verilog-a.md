@@ -1410,6 +1410,94 @@ initial conditions and time-varying well or substrate drives are untested.
 The fixed well and substrate sources let the fixture evaluate the control
 voltage once per circuit.
 
+#### SG13G2 passive wrappers
+
+`tools/oracle/sg13-wrappers` starts with the public passive wrappers in
+the pinned PDK.
+For one `X` line of `rsil`, `rhigh`, `rppd`, `cap_cmomi` or `cap_cmomf`,
+`capsaicin-modelcard` reads the `res_typ` section of `cornerRES.lib` and
+the `cap_typ` section of `cornerCAP.lib` at the revision `osdi.lock` pins,
+and gives the model type, the node of each model port and every parameter
+of the `N` line and the `.model` card
+([`resolve_wrapper`](../capsaicin-modelcard/src/wrapper.rs)). The check
+[builds each circuit from that](../capsaicin-verilog-a-devices/tests/sg13_wrappers/compare.rs);
+ngspice runs the same `X` line, and its `listing expand` is the reference
+for the binding. Type, card, element, nodes and parameter names must be
+equal, and values within 1e-12 relative. An argument the wrapper does not
+declare, an unknown selector, a value outside the model's range, a
+mismatch draw, a conditional block or `.func` definition in the wrapper or
+at the library's top level, a parameter that follows `temper`, or a
+parameter the block does not have is an error. References to `pi`, `e`,
+`time` and `hertz` require explicit parameter declarations. The resolver
+reads `.inc` as `.include` and binds model assignments in a parenthesized
+list following the model type. It reports unparsed card text at its source
+location. Ground and nodes declared `.global` at the library's top level or
+in the called wrapper keep their identities when a wrapper names them as
+ports.
+
+Coverage is nominal `res_typ` and `cap_typ` at -40, 27 and 125 °C:
+
+| Wrapper | Arguments (others take the library's defaults) |
+|---|---|
+| `rsil` | `w=1u l=2u`; `w=2u l=5u m=2 sw_et=1` |
+| `rhigh` | `w=0.75u l=1.4u m=3 b=1 sw_et=1`; none |
+| `rppd` | `w=1.2u l=3u sw_et=1` |
+| `cap_cmomi` | none; `w=10u l=60u mmin=2 feed=same m=2` |
+| `cap_cmomf` | none; `w=12u l=30u mmin=2 mmax=4 m=3` |
+
+A resistor is biased at -0.1, 0.1 and 0.8 V from port 1 to port 2 with its
+substrate `bn` at -0.3 V. The currents of all three ports, their
+differential conductances to each port (AC at 1 mHz) and the thermal node
+are compared; the rise of the self-heated `rhigh` reaches 3.08 K, that of
+`rsil` with `sw_et=1` 223 K. A MoM capacitor is held at (1, -0.3) V and
+(-2, 3) V and excited at each port in turn at 1 MHz, 1, 10, 30, 50 and
+100 GHz. The public `cap_cmomi` wrapper has two ports and ties the model's
+`SUB` to ground, so the substrate is not a port a caller can drive:
+capsaicin reads its current through a source of its own, and it is compared
+with what ngspice's two port currents leave over.
+
+The transient is one loaded circuit
+([deck](../tools/oracle/decks/sg13-wrapper-ramp.sp.in)): a 0 to 1 V ramp
+through 1 kOhm into `cap_cmomi` (`m=2` case), whose other port returns
+through 50 Ohm, with `cap_cmomf` (`m=3` case) as a load. Source and port
+currents and both port voltages are compared every 10 ps to 600 ps, both
+simulators taking trapezoidal steps of at most 0.1 ps.
+
+What the observables reach: resistor DC and conductance exercise the
+resistive equations with end resistance, velocity saturation, temperature
+coefficients and self-heating, and none of its capacitances or thermal
+capacitance. MoM DC exercises the leakage conductances only. MoM AC solves
+the series resistance, the capacitances and, for `cap_cmomi`, the
+skin-effect and core inductances and the substrate network. The ramp
+integrates those charges and `cap_cmomi`'s inductive fluxes, the latter a
+small effect at these edges; the sensitivity of the AC comparison to the
+inductance is what the [MoM comparison](../tools/oracle/mom-device)
+measures. Corners, mismatch, `trise` and deck execution are not covered.
+
+Measured on 2026-12-31 on Linux x86-64 (Intel Xeon Platinum 8488C), one
+simulation thread, ngspice 47 and openvaf-r v24.0.2mob, with
+`tools/oracle/sg13-wrappers`. A value passes when its difference is at
+most `absolute + relative × scale`, the scale being the reference value,
+for an AC component the magnitude of its complex current, and for the
+substrate current the sum of the currents of that excitation.
+
+| Observable | Absolute allowance | Relative allowance | Maximum absolute difference |
+|---|---:|---:|---:|
+| Resistor DC current (A) | 1e-15 | 1e-9 | 6.9e-17 |
+| Resistor conductance (S) | 1e-14 | 1e-9 | 1.5e-16 |
+| Temperature rise (K) | 1e-10 | 1e-9 | 5.7e-14 |
+| MoM DC current (A) | 1e-15 | 1e-9 | 1.8e-16 |
+| MoM AC current per 1 V (A) | 1e-18 | 1e-7 | 2.4e-15 |
+
+The MoM DC floor is wider than the 2e-16 A of the MoM comparison: these
+biases put 1 V and more on nodes joined by the model's series conductance,
+and the measured 1.8e-16 A is that roundoff. A transient value is within
+1e-6 of the largest magnitude its signal reaches; the largest measured
+difference is 5.4e-8. The command also shows that swapped nodes, a changed
+or missing parameter, a 1% change of a current or voltage, a nonfinite or
+missing row, a transient that stops before the last compared time and a
+narrower `rhigh` each fail.
+
 #### VBIC 1.3
 
 **Status, 2026-12-29 (#598).** The compiler reads the SG13G2 HBT model,
@@ -1447,8 +1535,9 @@ so the device is always npn. `__NGSPICE__` and `__XYCE__` are not selected.
 | `@(initial_model)`, `@(initial_instance)` | `insideADMS` | `unsupported_statement`; they are not events of the LRM |
 
 With the selection above there is no diagnostic, and `$vt` lowered already.
-`-DthreeTerminal` (`vbic13`) and `-DfiveTerminal` (`vbic13_5t`) also emit;
-neither of those blocks is compiled or compared.
+The PDK wrapper check below also compiles and runs the five-terminal
+selection (`-DfiveTerminal`, `vbic13_5t`). The three-terminal selection
+(`-DthreeTerminal`, `vbic13`) has emission coverage only.
 
 **`@(initial_step)`.** The compiler reconstructs the initial values at
 each evaluation because the generated block keeps no variables between
@@ -1482,8 +1571,120 @@ transistor and avalanche, with `sw_et=0`. On 2026-12-29 (Intel Core Ultra 7
 was 1.6e-16 A, in the collector current, and the largest share of the
 allowance was 0.069.
 
-Not covered: self-heating, charges and anything AC or transient, the PDK's
-model card, temperatures other than 27 °C and `fT`.
+##### SG13G2 HBT wrappers in DC
+
+`Library::resolve_sg13_hbt` reads the local level-9 NPN card and the
+three passives in each SG13G2 wrapper. Load the desired section with
+`Library::load_section(path_to_cornerHBT_lib, "hbt_typ")`, pass the
+wrapper as an `Instance::subckt` and specify the circuit temperature in °C.
+Bind the returned arguments to `Vbic135tInstance` at that temperature in
+kelvin. The card header identifies Rev. 1.15. The cards come from the
+[corpus pin](../corpus/manifest.toml) at
+`5cccb161f7492697cfa52eb14dc03beb00bdca9e`. The generated block and
+OpenVAF use VBIC 1.3 from the [separate Verilog-A pin](../tools/oracle/osdi.lock)
+at `e73adb4045731ddec21634146d536380057f6a26`.
+
+| Wrapper inputs | Binding |
+|---|---|
+| `Nx` | Integer emitter count. The range is 1–10 for `npn13G2` and 1–4 for `npn13G2l` and `npn13G2v`, including their `_5t` forms. The card expressions scale the device. The Q line keeps `m=1`. |
+| `le`, `El` | `le` in metres supplies the default `El` in µm. The long and high-voltage cards use `El` in the ranges 1–2.5 and 1–5 respectively. The regular device's card is independent of length. |
+| `Ny`, `we` | All six wrappers declare these arguments. Their values reach no element or model expression at this pin. |
+| `dtemp`, `selft`, `sw_nqs` | Q's `dtemp` binds to the instance's `trise`. The wrapper scales `rth` by `selft` (0 or 1). Positive `rth` enables `sw_et`. This DC binding accepts `sw_nqs=0`. |
+
+The ports in order are collector, base, emitter and bulk, followed by
+temperature rise on `_5t` wrappers. The block substrate reaches bulk through
+the wrapper's parallel resistor and capacitor. Both wrapper shapes have a
+thermal node with a 1 GΩ shunt to ground. On four-port wrappers this node is
+private. With heating off, ngspice disconnects the Q from that node. The
+binding grounds the VBIC 1.3 thermal port and leaves the wrapper shunt
+connected. With a +5 K clamp the shunt then draws exactly 5 nW.
+
+The resolver expands scalar corner and wrapper parameters, then evaluates
+the model card at the requested temperature, including its direct use of
+`temper` in `tf`. Scalar parameter definitions that read `temper` are
+unsupported, including when the model reaches such a definition through
+another parameter. The following names cover the model inputs in the
+pinned cards.
+
+| Level-9 card inputs | VBIC 1.3 binding |
+|---|---|
+| `rcx rci vo gamm hrcf rbx rbi re rs rbp` | Same names and units |
+| `is nf nr ibei nei iben nen ibci nci ibcn ncn ibcip ncip ibcnp ncnp ibeip ibenp isp wsp nfp ikf ikr ikp vef ver avc1 avc2` | Same names and units |
+| `cbeo cje pe me aje wbe cbco cjc pc mc ajc cjep cjcp ps ms ajs fc qco tf qtf xtf vtf itf tr td` | Same names and units |
+| `tnom rth ea eaie eaic eais eane eanc eans xre xrs xvo xis xii xin tnf tavc kfn afn bfn` | Same names and units |
+| `xrb`, `xrc` | `xrbx`, `xrcx`. These are the extrinsic resistance exponents that ngspice reports after loading the card. VBIC 1.3's unsuffixed parameters also affect internal resistances. |
+| `cth` | `cth` with the 1e-12 J/K lower bound measured in ngspice's effective model |
+| `level`, `vbe_max`, `vbc_max`, `vce_max` | Require level 9. The three voltage limits control native safe-operating-area warnings and have no DC equation in this binding. |
+
+An unknown wrapper, Q-line or model argument produces an error, as do
+unsupported geometry, a changed wrapper topology or parameters that depend
+on a statistical draw. This includes both forms of ngspice's `limit()`,
+even when the card reads the draw through a corner parameter. For example,
+`.param vbic_is={limit(2,0.1,0.5)}` lets ngspice select 1.5 or 2.5 as
+the saturation-current factor. The six pinned wrappers have unconditional
+definitions and elements. The HBT resolver reports a definition or element
+inside a wrapper's `.if` at its source location.
+The characterized scope is deterministic DC.
+Charge, transit-time derivatives, AC, transient response, noise and `fT`
+require separate comparisons.
+
+ngspice 47 handles scalar `.param` definitions and direct model expressions
+of `temper` differently. With `.param vbic_is={1+(temper-27)/100}`
+after the `hbt_typ` library reference, `npn13g2` at Vce = 1 V and Vbe =
+0.8 V retains its effective `is` of 1.2025e-17 A at both 27 and 75 °C.
+Its collector currents (139.917 µA and 468.395 µA) match the unmodified
+wrapper. The literal `.param vbic_is=1.48` instead produces an effective
+`is` of 1.7797e-17 A at both temperatures. The oracle checks those scalar
+overrides at both temperatures, including the native terminal currents
+(1e-15 A plus 1e-9 relative) and effective saturation current (2e-14
+relative). The resolver accepts the literal and diagnoses the definition
+containing `temper` at either temperature, before it can silently change
+the expanded card. The normal card's direct temperature-dependent `tf`
+remains covered by the parameter comparison.
+
+**Oracle measurements.** Run `tools/oracle/sg13-hbt` on Linux x86-64.
+One reference runs the original wrappers in ngspice 47. The other uses
+ngspice's expanded card and measured effective parameters to drive its
+OpenVAF build of VBIC 1.3. The Rust block takes its arguments independently
+from the model-card reader. The check compares every mapped argument and
+the three passive values to 2e-14 relative, except `tf`, which ngspice
+reports to six significant digits (5e-6 relative).
+
+The check runs all six wrappers in `hbt_typ`, and `npn13G2_5t` also in
+`hbt_bcs` and `hbt_wcs`, at 27 and 75 °C. Gummel points hold Vce at
+1 V and use Vbe of 0.65, 0.75 and 0.82 V. Output points hold Vbe at
+0.80 V and use Vce of 0.4, 0.8 and 1.4 V. Another point biases the bulk
+at 0.65 V. A common-emitter stage feeds the collector from 1.3 V through
+1 kΩ and the base from 0.85 V through 20 kΩ, so both voltages must be
+solved. On five-port wrappers a 5000 K/W heat sink gives a measured
+temperature rise. A separate +5 K clamp measures net power at that port.
+Adding heat conducted through the shunt and active thermal resistance
+gives the generated power.
+
+Maximum absolute residuals on 2026-12-31, Intel Xeon Platinum 8488C,
+Linux x86-64, one simulation thread, ngspice 47 and openvaf-r
+v24.0.2mob. Each allowance is an absolute floor plus a fraction of the
+reference magnitude. Positive electrical currents flow into the wrapper.
+
+| Observable | Rust vs OpenVAF | Same-source allowance | Rust vs shipped level 9 | Level-9 allowance |
+|---|---:|---:|---:|---:|
+| Collector current (A) | 5.61e-15 | 1e-15 + 1e-9 rel | 2.06e-5 | 1e-15 + 0.006 rel |
+| Base current (A) | 1.94e-16 | 1e-15 + 1e-9 rel | 6.33e-8 | 1e-15 + 0.004 rel |
+| Emitter current (A) | 5.62e-15 | 1e-15 + 1e-9 rel | 2.06e-5 | 1e-15 + 0.006 rel |
+| Substrate current (A) | 1.45e-16 | 1e-15 + 1e-9 rel | 6.48e-11 | 1e-13 + 0.006 rel |
+| Base voltage (V) | 2.81e-13 | 1e-11 + 1e-9 rel | 2.18e-5 | 1e-10 + 3e-5 rel |
+| Collector voltage (V) | 5.61e-12 | 1e-11 + 1e-9 rel | 1.69e-3 | 1e-10 + 0.003 rel |
+| Temperature rise (K) | 2.01e-12 | 1e-10 + 1e-9 rel | 0.0335 | 1e-10 + 0.005 rel |
+| Power into clamp (W) | 2.20e-17 | 1e-15 + 1e-9 rel | 9.95e-6 | 1e-15 + 0.03 rel |
+| Generated power at clamp (W) | 2.09e-17 | 1e-15 + 1e-9 rel | 9.95e-6 | 1e-15 + 0.003 rel |
+
+The two ngspice references themselves differ. At 75 °C on `npn13G2l`
+with `Nx=2`, `le=1.5u`, Vce=1.4 V and Vbe=0.80 V, the native card
+draws 1.52283 mA and OpenVAF draws 1.53122 mA (0.551% higher). At the
+`hbt_wcs` clamp at 75 °C the net power differs by 2.67%. Heat conduction
+nearly cancels generation there, and the difference is 0.256% of generated
+power. These are the measured limits of substituting VBIC 1.3 for the
+shipped model on this grid.
 
 #### Branches, voltages and contributions
 
@@ -2792,14 +2993,18 @@ all zero.
 - **Non-quasi-static** (`psp103_nqs.va`) and **self-heating** (`psp103t.va`):
   not generated.
 - **Noise:** not compared, and capsaicin has no noise analysis for the block.
-- **Transient:** no PSP transient is compared with the oracle.
-- **Parameters:** only the two cards above. Binning (`swgeo=2`), the local
+- **Transient:** none in the matrix. One SG13G2 inverter is compared
+  ([library devices and a circuit](../tools/oracle/README.md#sg13g2-psp-library-devices-and-inverter)).
+- **Parameters:** only the two cards above, in the matrix. Binning (`swgeo=2`), the local
   model (`swgeo=0`), edge transistors, stress and well proximity, and `dta`
   are not exercised.
 - **Outside the ranges above** in geometry, temperature or bias, including
   junction breakdown and frequencies other than 1 MHz.
-- **SG13G2 library cards**, their subcircuit geometry and circuit-level use:
-  #250.
+- **SG13G2 library cards** are outside the matrix.
+  [`tools/oracle/sg13-psp`](../tools/oracle/README.md#sg13g2-psp-library-devices-and-inverter)
+  compares the quasi-static MOSFET, clamp and MOS capacitor wrappers and an
+  inverter (#661), and lists the cases it leaves. Their non-quasi-static
+  cards are #662.
 
 #### The BSIM-CMG DC block
 
@@ -2922,6 +3127,93 @@ from the command above, in amperes.
 | Gate | 1e-24 | 0 | 1.01e-28 |
 | Source | 1e-17 | 6.78e-20 | 1.36e-20 |
 | Bulk | 1e-100 | 3.49e-105 | 2.79e-104 |
+
+##### The 24-pair grid
+
+The same command then runs all eight cards at TT, FF and SS over one grid,
+declared by `cases()` in [asap7.py](../tools/oracle/asap7.py). Each case runs
+[the port deck](../tools/oracle/decks/asap7-ports.sp.in) in ngspice and the
+generated block through
+[the comparison driver](../capsaicin-verilog-a-devices/tests/bsimcmg_block/compare.rs).
+Both sides set only `L` and `NFIN` on the instance. Every other instance and
+model value is the card's or the model's default (`NF`, `NRS` and `NRD`
+included). The selectors the cards set are listed in
+[pdk-models.md §2](pdk-models.md#2-asap7); `NQSMOD=RGATEMOD=SHMOD=0` among
+them are what the six-node block supports.
+
+| Axis | Values | Reason |
+|---|---|---|
+| Length | 20 nm, 21 nm | the sibling example and the card `l`; the model accepts `L ≥ 1 nm` |
+| Fins | 1, 3 | the single-fin device and the sibling example; the model accepts `NFIN > 0` |
+| Temperature | 25 °C, 100 °C | 25 °C is the nominal temperature (card `tnom = 25`); 100 °C is a hot point |
+| Off | \|Vd\| = 0.7 V, \|Vg\| = 0 V | 0.7 V is the sibling example's supply |
+| Subthreshold | \|Vd\| = 0.7 V, \|Vg\| = 0.1 V | at TT, 21 nm, one fin, 25 °C the eight cards draw 3e-11 to 9e-8 A here, against 3e-5 to 5e-5 A in saturation |
+| Linear | \|Vd\| = 0.05 V, \|Vg\| = 0.7 V | the synthetic grid's low drain bias |
+| Saturation | \|Vd\| = 0.7 V, \|Vg\| = 0.7 V | |
+| Accumulation (extra) | \|Vd\| = 0.7 V, Vg = ∓0.7 V (n/p) | the synthetic grid's accumulation point |
+| Reverse (extra) | Vd = ∓0.05 V (n/p), \|Vg\| = 0.7 V | drain and source exchange roles |
+
+A p-channel card reverses both voltages. Source and bulk are at 0 V. The
+four core biases run over the Cartesian product of length, fins and
+temperature: 24 pairs × 32 = **768 core cases**. The two extra biases run at
+21 nm, one fin and both temperatures: 96 cases. **864 cases are declared and
+864 executed**. The runner checks each pair's physical inputs against the
+required geometry, temperature and bias combinations, and checks the region
+name against the signed voltages. A missing or repeated operating point, a
+missing or unexpected measurement file, or a repeated or nonfinite result
+fails the command.
+
+Each case compares 4 terminal currents, 16 DC conductances and the 16
+complex admittances at 1, 10, 100 and 1000 MHz, real and imaginary parts
+separately. It also checks the 36 charge partials against ±1 µV central
+differences and the sum of the six charges against zero, as described under
+[BSIM-CMG charge, AC and switching](#bsim-cmg-charge-ac-and-switching).
+Every card and corner pair has an imaginary reference component above 1e-20 S.
+
+**Tolerances.** The rule is `|Rust − ngspice| ≤ absolute + relative × |ngspice|`
+(for charge partials, the central difference is the reference).
+
+| Observable | Absolute | Relative | Largest absolute difference |
+|---|---:|---:|---:|
+| Drain current | 5e-13 A | 1e-7 | 3.41e-13 A |
+| Source current | 1e-17 A | 1e-7 | 1.76e-19 A |
+| Gate current | 1e-24 A | 1e-7 | 1.08e-24 A, over gate and bulk |
+| Bulk current | 1e-100 A | 1e-7 | included in the gate row |
+| Gdd, Gss | 5e-13 S | 1e-7 | 2.27e-13 S |
+| Re(Ydd), Re(Yss) | 5e-13 S | 1e-7 | 2.27e-13 S |
+| Off-diagonal drain and source rows, DC conductance | 1e-17 S | 1e-7 | 6.51e-19 S |
+| Off-diagonal drain and source rows, real admittance | 1e-17 S | 1e-7 | 6.78e-19 S |
+| Gate and bulk rows, DC conductance | 1e-24 S | 1e-7 | 3.58e-23 S |
+| Gate and bulk rows, real admittance | 1e-17 S | 1e-7 | 3.58e-23 S |
+| Imaginary admittance, all rows | 1e-20 S | 1e-7 | 1.27e-21 S |
+| Six-terminal charge sum | 1e-30 C | 0 | 1.23e-32 C |
+| Charge partial | 1e-26 F | 1e-6 | 5.96e-26 F |
+
+**Access-resistance roundoff.** The cards set `rshs = rshd = 0`, which the
+model raises to a 1 mΩ access resistance. At |Vd| = 0.7 V the drain
+current subtracts two terms near 1000 S × 0.7 V = 700 A. The drain and
+source diagonal conductances eliminate internal nodes from entries near
+1000 S. One unit in the last place at either magnitude is 2^-43, or about
+1.14e-13 A or S. Only Id, Gdd, Gss, Re(Ydd) and Re(Yss) needed more than
+the 1e-17 absolute floor. The largest difference was three such steps.
+A diagnostic run, separate from the grid above, replaced `rshs = 0` with
+`rshs = 50 nrs = 1` (and `rshd` likewise) in the original and adapted cards.
+All 864 cases then passed with 1e-17 A and S floors on those rows, with
+largest differences of 5.92e-18 A and 6.94e-18 S. On the original cards
+the 5e-13 floor limits sensitivity for the five entries above. For example,
+at SS `nmos_sram`, 21 nm, one fin and 25 °C in the off state, ngspice gives
+Is = −3.98e-13 A and Gsd = −2.85e-13 S. The 1e-17 floors on those entries
+allow the regression check to detect either value being replaced with zero.
+
+The same resolution sets the iteration's current tolerance: both sides use
+`abstol = 1e-12` A on the grid, with `reltol = 1e-11` and `vntol = 1e-12` V.
+With `abstol = 1e-16` A the Rust solve does not converge at, for one, TT
+`nmos_rvt`, 20 nm, three fins, 25 °C in saturation.
+
+The grid does not cover `NQSMOD`, `RGATEMOD` or `SHMOD` other than 0, noise,
+or transient response on the real cards. The ASAP7 inverter comparison is
+#658. The largest differences above are from the command at the start of this
+section on x86-64 Linux.
 
 #### BSIM-CMG charge, AC and switching
 

@@ -94,6 +94,10 @@ const JUMP_REFINEMENTS: usize = 16;
 /// ties share a rounding of their voltages divided by it as current.
 const FORCE_OHMS: f64 = 1e-7;
 
+/// A capacitance of a block that can jump counts as varying over a step
+/// when it moves by more than this fraction.
+const CAPACITANCE_STEP: f64 = 1e-6;
+
 /// Keep some margin for a changing error coefficient on the next step.
 const SAFETY: f64 = 0.9;
 /// The smallest factor a rejected step is scaled by.
@@ -639,9 +643,6 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     /// A capacitance corner ended the last step. Its published current
     /// spans the corner, so the predictor needs a right-sided estimate.
     after_crossing: bool,
-    /// For each node, the lowest node that voltage sources tie it to,
-    /// itself if none does. Sources in series carry one current.
-    islands: Vec<u32>,
     inductor_impedance: Vec<f64>,
     inductor_history: Vec<f64>,
     coupling_impedance: Vec<f64>,
@@ -929,7 +930,6 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             staged_capacitor_voltage: vec![0.0; capacitors],
             flat_before: true,
             after_crossing: false,
-            islands: source_islands(assembly),
             inductor_impedance: vec![0.0; inductors],
             inductor_history: vec![0.0; inductors],
             coupling_impedance: vec![0.0; assembly.couplings.len()],
@@ -1257,7 +1257,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         let (estimate, worst) = if switched {
             (0.0, None)
         } else if let Some(error) = correction {
-            if current_error && !self.groups.is_empty() {
+            if current_error && self.current_may_step() && self.charge_response(h)? {
                 self.error(coefficients.error_factor, h, true)
             } else {
                 error
@@ -1870,7 +1870,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                     self.tran.reltol * self.state.x[i].abs() + self.tran.abstol
                 };
             let weight = if charge && i >= nodes {
-                weight + self.charge_tolerance(i) / h
+                weight + self.update[i].abs()
             } else {
                 weight
             };
@@ -1888,20 +1888,28 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         (factor * (sum / count).sqrt(), worst)
     }
 
-    /// The voltage error of a moving terminal charge, in coulombs. A
-    /// source directly supplying it sees this error divided by the step
-    /// length. Zero for a branch with no such charge at either end.
-    fn charge_tolerance(&self, branch: usize) -> f64 {
-        let Some(slots) = voltage_source_slots(self.assembly).find(|s| s.rhs as usize == branch)
-        else {
-            return 0.0;
-        };
-        let island = |slot: u32| {
-            (slot != NO_SLOT)
-                .then(|| self.islands[self.assembly.pattern().row_of_slot(slot) as usize])
-        };
-        let ends = [island(slots.pb), island(slots.mb)];
-        let mut tolerance = 0.0;
+    /// Whether a current may step here: a charge that can jump is not
+    /// linear in the voltages over the step, or a current has alternated
+    /// over the last three steps, as the trapezoidal rule carries a step on.
+    fn current_may_step(&mut self) -> bool {
+        let s = &self.state;
+        let alternates = s.depth >= 2
+            && (self.assembly.node_count()..self.solved.len()).any(|i| {
+                let (a, b) = (self.solved[i], s.x[i]);
+                let (c, d) = (s.x_prev[i], s.x_prev2[i]);
+                (a - b) * (b - c) < 0.0
+                    && (b - c) * (c - d) < 0.0
+                    && (a - b).abs() > self.tran.reltol * a.abs() + self.tran.abstol
+            });
+        self.capacitance_varies(CAPACITANCE_STEP) || alternates
+    }
+
+    /// Solves into `update` the response of every unknown to the voltage
+    /// error of the moving terminal charges, divided by the step length.
+    /// The response follows series and controlled sources alike. False when
+    /// the Jacobian of the step cannot be solved.
+    fn charge_response(&mut self, h: f64) -> Result<bool, TranError> {
+        self.newton_rhs.fill(0.0);
         // A smooth charge, such as a diode's, earns no allowance.
         for group in &self.groups {
             let placed = &group.placed;
@@ -1912,10 +1920,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             for lane in 0..placed.lanes {
                 for row in 0..placed.terminals {
                     let node = placed.node(lane, row);
-                    if node == NO_SLOT
-                        || !ends.contains(&Some(self.islands[node as usize]))
-                        || group.trial.derivative(row, lane) == 0.0
-                    {
+                    if node == NO_SLOT || group.trial.derivative(row, lane) == 0.0 {
                         continue;
                     }
                     for col in 0..placed.terminals {
@@ -1923,13 +1928,14 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                         if at != NO_SLOT {
                             let v = self.solved[at as usize];
                             let voltage = self.tran.vntol + self.tran.reltol * v.abs();
-                            tolerance += charges.capacitance(row, col, lane).abs() * voltage;
+                            self.newton_rhs[node as usize] +=
+                                charges.capacitance(row, col, lane).abs() * voltage / h;
                         }
                     }
                 }
             }
         }
-        tolerance
+        Ok(self.solve_update()?.is_none())
     }
 
     fn worst_name(&self, index: Option<usize>) -> String {
@@ -2303,24 +2309,6 @@ fn left_of(t: f64) -> f64 {
 /// The index of `name` in `names`.
 fn position(names: &[String], name: &str) -> Option<usize> {
     names.iter().position(|candidate| candidate == name)
-}
-
-/// [`TransientAnalysis::islands`] of an assembly.
-fn source_islands(assembly: &Assembly) -> Vec<u32> {
-    let mut islands: Vec<u32> = (0..assembly.node_count() as u32).collect();
-    let row = |slot| assembly.pattern().row_of_slot(slot) as usize;
-    for slots in voltage_source_slots(assembly) {
-        if slots.pb == NO_SLOT || slots.mb == NO_SLOT {
-            continue;
-        }
-        let (p, m) = (islands[row(slots.pb)], islands[row(slots.mb)]);
-        for island in &mut islands {
-            if *island == p.max(m) {
-                *island = p.min(m);
-            }
-        }
-    }
-    islands
 }
 
 /// Branch-current unknowns of independent and controlled voltage sources.

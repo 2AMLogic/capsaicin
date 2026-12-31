@@ -33,13 +33,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use capsaicin_netlist::expr::normalize_param_name;
+use capsaicin_netlist::expr::{normalize_param_name, ThreeArgLimit};
 use capsaicin_netlist::parser::IncludeSearch;
 
 use crate::ast::{self, Arm, Element, ModelCard, Param, ParamValue, Statement};
 use crate::error::{Error, Location};
 use crate::expr::{Expr, Scope as ExprScope, Value};
 use crate::resolve::{self, BinRule, Instance, ResolvedInstance};
+use crate::wrapper::{self, WrapperDevice};
 
 /// Identifies one scope in a loaded [`Library`]: the library itself, or a
 /// subcircuit definition in it.
@@ -73,6 +74,9 @@ pub(crate) struct ScopeData {
     pub models: BTreeMap<Box<str>, SharedCard>,
     pub families: BTreeMap<Box<str>, Family>,
     pub elements: Vec<Element>,
+    /// First conditional or function directive written directly in this scope.
+    /// The single-device wrapper resolver evaluates neither guards nor functions.
+    pub unsupported_wrapper_directive: Option<(Box<str>, Location)>,
     /// The first definition inside an `.if` block of the body, which the
     /// reader cannot make conditional: resolving the subcircuit fails there.
     pub conditional_definition: Option<Location>,
@@ -83,7 +87,7 @@ pub(crate) struct ScopeData {
 pub struct Library {
     scopes: Vec<ScopeData>,
     globals: Globals,
-    global_nodes: Vec<Box<str>>,
+    global_nodes: Vec<GlobalNode>,
     scale: f64,
     bin_rule: BinRule,
     stats: LoadStats,
@@ -521,6 +525,12 @@ impl Library {
         resolve::resolve_each(self, instance, &resolved)
     }
 
+    /// Resolves a call of a subcircuit that wraps one compiled device: the
+    /// model, the nodes and the parameters of its `N` line ([`crate::wrapper`]).
+    pub fn resolve_wrapper(&self, instance: &Instance) -> Result<WrapperDevice, Error> {
+        wrapper::resolve_wrapper(self, instance)
+    }
+
     pub(crate) fn root(&self) -> &ScopeData {
         &self.scopes[0]
     }
@@ -567,20 +577,33 @@ impl Library {
         &self.globals
     }
 
-    /// Ground (including ngspice's default alias) and nodes declared
-    /// global can have connections outside the current subcircuit.
+    /// The series-resistor walk conservatively excludes ground and any
+    /// node declared global, since it may be reached through other calls.
     pub(crate) fn is_global_node(&self, node: &str) -> bool {
         node == "0"
             || node.eq_ignore_ascii_case("gnd")
             || self
                 .global_nodes
                 .iter()
-                .any(|global| global.eq_ignore_ascii_case(node))
+                .any(|global| global.name.eq_ignore_ascii_case(node))
+    }
+
+    pub(crate) fn is_wrapper_global_node(&self, scope: ScopeId, node: &str) -> bool {
+        self.global_nodes.iter().any(|global| {
+            (global.scope == ScopeId::ROOT || global.scope == scope)
+                && global.name.eq_ignore_ascii_case(node)
+        })
     }
 }
 
 impl ScopeId {
     pub(crate) const ROOT: ScopeId = ScopeId(0);
+}
+
+#[derive(Debug)]
+struct GlobalNode {
+    name: Box<str>,
+    scope: ScopeId,
 }
 
 /// A resolved parameter and, when it depends on a draw, its value with the draw shifted.
@@ -659,7 +682,7 @@ impl Globals {
         let result = match value {
             ParamValue::Num(n) => Ok((*n, None)),
             ParamValue::Expr(text) => Expr::parse(text)
-                .and_then(|e| e.eval_pair(self, 27.0))
+                .and_then(|e| e.eval_pair(self, 27.0, ThreeArgLimit::Clamp))
                 .map_err(|e| e.at(location.clone())),
         };
         self.active.borrow_mut().pop();
@@ -751,7 +774,7 @@ struct Loader {
     /// The `.if` blocks open inside subcircuits, each with the depth of the
     /// scope that opened it.
     conditionals: Vec<(usize, Arm)>,
-    global_nodes: Vec<Box<str>>,
+    global_nodes: Vec<GlobalNode>,
     scale: Option<(ParamValue, Location)>,
     stats: LoadStats,
     warnings: Vec<Warning>,
@@ -926,6 +949,28 @@ impl Loader {
     fn consume(&mut self, statement: &Statement, file: &Path) -> Result<(), Error> {
         let location = statement.location().clone();
         let depth = self.scope_stack.len();
+        // Guarded element lines can be selected by the MOSFET walk. The
+        // single-device wrapper resolver requires an unconditional definition.
+        let unsupported = match statement {
+            Statement::If(_) => Some(".if"),
+            Statement::ElseIf(_) => Some(".elseif"),
+            Statement::Else(_) => Some(".else"),
+            Statement::EndIf(_) => Some(".endif"),
+            Statement::Other(keyword, _)
+                if keyword.starts_with(".if")
+                    || keyword.starts_with(".else")
+                    || &**keyword == ".func" =>
+            {
+                Some(keyword.as_ref())
+            }
+            _ => None,
+        };
+        if let Some(directive) = unsupported {
+            let current = *self.scope_stack.last().unwrap();
+            self.scopes[current.0]
+                .unsupported_wrapper_directive
+                .get_or_insert_with(|| (directive.into(), location.clone()));
+        }
         if matches!(
             statement,
             Statement::Param(..) | Statement::Model(_) | Statement::SubcktStart { .. }
@@ -971,7 +1016,9 @@ impl Loader {
                 self.scopes[current.0].params.extend(pairs.iter().cloned());
             }
             Statement::Global(nodes, _) => {
-                self.global_nodes.extend(nodes.iter().cloned());
+                let scope = *self.scope_stack.last().unwrap();
+                self.global_nodes
+                    .extend(nodes.iter().cloned().map(|name| GlobalNode { name, scope }));
             }
             Statement::Model(card) => {
                 let current = *self.scope_stack.last().unwrap();
@@ -1030,6 +1077,7 @@ impl Loader {
                     });
                     // Every scope created after this one is inside it.
                     self.scopes.truncate(id.0);
+                    self.global_nodes.retain(|global| global.scope < id);
                 } else {
                     let _ = self.scopes[parent.0].subckts.entry(closed).or_insert(id);
                 }

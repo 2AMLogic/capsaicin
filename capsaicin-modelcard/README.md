@@ -26,6 +26,14 @@ need the installed PDKs, and on a hand-written library otherwise. Its
 expressions are parsed and evaluated by `capsaicin-netlist`'s expression
 evaluator, the workspace's one.
 
+For SG13G2 bipolar devices, load a deterministic section of `cornerHBT.lib`
+with `Library::load_section` and call `Library::resolve_sg13_hbt` with the
+wrapper instance and the circuit temperature in °C. The result holds the
+VBIC 1.3 arguments and substrate and thermal connections. The HBT binder
+accepts direct temperature expressions in the model card and diagnoses
+scalar corner or wrapper definitions that read `temper`.
+[SG13G2 HBT binding and DC checks](../docs/verilog-a.md#sg13g2-hbt-wrappers-in-dc).
+
 The guide, the measured rules and the timings are in
 [`docs/modelcard.md`](../docs/modelcard.md).
 
