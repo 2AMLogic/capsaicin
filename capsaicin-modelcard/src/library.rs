@@ -40,6 +40,7 @@ use crate::ast::{self, Element, ModelCard, Param, ParamValue, Statement};
 use crate::error::{Error, Location};
 use crate::expr::{Expr, Scope as ExprScope, Value};
 use crate::resolve::{self, BinRule, Instance, ResolvedInstance};
+use crate::wrapper::{self, WrapperDevice};
 
 /// Identifies one scope in a loaded [`Library`]: the library itself, or a
 /// subcircuit definition in it.
@@ -480,6 +481,12 @@ impl Library {
             resolved.push((id, diode));
         }
         resolve::resolve_each(self, instance, &resolved)
+    }
+
+    /// Resolves a call of a subcircuit that wraps one compiled device: the
+    /// model, the nodes and the parameters of its `N` line ([`crate::wrapper`]).
+    pub fn resolve_wrapper(&self, instance: &Instance) -> Result<WrapperDevice, Error> {
+        wrapper::resolve_wrapper(self, instance)
     }
 
     pub(crate) fn root(&self) -> &ScopeData {

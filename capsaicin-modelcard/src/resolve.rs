@@ -624,10 +624,10 @@ fn resolve_instances(
 /// a bare number on the call's line, which ngspice's HSPICE mode treats
 /// differently from an expression when it picks a bin.
 #[derive(Clone)]
-struct Passed {
-    name: Box<str>,
-    value: Resolved,
-    literal: bool,
+pub(crate) struct Passed {
+    pub(crate) name: Box<str>,
+    pub(crate) value: Resolved,
+    pub(crate) literal: bool,
 }
 
 /// Wiring to the current scope's port. Sharing a port is harmless as long
@@ -1410,7 +1410,7 @@ struct LocalParameter<'a> {
 }
 
 #[derive(Clone)]
-struct Bindings<'a> {
+pub(crate) struct Bindings<'a> {
     lib: &'a Library,
     locals: Vec<LocalParameter<'a>>,
     /// Index of the latest binding for ordinary numerical lookups.
@@ -1424,7 +1424,7 @@ struct Bindings<'a> {
 }
 
 impl<'a> Bindings<'a> {
-    fn new(lib: &'a Library) -> Self {
+    pub(crate) fn new(lib: &'a Library) -> Self {
         Self {
             lib,
             locals: Vec::new(),
@@ -1446,7 +1446,7 @@ impl<'a> Bindings<'a> {
     /// `.param picked={gain}` above a later `.param gain=7` reads 7, as
     /// ngspice-47 does. `multiplier` is the effective `m` of the call when
     /// `scope` declares one.
-    fn enter(
+    pub(crate) fn enter(
         &self,
         scope: &'a ScopeData,
         passed: &[Passed],
@@ -1586,7 +1586,11 @@ impl<'a> Bindings<'a> {
 }
 
 impl ParamValue {
-    fn eval_pair(&self, scope: &dyn ExprScope, at: &Location) -> Result<Resolved, Error> {
+    pub(crate) fn eval_pair(
+        &self,
+        scope: &dyn ExprScope,
+        at: &Location,
+    ) -> Result<Resolved, Error> {
         let out = match self {
             ParamValue::Num(n) => (*n, None),
             ParamValue::Expr(text) => Expr::parse(text)

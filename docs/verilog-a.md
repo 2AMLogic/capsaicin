@@ -1322,6 +1322,85 @@ cargo run -p capsaicin-verilog-a --example resolve -- \
   <IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/mosvar/mosvar.va
 ```
 
+#### SG13G2 passive wrappers
+
+The two comparisons above and the MoM comparison bind a model from values
+written for them. `tools/oracle/sg13-wrappers` starts from the PDK instead.
+For one `X` line of `rsil`, `rhigh`, `rppd`, `cap_cmomi` or `cap_cmomf`,
+`capsaicin-modelcard` reads the `res_typ` section of `cornerRES.lib` and
+the `cap_typ` section of `cornerCAP.lib` at the revision `osdi.lock` pins,
+and gives the model type, the node of each model port and every parameter
+of the `N` line and the `.model` card
+([`resolve_wrapper`](../capsaicin-modelcard/src/wrapper.rs)). The check
+[builds each circuit from that](../capsaicin-verilog-a-devices/tests/sg13_wrappers/compare.rs);
+ngspice runs the same `X` line, and its `listing expand` is the reference
+for the binding. Type, card, element, nodes and parameter names must be
+equal, and values within 1e-12 relative. An argument the wrapper does not
+declare, an unknown selector, a value outside the model's range, a
+mismatch draw, or a parameter the block does not have is an error.
+
+Coverage is nominal `res_typ` and `cap_typ` at -40, 27 and 125 °C:
+
+| Wrapper | Arguments (others take the library's defaults) |
+|---|---|
+| `rsil` | `w=1u l=2u`; `w=2u l=5u m=2 sw_et=1` |
+| `rhigh` | `w=0.75u l=1.4u m=3 b=1 sw_et=1`; none |
+| `rppd` | `w=1.2u l=3u sw_et=1` |
+| `cap_cmomi` | none; `w=10u l=60u mmin=2 feed=same m=2` |
+| `cap_cmomf` | none; `w=12u l=30u mmin=2 mmax=4 m=3` |
+
+A resistor is biased at -0.1, 0.1 and 0.8 V from port 1 to port 2 with its
+substrate `bn` at -0.3 V. The currents of all three ports, their
+differential conductances to each port (AC at 1 mHz) and the thermal node
+are compared; the rise of the self-heated `rhigh` reaches 3.08 K, that of
+`rsil` with `sw_et=1` 223 K. A MoM capacitor is held at (1, -0.3) V and
+(-2, 3) V and excited at each port in turn at 1 MHz, 1, 10, 30, 50 and
+100 GHz. The public `cap_cmomi` wrapper has two ports and ties the model's
+`SUB` to ground, so the substrate is not a port a caller can drive:
+capsaicin reads its current through a source of its own, and it is compared
+with what ngspice's two port currents leave over.
+
+The transient is one loaded circuit
+([deck](../tools/oracle/decks/sg13-wrapper-ramp.sp.in)): a 0 to 1 V ramp
+through 1 kOhm into `cap_cmomi` (`m=2` case), whose other port returns
+through 50 Ohm, with `cap_cmomf` (`m=3` case) as a load. Source and port
+currents and both port voltages are compared every 10 ps to 600 ps, both
+simulators taking trapezoidal steps of at most 0.1 ps.
+
+What the observables reach: resistor DC and conductance exercise the
+resistive equations with end resistance, velocity saturation, temperature
+coefficients and self-heating, and none of its capacitances or thermal
+capacitance. MoM DC exercises the leakage conductances only. MoM AC solves
+the series resistance, the capacitances and, for `cap_cmomi`, the
+skin-effect and core inductances and the substrate network. The ramp
+integrates those charges and `cap_cmomi`'s inductive fluxes, the latter a
+small effect at these edges; the sensitivity of the AC comparison to the
+inductance is what the [MoM comparison](../tools/oracle/mom-device)
+measures. Corners, mismatch, `trise` and deck execution are not covered.
+
+Measured on 2026-12-31 on Linux x86-64 (Intel Xeon Platinum 8488C), one
+simulation thread, ngspice 47 and openvaf-r v24.0.2mob, with
+`tools/oracle/sg13-wrappers`. A value passes when its difference is at
+most `absolute + relative × scale`, the scale being the reference value,
+for an AC component the magnitude of its complex current, and for the
+substrate current the sum of the currents of that excitation.
+
+| Observable | Absolute allowance | Relative allowance | Maximum absolute difference |
+|---|---:|---:|---:|
+| Resistor DC current (A) | 1e-15 | 1e-9 | 6.9e-17 |
+| Resistor conductance (S) | 1e-14 | 1e-9 | 1.5e-16 |
+| Temperature rise (K) | 1e-10 | 1e-9 | 5.7e-14 |
+| MoM DC current (A) | 1e-15 | 1e-9 | 1.8e-16 |
+| MoM AC current per 1 V (A) | 1e-18 | 1e-7 | 2.4e-15 |
+
+The MoM DC floor is wider than the 2e-16 A of the MoM comparison: these
+biases put 1 V and more on nodes joined by the model's series conductance,
+and the measured 1.8e-16 A is that roundoff. A transient value is within
+1e-6 of the largest magnitude its signal reaches; the largest measured
+difference is 5.4e-8. The command also shows that swapped nodes, a changed
+or missing parameter, a 1% change of a current or voltage, a nonfinite or
+missing row and a narrower `rhigh` each fail.
+
 #### VBIC 1.3
 
 **Status, 2026-12-29 (#598).** The compiler reads the SG13G2 HBT model,

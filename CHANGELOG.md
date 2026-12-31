@@ -8,6 +8,11 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- `capsaicin_modelcard::Library::resolve_wrapper` reads a subcircuit that
+  wraps one compiled (Verilog-A) device, and
+  `tools/oracle/sg13-wrappers` checks the five SG13G2 passive wrappers
+  resolved that way against ngspice in binding, DC, AC and transient
+  (#668).
 - `capsaicin::bsim4::MosfetBlock` solves DC operating points of circuits
   with BSIM4 devices, with internal nodes for the drain and source
   resistances, and matches ngspice-47 on committed circuit decks. It has no

@@ -1,0 +1,466 @@
+#!/usr/bin/env python3
+"""Hold the SG13G2 passive wrappers to pinned ngspice, from the library files.
+
+The five public wrappers rsil, rhigh, rppd, cap_cmomi and cap_cmomf are
+resolved twice: by ngspice, and by capsaicin-modelcard from the same pinned
+PDK files, with the blocks capsaicin's own compiler writes. The bindings, DC,
+AC and a loaded transient ramp are compared. Vendor files, generated Rust and
+binaries stay outside the repository, under CAPSAICIN_ORACLE_HOME.
+"""
+
+import argparse
+import importlib.machinery
+import importlib.util
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def load(name):
+    """The pinned-source, deck and tolerance helpers of a sibling command."""
+    loader = importlib.machinery.SourceFileLoader(name, str(HERE / name))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    sys.dont_write_bytecode = True
+    loader.exec_module(module)
+    return module
+
+
+passives = load("sg13-passives")
+ROOT, VA, MODELS, output = passives.ROOT, passives.VA, passives.MODELS, passives.output
+
+MODULES = ("r3_cmc", "cap_cmomi", "cap_cmomf")
+DISCIPLINE = VA / "mosvar/discipline.h"
+CONSTANTS = HERE / "include/constants.vams"
+INPUTS = [VA / m for m in MODULES] + [DISCIPLINE] + [
+    MODELS / f
+    for f in (
+        "cornerRES.lib",
+        "resistors_mod.lib",
+        "resistors_stat.lib",
+        "capacitors_mod_mismatch.lib",
+        "capacitors_stat.lib",
+        "cornerCAP.lib",
+        "capacitors_mod.lib",
+        "cap_cmomi.lib",
+        "cap_cmomf.lib",
+    )
+]
+COMPARE = ROOT / "capsaicin-verilog-a-devices/tests/sg13_wrappers/compare.rs"
+
+# The X line of each case: wrapper and arguments. An absent argument is the
+# library's default.
+CASES = {
+    "rsil": ("rsil", "w=1e-6 l=2e-6"),
+    "rsil-m": ("rsil", "w=2e-6 l=5e-6 m=2 sw_et=1"),
+    "rhigh": ("rhigh", "w=0.75e-6 l=1.4e-6 m=3 b=1 sw_et=1"),
+    "rhigh-default": ("rhigh", ""),
+    "rppd": ("rppd", "w=1.2e-6 l=3e-6 sw_et=1"),
+    "cmomi": ("cap_cmomi", ""),
+    "cmomi-same": ("cap_cmomi", "w=10e-6 l=60e-6 mmin=2 feed=same m=2"),
+    "cmomf": ("cap_cmomf", ""),
+    "cmomf-m": ("cap_cmomf", "w=12e-6 l=30e-6 mmin=2 mmax=4 m=3"),
+}
+TEMPS = (-40, 27, 125)
+# The nodes of each X line, and the DC volts on them. A resistor's third node
+# is its substrate `bn`; cap_cmomi ties its model's substrate to ground.
+RESISTOR = ("a b s", ((-0.1, 0, -0.3), (0.1, 0, -0.3), (0.8, 0, -0.3)))
+MOM = ("p m", ((1, -0.3), (-2, 3)))
+# 1 mHz for a resistor: its differential conductance with the thermal state
+# following.
+RESISTOR_HZ = (1e-3,)
+MOM_HZ = (1e6, 1e9, 1e10, 3e10, 5e10, 1e11)
+RAMP = ("cmomi-same", "cmomf-m")
+RAMP_SIGNALS = ("i(vt)", "i(vp)", "i(vm)", "i(vf)", "v(p)", "v(m)")
+
+# (absolute floor, relative tolerance) of each observable, in A, A per 1 V of
+# excitation or K. The relative part of an AC component is of the magnitude of
+# its complex current. A transient value is instead held to a share of the
+# largest magnitude of its signal.
+TOL = {
+    "R:dc": (1e-15, 1e-9),
+    "R:dT": (1e-10, 1e-9),
+    "R:ac": (1e-14, 1e-9),
+    "C:dc": (1e-15, 1e-9),
+    "C:ac": (1e-18, 1e-7),
+}
+RAMP_SHARE = 1e-6
+BINDING_RTOL = 1e-12
+
+
+def resistor(wrapper):
+    return wrapper.startswith("r")
+
+
+def case_line(name, wrapper, arguments):
+    nodes = (RESISTOR if resistor(wrapper) else MOM)[0]
+    return f"{name}|{wrapper}|{nodes}|{arguments}"
+
+
+def generate(work, source, repo, rev):
+    """The blocks and their comparison, in a crate outside the repository."""
+    compiler = output(HERE / "osdi", "--compiler")
+    include = source / "include"
+    include.mkdir()
+    shutil.copyfile(source / DISCIPLINE, include / "disciplines.vams")
+    # r3_cmc includes it under its own name.
+    shutil.copyfile(source / DISCIPLINE, include / DISCIPLINE.name)
+    shutil.copyfile(CONSTANTS, include / "constants.vams")
+    crate = work / "block"
+    src = crate / "src"
+    src.mkdir(parents=True)
+    deps = ("capsaicin", "capsaicin-modelcard", "capsaicin-verilog-a", "capsaicin-verilog-a-devices")
+    (crate / "Cargo.toml").write_text(
+        '[workspace]\n[package]\nname="sg13-wrappers"\nversion="0.0.0"\nedition="2021"\n'
+        "publish=false\n[dependencies]\n"
+        + "".join(f'{d} = {{ path = "{ROOT / d}" }}\n' for d in deps)
+        + "[lints.rust]\nnon_snake_case=\"allow\"\n"
+    )
+    shutil.copyfile(ROOT / "Cargo.lock", crate / "Cargo.lock")
+    shutil.copyfile(COMPARE, src / "main.rs")
+    (crate / "rustfmt.toml").touch()
+    for model in MODULES:
+        va = VA / model / (model + ".va")
+        subprocess.run(
+            [compiler, "--target_cpu", "generic", "-D__NGSPICE__", "-I", include,
+             "-o", work / (model + ".osdi"), va],
+            cwd=source,
+            check=True,
+        )
+        notices = []
+        if model == "r3_cmc":
+            for name in ("LICENSE.txt", "NOTICE.txt"):
+                notices += ["--notice", VA / model / name]
+        dest = src / (model + ".rs")
+        with dest.open("w") as rust:
+            subprocess.run(
+                ["cargo", "run", "-q", "--manifest-path", ROOT / "Cargo.toml",
+                 "-p", "capsaicin-verilog-a", "--example", "emit", "--",
+                 "-Iinclude", "--repository", repo, "--revision", rev,
+                 "--command", "tools/oracle/sg13-wrappers", *notices,
+                 "--module", model, va],
+                cwd=source,
+                stdout=rust,
+                check=True,
+            )
+        subprocess.run(
+            ["rustfmt", "--edition", "2021", "--config-path", crate / "rustfmt.toml", dest],
+            check=True,
+        )
+    subprocess.run(
+        ["cargo", "build", "-q", "--manifest-path", crate / "Cargo.toml"],
+        check=True,
+        env={
+            **os.environ,
+            "CARGO_PROFILE_DEV_DEBUG": "0",
+            "CARGO_TARGET_DIR": str(crate / "target"),
+        },
+    )
+    return crate / "target/debug/sg13-wrappers"
+
+
+def assignments(text):
+    fields = re.sub(r"\s*=\s*", "=", text).split()
+    return dict(field.split("=", 1) for field in fields)
+
+
+def listed(listing):
+    """What `listing expand` says of the one compiled device of the call X1."""
+    elements = re.findall(r": n\.x1\.(\S+) (.*?) x1:(\S+)(.*)$", listing, re.MULTILINE)
+    cards = re.findall(r": \.model x1:(\S+) (\S+)(.*)$", listing, re.MULTILINE)
+    if len(elements) != 1 or len(cards) != 1 or elements[0][2] != cards[0][0]:
+        raise ValueError("expected one compiled device and its card in the listing")
+    (element, nodes, card, inst), (_, kind, params) = elements[0], cards[0]
+    return {
+        "type": kind,
+        "card": card,
+        "element": element,
+        "nodes": nodes.split(),
+        "inst": {k: float(v) for k, v in assignments(inst).items()},
+        "model": {k: float(v) for k, v in assignments(params).items()},
+    }
+
+
+def bound(text):
+    """What the generated crate's `bind` prints."""
+    result = {"inst": {}, "model": {}}
+    for line in text.splitlines():
+        kind, *rest = line.split()
+        if kind in ("inst", "model"):
+            key, value = rest
+            result[kind][key] = float(value)
+        elif kind == "nodes":
+            result[kind] = rest
+        else:
+            [result[kind]] = rest
+    return result
+
+
+def compare_binding(name, reference, got):
+    for field in ("type", "card", "element", "nodes"):
+        if reference[field] != got.get(field):
+            raise ValueError(f"{name} {field}: got {got.get(field)}, ngspice has {reference[field]}")
+    for group in ("inst", "model"):
+        want, have = reference[group], got[group]
+        if want.keys() != have.keys():
+            raise ValueError(
+                f"{name} {group}: missing {want.keys() - have.keys()}, "
+                f"unexpected {have.keys() - want.keys()}"
+            )
+        for key, value in want.items():
+            if not math.isclose(have[key], value, rel_tol=BINDING_RTOL, abs_tol=0):
+                raise ValueError(f"{name} {group} {key}: got {have[key]!r}, want {value!r}")
+
+
+def rows(text):
+    result = {}
+    for line in text.splitlines():
+        signal, point, value = line.split()
+        key = (signal, float(point))
+        if key in result:
+            raise ValueError(f"duplicate row: {line}")
+        result[key] = float(value)
+    return result
+
+
+def compare(reference, results, title, resistive, worst):
+    if not reference or reference.keys() != results.keys():
+        raise ValueError(f"{title}: missing or unexpected rows {reference.keys() ^ results.keys()}")
+    for key, want in reference.items():
+        signal = key[0]
+        kind = ("R:" if resistive else "C:") + (
+            "dT" if signal == "dT" else "dc" if signal.startswith("dc:") else "ac"
+        )
+        atol, rtol = TOL[kind]
+        got = results[key]
+        if not math.isfinite(got) or not math.isfinite(want):
+            raise ValueError(f"{title} {key}: non-finite value")
+        scale = abs(want)
+        if kind.endswith("ac"):
+            excited, part, source = signal.split(":")
+            other = f"{excited}:{'im' if part == 're' else 're'}:{source}"
+            scale = math.hypot(want, reference[other, key[1]])
+        if signal.endswith(":vgnd2"):
+            # ngspice has no source there: its value is a sum of the port
+            # currents, and carries their roundoff.
+            excitation = signal.split(":")[0]
+            scale = sum(
+                abs(v) for (other, hz), v in reference.items()
+                if hz == key[1] and other.split(":")[0] == excitation
+            )
+        share = abs(got - want) / (atol + rtol * scale)
+        worst[kind + " absolute"] = max(worst.get(kind + " absolute", 0), abs(got - want))
+        if share > 1:
+            raise ValueError(
+                f"{title} {key}: got {got:.15g}, want {want:.15g} ({share:.3g} times tolerance)"
+            )
+        worst[kind] = max(worst.get(kind, 0), share)
+
+
+def compare_ramp(reference, results, worst):
+    if not reference or reference.keys() != results.keys():
+        raise ValueError("ramp: missing or unexpected rows")
+    peaks = {}
+    for (signal, _), want in reference.items():
+        peaks[signal] = max(peaks.get(signal, 0), abs(want))
+    for key, want in reference.items():
+        got = results[key]
+        if not math.isfinite(got) or not math.isfinite(want) or peaks[key[0]] == 0:
+            raise ValueError(f"ramp {key}: non-finite value or a dead signal")
+        share = abs(got - want) / (RAMP_SHARE * peaks[key[0]])
+        if share > 1:
+            raise ValueError(f"ramp {key}: got {got:.15g}, want {want:.15g}")
+        worst[key[0]] = max(worst.get(key[0], 0), share * RAMP_SHARE)
+
+
+def point_deck(run, ngspice, models, name, temp, volts, frequencies):
+    """ngspice's DC and AC of one case, and its expansion of the call."""
+    wrapper, arguments = CASES[name]
+    nodes = (RESISTOR if resistor(wrapper) else MOM)[0].split()
+    sources = [f"v{n}" for n in nodes]
+    analyses = ["op", "wrdata dc.txt " + " ".join(f"i({s})" for s in sources)]
+    if resistor(wrapper):
+        analyses.append("wrdata dt.txt v(x1.dt)")
+    for excited, _ in enumerate(nodes):
+        analyses += [f"alter @{s}[acmag]={int(k == excited)}" for k, s in enumerate(sources)]
+        for k, hz in enumerate(frequencies):
+            analyses += [
+                f"ac lin 1 {hz!r} {hz!r}",
+                f"wrdata ac{excited}_{k}.txt " + " ".join(f"i({s})" for s in sources),
+            ]
+    passives.TEMPLATES = HERE / "decks"
+    passives.deck(
+        run,
+        "sg13-wrapper-point",
+        {
+            "MODELS": models,
+            "NODES": " ".join(nodes),
+            "WRAPPER": wrapper,
+            "ARGUMENTS": arguments,
+            "SOURCES": "\n".join(f"v{n} {n} 0 dc {v!r} ac 0" for n, v in zip(nodes, volts)),
+            "TEMP": temp,
+            "ANALYSES": "\n".join(analyses),
+        },
+        ngspice,
+    )
+    result = {}
+    # cap_cmomi's model has a third port tied to ground: its current is what
+    # the two sources do not account for.
+    grounded = wrapper == "cap_cmomi"
+    [dc] = passives.table(run, "dc.txt", 1 + len(nodes))
+    for source, value in zip(sources, dc[1:]):
+        result["dc:" + source, 0.0] = value
+    if grounded:
+        result["dc:vgnd2", 0.0] = -sum(dc[1:])
+    if resistor(wrapper):
+        [[_, result["dT", 0.0]]] = passives.table(run, "dt.txt", 2)
+    for excited, _ in enumerate(nodes):
+        for k, hz in enumerate(frequencies):
+            # One scale column, then a real and an imaginary part per source.
+            [row] = passives.table(run, f"ac{excited}_{k}.txt", 1 + 2 * len(nodes))
+            parts = [complex(*row[1 + 2 * s : 3 + 2 * s]) for s in range(len(sources))]
+            currents = dict(zip(sources, parts))
+            if grounded:
+                currents["vgnd2"] = -sum(parts)
+            for source, value in currents.items():
+                result[f"ac{excited}:re:{source}", float(hz)] = value.real
+                result[f"ac{excited}:im:{source}", float(hz)] = value.imag
+    return result, listed((run / "cards.txt").read_text())
+
+
+def ramp_oracle(run, ngspice, models, temp):
+    values = {"MODELS": models, "TEMP": temp}
+    for k, name in enumerate(RAMP, 1):
+        values[f"WRAPPER{k}"], values[f"ARGUMENTS{k}"] = CASES[name]
+    passives.deck(run, "sg13-wrapper-ramp", values, ngspice)
+    table = passives.table(run, "ramp.txt", 1 + len(RAMP_SIGNALS))
+    result = {}
+    for row in table:
+        step = round(row[0] / 10e-12)
+        if step and abs(row[0] - step * 10e-12) < 1e-18:
+            for signal, value in zip(RAMP_SIGNALS, row[1:]):
+                result[signal, float(step * 10)] = value
+    if len(result) != 60 * len(RAMP_SIGNALS):
+        raise ValueError(f"the ramp of {run} does not cover the 10 ps grid")
+    return result
+
+
+def altered(reference, results, check):
+    """`check` must refuse each way of altering what it compares."""
+    try:
+        check(reference, results)
+    except ValueError:
+        return
+    raise ValueError("an altered comparison passed")
+
+
+def measure(work, args):
+    source, repo, rev = passives.pin(work, args.pdk, INPUTS)
+    exe = generate(work, source, repo, rev)
+    ngspice = output(HERE / "ngspice", "--path")
+    models = source / MODELS
+    env = {**os.environ, "SG13_MODELS": str(models)}
+    (work / "cases.txt").write_text(
+        "".join(case_line(n, *case) + "\n" for n, case in CASES.items())
+    )
+
+    def capsaicin(*arguments):
+        return output(exe, *map(str, arguments), cwd=work, env=env)
+
+    worst, kept = {}, {}
+    for name, (wrapper, _) in CASES.items():
+        nodes, biases = RESISTOR if resistor(wrapper) else MOM
+        frequencies = RESISTOR_HZ if resistor(wrapper) else MOM_HZ
+        binding = bound(capsaicin("bind", name))
+        rise = 0
+        for temp in TEMPS:
+            for k, volts in enumerate(biases):
+                live, listing = point_deck(
+                    work / f"{name}_{temp}_{k}", ngspice, models, name, temp, volts, frequencies
+                )
+                compare_binding(name, listing, binding)
+                got = rows(
+                    capsaicin(
+                        "point", name, temp,
+                        ",".join(map(repr, volts)), ",".join(map(repr, frequencies)),
+                    )
+                )
+                compare(live, got, f"{name} {temp} C {volts}", resistor(wrapper), worst)
+                rise = max(rise, live.get(("dT", 0.0), 0))
+                kept[name] = (listing, binding, live, got)
+        if resistor(wrapper):
+            print(f"{name}: largest thermal-node rise {rise:.6g} K")
+            if name == "rhigh" and not rise > 0.1:
+                raise ValueError("the self-heated rhigh case does not heat")
+        print(f"{name}: binding and DC/AC agree with ngspice", flush=True)
+    print("largest DC/AC differences, as shares of tolerance:", worst)
+
+    ramp_worst = {}
+    for temp in TEMPS:
+        live = ramp_oracle(work / f"ramp_{temp}", ngspice, models, temp)
+        got = rows(capsaicin("ramp", *RAMP, temp))
+        compare_ramp(live, got, ramp_worst)
+    print("largest ramp differences, as shares of each signal's peak:", ramp_worst, flush=True)
+
+    # The checks must be able to fail.
+    listing, binding, live, got = kept["rhigh"]
+    swapped = dict(binding, nodes=[binding["nodes"][k] for k in (0, 2, 1, 3)])
+    changed = dict(binding, model=dict(binding["model"], rsh=binding["model"]["rsh"] * 1.001))
+    missing = dict(binding, inst={k: v for k, v in binding["inst"].items() if k != "trise"})
+    for bad in (swapped, changed, missing):
+        altered(listing, bad, lambda a, b: compare_binding("altered", a, b))
+    key = ("dc:va", 0.0)
+    for bad in (
+        got | {key: got[key] * 1.01},
+        got | {key: math.nan},
+        {k: v for k, v in got.items() if k != key},
+    ):
+        altered(live, bad, lambda a, b: compare(a, b, "altered", True, {}))
+    wave = rows(capsaicin("ramp", *RAMP, TEMPS[-1]))
+    altered(
+        ramp_oracle(work / "ramp_altered", ngspice, models, TEMPS[-1]),
+        wave | {("v(p)", 100.0): wave["v(p)", 100.0] * 1.01},
+        lambda a, b: compare_ramp(a, b, {}),
+    )
+    # A binding altered before simulation: a narrower rhigh against ngspice's.
+    (work / "cases.txt").write_text(
+        case_line("rhigh", "rhigh", CASES["rhigh"][1].replace("w=0.75e-6", "w=0.74e-6")) + "\n"
+    )
+    wrong = rows(capsaicin("point", "rhigh", TEMPS[-1], "0.8,0,-0.3", "0.001"))
+    altered(live, wrong, lambda a, b: compare(a, b, "altered width", True, {}))
+    # Inputs the library path does not handle are refused, not defaulted.
+    for wrapper, arguments, message in (
+        ("rhigh", "nf=2", "declares no parameter"),
+        ("cap_cmomi", "feed=single", "not a number or a selector"),
+        ("rppd", "mm_ok=1", "statistical"),
+        ("cap_cmomf", "w=-1", "out of range for parameter 'w'"),
+    ):
+        proc = subprocess.run(
+            [exe, "resolve", case_line("bad", wrapper, arguments)],
+            cwd=work, env=env, capture_output=True, text=True, check=False,
+        )
+        if proc.returncode != 1 or message not in proc.stderr:
+            raise ValueError(f"{wrapper} {arguments} was not refused: {proc.stderr}")
+    print("Altered bindings and observables, and unsupported inputs, are refused.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pdk", type=Path, help="use an existing checkout at the pinned revision")
+    parser.add_argument(
+        "--keep", action="store_true", help="retain the generated blocks, OSDI files and decks"
+    )
+    args = parser.parse_args()
+    passives.run(parser, args, "sg13-wrappers", measure)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        raise SystemExit(f"sg13-wrappers: {error}") from error

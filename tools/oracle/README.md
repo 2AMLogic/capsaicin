@@ -114,7 +114,8 @@ installs the models on every run because they take under a minute to compile.
 Then it installs the toolchain and runs `tools/oracle/psp-device --check`
 ([below](#the-psp-block)), once the oracle has confirmed the expected file
 the block is held to. The same job runs the [BSIM-CMG comparison](#the-bsim-cmg-block),
-`tools/oracle/mom-device --check` and `tools/oracle/sg13-passives`. `capsaicin/tests/ci_workflow.rs` holds
+`tools/oracle/mom-device --check`, `tools/oracle/sg13-passives` and
+[`tools/oracle/sg13-wrappers`](#sg13g2-passive-wrappers). `capsaicin/tests/ci_workflow.rs` holds
 the job to the order of those steps and to the cache it shares.
 
 [`.github/workflows/netlist.yml`](../../.github/workflows/netlist.yml) and
@@ -451,6 +452,16 @@ The maximum resistor conductance error was 5.56e-17 S (allowance 1e-14 S
 plus 1e-9 relative). The maximum MOSVAR ramp error was 1.64e-10 A
 (1e-12 A plus 5e-4 relative). The full results table includes the AC
 components and capacitance. [Measured errors and tolerances](../../docs/verilog-a.md#r3_cmc-and-mosvar).
+
+## SG13G2 passive wrappers
+
+Run `tools/oracle/sg13-wrappers` from the repository root, with the same
+requirements as `sg13-passives`; `--keep` and `--pdk PATH` are as above.
+It resolves the public `rsil`, `rhigh`, `rppd`, `cap_cmomi` and
+`cap_cmomf` wrappers from the pinned PDK files with `capsaicin-modelcard`,
+and compares the bindings, DC, AC and a loaded ramp with live ngspice
+running the same `X` lines. There is no committed table of values.
+[Coverage and tolerances](../../docs/verilog-a.md#sg13g2-passive-wrappers).
 
 ## SG13G2 HBT block
 

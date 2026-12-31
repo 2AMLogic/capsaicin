@@ -18,7 +18,9 @@ name: Oracle
 # tools/oracle/mom-device does the same for the SG13G2 MoM capacitors.
 # tools/oracle/sg13-passives also checks the R3_CMC and MOSVAR blocks against
 # live ngspice and recorded values. tools/oracle/sg13-hbt compares the VBIC
-# block with live ngspice.
+# block with live ngspice. tools/oracle/sg13-wrappers resolves the public
+# passive wrappers from the PDK library files and compares them with live
+# ngspice.
 # See tools/oracle/README.md.
 
 on:
@@ -155,6 +157,9 @@ jobs:
 
       - name: Compare the generated SG13G2 resistor and varactor blocks with ngspice
         run: tools/oracle/sg13-passives
+
+      - name: Compare the SG13G2 passive wrappers, resolved from the library, with ngspice
+        run: tools/oracle/sg13-wrappers
 
       - name: Compare the generated SG13G2 HBT block with ngspice
         run: tools/oracle/sg13-hbt
