@@ -8,13 +8,11 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
-
 use capsaicin_verilog_a::graph::{Inputs, NodeId, NodeKind, Simparam, Value};
 use capsaicin_verilog_a::{
-    Config, EvalError, FlowSplitError, FsProvider, Function, Jacobian, JacobianError, Lowerer,
-    Model, Parser, Preprocessor, Type, UnaryOp,
+    EvalError, FlowSplitError, Function, Jacobian, JacobianError, Model, Type, UnaryOp,
 };
+use common::model::{conserved, lower_fixture, one_model};
 
 /// The disciplines of the smoke models, as `disciplines.va` declares them.
 const ELECTRICAL: &str = "\
@@ -28,33 +26,6 @@ const ELECTRICAL: &str = "\
 /// `Constants::default` uses.
 const K: f64 = 1.3806503e-23;
 const Q: f64 = 1.602176462e-19;
-
-fn fixture(relative: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/smoke")
-        .join(relative)
-}
-
-fn parse_fixture(relative: &str) -> capsaicin_verilog_a::SyntaxTree {
-    let stream = Preprocessor::new(Config::default(), Box::new(FsProvider))
-        .preprocess_file(fixture(relative))
-        .unwrap_or_else(|diagnostics| panic!("{relative}: {diagnostics}"));
-    Parser::default()
-        .parse(stream)
-        .unwrap_or_else(|diagnostics| panic!("{relative}: {diagnostics}"))
-}
-
-fn one_model(tree: &capsaicin_verilog_a::SyntaxTree) -> Model {
-    let models = Lowerer::new()
-        .lower(tree)
-        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
-    assert_eq!(models.len(), 1, "one module per tree");
-    models.into_iter().next().unwrap()
-}
-
-fn lower_fixture(relative: &str) -> Model {
-    one_model(&parse_fixture(relative))
-}
 
 /// The module `m(p, n)` of `electrical` nets with `body`, lowered.
 fn module(body: &str) -> Model {
@@ -160,20 +131,6 @@ fn exact_at(actual: f64, expected: f64, what: &str) {
 
 fn zero(actual: f64) {
     assert!(actual == 0.0, "{actual} is not zero");
-}
-
-/// Every column of the matrix sums to zero over the nets, and every row.
-fn conserved(matrix: &[Vec<f64>]) {
-    let largest = matrix.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
-    let limit = 1e-12 * largest;
-    for column in 0..matrix[0].len() {
-        let sum: f64 = matrix.iter().map(|row| row[column]).sum();
-        assert!(sum.abs() <= limit, "column {column} sums to {sum}");
-    }
-    for (row, entries) in matrix.iter().enumerate() {
-        let sum: f64 = entries.iter().sum();
-        assert!(sum.abs() <= limit, "row {row} sums to {sum}");
-    }
 }
 
 /// The resistive derivative and the charge derivative of the current out of

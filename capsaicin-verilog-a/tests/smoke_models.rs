@@ -5,31 +5,13 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
-
 use capsaicin_verilog_a::ast::*;
-use capsaicin_verilog_a::{Config, FsProvider, Parser, Preprocessor, SyntaxTree};
+use capsaicin_verilog_a::SyntaxTree;
+use common::model::{fixture, parse_fixture};
 use common::{line_column, Shifted};
-
-fn fixture(relative: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/smoke")
-        .join(relative)
-}
 
 fn read(relative: &str) -> String {
     std::fs::read_to_string(fixture(relative)).expect("the fixture is read")
-}
-
-/// Preprocesses and parses a fixture with no diagnostic, or panics with
-/// every diagnostic it has.
-fn parse(relative: &str) -> SyntaxTree {
-    let stream = Preprocessor::new(Config::default(), Box::new(FsProvider))
-        .preprocess_file(fixture(relative))
-        .unwrap_or_else(|diagnostics| panic!("{relative}: {diagnostics}"));
-    Parser::default()
-        .parse(stream)
-        .unwrap_or_else(|diagnostics| panic!("{relative}: {diagnostics}"))
 }
 
 /// Where the `nth` occurrence (from 0) of `needle` is written in the
@@ -94,7 +76,7 @@ fn parameters(module: &Module) -> Vec<&ParameterDeclaration> {
 #[test]
 fn the_resistor_capacitor_and_diode_parse_with_no_diagnostic() {
     for fixture in ["resistor.va", "capacitor.va", "diode.va"] {
-        let tree = parse(fixture);
+        let tree = parse_fixture(fixture);
         assert_eq!(
             tree.descriptions.len(),
             6,
@@ -105,7 +87,7 @@ fn the_resistor_capacitor_and_diode_parse_with_no_diagnostic() {
 
 #[test]
 fn the_disciplines_come_from_the_included_header() {
-    let tree = parse("diode.va");
+    let tree = parse_fixture("diode.va");
     let natures: Vec<&str> = tree
         .descriptions
         .iter()
@@ -148,7 +130,7 @@ fn the_disciplines_come_from_the_included_header() {
 
 #[test]
 fn every_model_lists_its_ports_in_order_with_a_direction_and_a_discipline() {
-    let tree = parse("diode.va");
+    let tree = parse_fixture("diode.va");
     let diode = module(&tree, "smoke_diode");
     assert_eq!(
         diode
@@ -177,7 +159,7 @@ fn every_model_lists_its_ports_in_order_with_a_direction_and_a_discipline() {
         at(&tree, "diode.va", "inout a, c;", 0).to_string()
     );
 
-    let tree = parse("resistor.va");
+    let tree = parse_fixture("resistor.va");
     let resistor = module(&tree, "smoke_resistor");
     assert_eq!(
         resistor
@@ -191,7 +173,7 @@ fn every_model_lists_its_ports_in_order_with_a_direction_and_a_discipline() {
 
 #[test]
 fn the_named_branch_keeps_its_endpoints_in_order() {
-    let tree = parse("diode.va");
+    let tree = parse_fixture("diode.va");
     let diode = module(&tree, "smoke_diode");
     let Some(Item::Branch(branch)) = diode
         .items
@@ -219,7 +201,7 @@ fn the_named_branch_keeps_its_endpoints_in_order() {
 
 #[test]
 fn the_parameters_keep_their_types_defaults_and_ranges() {
-    let tree = parse("resistor.va");
+    let tree = parse_fixture("resistor.va");
     let resistor = module(&tree, "smoke_resistor");
     let declared = parameters(resistor);
     assert_eq!(declared.len(), 4);
@@ -324,7 +306,7 @@ fn the_parameters_keep_their_types_defaults_and_ranges() {
 
 #[test]
 fn the_attributes_are_parsed_with_their_values() {
-    let tree = parse("resistor.va");
+    let tree = parse_fixture("resistor.va");
     let resistor = module(&tree, "smoke_resistor");
     let declared = parameters(resistor);
     assert_eq!(declared[0].attributes.len(), 2);
@@ -354,7 +336,7 @@ fn the_attributes_are_parsed_with_their_values() {
 
 #[test]
 fn the_resistor_contributes_current_through_the_series_resistance() {
-    let tree = parse("resistor.va");
+    let tree = parse_fixture("resistor.va");
     let resistor = module(&tree, "smoke_resistor");
     let StatementKind::Block(block) = &analog(resistor).body.kind else {
         panic!("a block")
@@ -375,7 +357,7 @@ fn the_resistor_contributes_current_through_the_series_resistance() {
 
 #[test]
 fn the_analog_block_keeps_its_statements_in_order() {
-    let tree = parse("diode.va");
+    let tree = parse_fixture("diode.va");
     let diode = module(&tree, "smoke_diode");
     let block = analog(diode);
     let StatementKind::Block(block) = &block.body.kind else {
@@ -434,7 +416,7 @@ fn the_analog_block_keeps_its_statements_in_order() {
 
 #[test]
 fn a_contribution_from_a_macro_points_into_the_macro_and_names_the_invocation() {
-    let tree = parse("capacitor.va");
+    let tree = parse_fixture("capacitor.va");
     let capacitor = module(&tree, "smoke_capacitor");
     let StatementKind::Block(block) = &analog(capacitor).body.kind else {
         panic!("a block")
