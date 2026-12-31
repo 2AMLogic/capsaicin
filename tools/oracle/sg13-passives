@@ -6,6 +6,7 @@ import itertools
 import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -22,7 +23,15 @@ INPUTS = [VA / m for m in MODULES] + [
         "cornerRES.lib",
         "resistors_mod.lib",
         "resistors_stat.lib",
+        # ngspice reads included files even in unselected corner sections.
+        "cornerMOShv.lib",
+        "sg13g2_moshv_mod.lib",
+        "sg13g2_moshv_parm.lib",
+        "sg13g2_moshv_mismatch.lib",
+        "sg13g2_moshv_stat.lib",
+        "sg13g2_moshv_mod_mismatch.lib",
         "sg13g2_svaricaphv_mod.lib",
+        "sg13g2_svaricaphv_mod_mismatch.lib",
     )
 ]
 RESISTORS = ("rsil", "rhigh", "rhigh-v", "rppd")
@@ -33,6 +42,17 @@ RAMPS = {"ramp": (2, -2), "ramp-up": (-2, 2)}
 TEMPLATES = HERE / "decks"
 EXPECTED = HERE / "expected/sg13-passives.tsv"
 COMPARE = ROOT / "capsaicin-verilog-a-devices/tests/sg13_passives/compare.rs"
+
+GEOMETRIES = {"small": (4e-6, 0.4e-6, 1), "large": (7e-6, 0.7e-6, 3)}
+CONTROLS = (-0.32, 0.2)  # well minus substrate, V
+WRAPPER_TOL = {
+    "IgateDC": (1e-12, 1e-9),  # A
+    "Isub": (2e-17, 1e-5),  # A
+    "ReY": (2e-12, 1e-7),  # S
+    "ImY": (1e-15, 1e-8),  # S
+    "Igate": (1e-12, 5e-4),  # A
+    "Vgate": (1e-7, 1e-5),  # V
+}
 
 
 def output(*cmd, **kwargs):
@@ -96,7 +116,12 @@ def generate(work, source, repo, rev):
     crate = work / "block"
     src = crate / "src"
     src.mkdir(parents=True)
-    deps = ("capsaicin", "capsaicin-verilog-a-devices")
+    deps = (
+        "capsaicin",
+        "capsaicin-modelcard",
+        "capsaicin-netlist",
+        "capsaicin-verilog-a-devices",
+    )
     (crate / "Cargo.toml").write_text(
         '[workspace]\n[package]\nname="sg13-passives"\nversion="0.0.0"\nedition="2021"\n'
         "publish=false\n[dependencies]\n"
@@ -104,6 +129,7 @@ def generate(work, source, repo, rev):
     )
     shutil.copyfile(ROOT / "Cargo.lock", crate / "Cargo.lock")
     shutil.copyfile(COMPARE, src / "main.rs")
+    shutil.copyfile(COMPARE.with_name("svaricap.rs"), src / "svaricap.rs")
     (crate / "rustfmt.toml").touch()
     for model in MODULES:
         va = VA / model / (model + ".va")
@@ -344,6 +370,209 @@ def compare(reference, results, title, tol=None):
     print(title, "maximum absolute differences:", worst, flush=True)
 
 
+def wrapper_body(models):
+    """Pass the pin's element and model expressions to the Rust fixture intact.
+    Library supplies the formal ports, .params and nominal corner bindings.
+    """
+    lines = []
+    path = models / "sg13g2_svaricaphv_mod.lib"
+    [body] = re.findall(
+        r"^\.subckt sg13_hv_svaricap\b[^\n]*\n(.*?)^\.ends\b",
+        path.read_text().lower(),
+        re.MULTILINE | re.DOTALL,
+    )
+    for line in body.splitlines():
+        line = line.strip()
+        if not line or line.startswith(("*", ".params ")):
+            continue
+        if line.startswith("+"):
+            lines[-1] += " " + line[1:]
+        else:
+            lines.append(line)
+    return "".join(
+        "\t".join(shlex.split(re.sub(r"\s*=\s*", "=", line))) + "\n" for line in lines
+    )
+
+
+def device_cards(lines):
+    """Index each resolved statement by its positional fields (including its pins)."""
+    cards = {}
+    for line in lines:
+        fields = re.sub(r"\s*=\s*", "=", line).split()
+        pos = tuple(x for x in fields if "=" not in x)
+        if pos in cards:
+            raise ValueError(f"duplicate expanded statement {pos}")
+        cards[pos] = {
+            k: float(v) for k, v in (x.split("=") for x in fields if "=" in x)
+        }
+    return cards
+
+
+def check_expansion(run, block, ohms):
+    (run / "capsaicin.txt").write_text(block + "\n")
+    lines = []
+    for line in (run / "cards.txt").read_text().splitlines():
+        match = re.match(r"\s*\d+ : (?:[rcdnb]\.xdut\.|(?=\.model xdut:))(.+)", line)
+        if not match:
+            continue
+        card = match[1].replace("xdut:", "")
+        if card.startswith("brww "):
+            # ngspice expands the behavioural R to a current source. Compare
+            # its pins and references here, and its measured drop/current below.
+            left, expr = card.split(" i=", 1)
+            if set(re.findall(r"v\(([^)]+)\)", expr)) != {
+                "well,xdut.w0",
+                "xdut.2,xdut.4",
+            }:
+                raise ValueError(f"unexpected well resistance controls: {expr}")
+            card = f"{left[1:]} r={ohms:.17g}"
+        lines.append(card)
+    live = device_cards(lines)
+    resolved = device_cards(block.splitlines())
+    if live.keys() != resolved.keys():
+        raise ValueError(
+            f"{run}: terminal or model mismatch: {live.keys() ^ resolved.keys()}"
+        )
+    for card, args in live.items():
+        if args.keys() != resolved[card].keys():
+            raise ValueError(f"{run}: arguments differ for {card}")
+        for k, ref in args.items():
+            got = resolved[card][k]
+            if not math.isclose(got, ref, rel_tol=2e-13, abs_tol=0.0):
+                raise ValueError(f"{run}: {card} {k}={got}, ngspice {ref}")
+    return live
+
+
+def compact_pair(cards):
+    """Remove the enclosing network from the oracle expansion for the omission check."""
+    lines = []
+    for fields, args in cards.items():
+        if fields[0] == ".model" and fields[-1] == "mosvar":
+            fields = (".model", "bare", "mosvar")
+        elif fields[0].startswith("n"):
+            name, g, bi, body, _ = fields
+            assert body == "xdut.w0"
+            fields = (name, g, bi, "well", "bare")
+        else:
+            continue
+        lines.append(" ".join((*fields, *(f"{k}={v:.17g}" for k, v in args.items()))))
+    return "\n".join(lines)
+
+
+def probe_wrapper(work, models, ngspice, block, case, geom, coefficient=None):
+    measured = []
+    for well in CONTROLS:
+        run = work / f"probe_{case}_{well}_{coefficient or 'nominal'}"
+        override = "" if coefficient is None else f"rwellvw={coefficient}"
+        deck(
+            run,
+            "svaricap-probe",
+            {"MODELS": models, "GEOMETRY": geom, "WELL": well, "OVERRIDE": override},
+            ngspice,
+        )
+        [[_, control, ohms]] = table(run, "probe.txt", 3)
+        if not math.isclose(control, well, rel_tol=0.0, abs_tol=1e-14):
+            raise ValueError(f"{run}: wrong control voltage {control}")
+        extra = [] if coefficient is None else [coefficient]
+        cards = check_expansion(run, block("expand", well, 0, *extra), ohms)
+        print(f"{case} {well} V {override or 'nominal'}: Rwell {ohms:g} ohm")
+        measured.append(ohms)
+    constant = math.isclose(*measured, rel_tol=2e-13)
+    if constant != (coefficient is None):
+        raise ValueError(f"{case}: well resistance at {CONTROLS} V: {measured}")
+    return cards
+
+
+def wrapper_oracle(run, models, ngspice, dut, well, bias, mode):
+    deck(
+        run,
+        "svaricap",
+        {
+            "MODELS": models,
+            "DUT": dut,
+            "WELL": well,
+            "BIAS": bias,
+            "RAMP": int(mode == "ramp"),
+        },
+        ngspice,
+    )
+    if mode == "point":
+        [[_, gate, sub]] = table(run, "dc.txt", 3)
+        yield 0, "IgateDC", gate
+        yield 0, "Isub", sub
+        for hz, re_y, im_y in table(run, "ac.txt", 3):
+            yield round(hz), "ReY", re_y
+            yield round(hz), "ImY", im_y
+    else:
+        wave = table(run, "ramp.txt", 3)
+        for column, kind in enumerate(("Igate", "Vgate"), 1):
+            signal = [(row[0], row[column]) for row in wave]
+            for ns in range(10, 201, 10):
+                yield ns, kind, sample(signal, ns / 1e9)
+
+
+def check_wrapper(work, models, exe, ngspice, case, geometry):
+    live, blocks, bare = {}, {}, {}
+    body = wrapper_body(models)
+    w, length, nx = geometry
+    geom = f"w={w} l={length} nx={nx}"
+    dut = f"Xdut gate well other sub sg13_hv_svaricap {geom}"
+
+    def block(mode, well, bias, *extra):
+        return output(
+            exe,
+            "wrapper",
+            mode,
+            models / "cornerMOShv.lib",
+            *map(str, (*geometry, well, bias, *extra)),
+            input=body,
+            cwd=work,
+        )
+
+    cards = probe_wrapper(work, models, ngspice, block, case, geom)
+    points = [(v, b, "point") for v in CONTROLS for b in (-1, 0, 1)]
+    if case == "large":
+        probe_wrapper(work, models, ngspice, block, case, geom, coefficient=10)
+        points.append((0.2, -1, "ramp"))
+    for well, bias, mode in points:
+        prefix = (case, well, bias, mode)
+        for row in block(mode, well, bias).splitlines():
+            kind, point, value = row.split()
+            blocks[(*prefix, int(point), kind)] = float(value)
+        run = work / f"{case}_{well}_{bias}_{mode}"
+        for point, kind, value in wrapper_oracle(
+            run, models, ngspice, dut, well, bias, mode
+        ):
+            live[(*prefix, point, kind)] = value
+        if (case, well, bias) == ("large", 0.2, -1):
+            for point, kind, value in wrapper_oracle(
+                run.with_name(run.name + "_bare"),
+                models,
+                ngspice,
+                compact_pair(cards),
+                well,
+                bias,
+                mode,
+            ):
+                bare[(*prefix, point, kind)] = value
+
+    compare(live, blocks, f"{case} sg13_hv_svaricap vs ngspice", WRAPPER_TOL)
+    if case != "large":
+        return
+    for mode, point, kind in [
+        ("point", 0, "Isub"),
+        ("point", 100_000_000, "ImY"),
+        ("ramp", 100, "Igate"),
+        ("ramp", 100, "Vgate"),
+    ]:
+        key = ("large", 0.2, -1, mode, point, kind)
+        ref, omitted = live[key], bare[key]
+        atol, rtol = WRAPPER_TOL[kind]
+        if abs(omitted - ref) <= atol + rtol * abs(ref):
+            raise ValueError(f"{key}: omitted network within tolerance")
+        print(f"{key}: full {ref:.12g}, compact pair alone {omitted:.12g}")
+
+
 def expected():
     results = {}
     for line in EXPECTED.read_text().splitlines():
@@ -388,6 +617,9 @@ def measure(work, args):
         print("A 1% perturbation of the rhigh conductance failed the comparison.")
     else:
         raise ValueError("perturbed rhigh conductance passed")
+
+    for case, geometry in GEOMETRIES.items():
+        check_wrapper(work, source / MODELS, exe, ngspice, case, geometry)
 
     if args.record:
         record(live)

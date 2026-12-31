@@ -1322,6 +1322,94 @@ cargo run -p capsaicin-verilog-a --example resolve -- \
   <IHP-Open-PDK>/ihp-sg13g2/libs.tech/verilog-a/mosvar/mosvar.va
 ```
 
+#### The complete SG13G2 varactor
+
+Run `tools/oracle/sg13-passives --keep` to compare the four-port
+`sg13_hv_svaricap` at 27 °C. Both engines read the `mos_tt` section of
+the pinned `cornerMOShv.lib`. The test uses `capsaicin-modelcard` for the
+corner, ports and defaults, evaluates the wrapper expressions with
+`capsaicin-netlist`, and connects two generated MOSVAR instances, a
+`DiodeBlock` and the resistors and capacitors to the circuit solver.
+For each geometry the run retains the capsaicin expansion in
+`probe_*_nominal/capsaicin.txt`, beside ngspice's `cards.txt`. It checks
+every element's ordered terminals and model name, all instance arguments,
+and all 60 MOSVAR and 12 diode model arguments. Numeric arguments match
+within 2e-13 relative with zero absolute allowance.
+
+| Effective value | Small, capsaicin | Small, ngspice | Large, capsaicin | Large, ngspice |
+|---|---:|---:|---:|---:|
+| Each MOSVAR W × L (µm) | 4 × 0.4 | 4 × 0.4 | 7 × 0.7 | 7 × 0.7 |
+| Each MOSVAR multiplier (`Nx × Ny`) | 1 | 1 | 3 | 3 |
+| Diode area (m²) | 9.39330e-12 | 9.39330e-12 | 3.46695e-11 | 3.46695e-11 |
+| Diode perimeter (µm) | 13.72 | 13.72 | 24.64 | 24.64 |
+| Substrate resistance (Ω) | 280.587981 | 280.587981 | 190.904329 | 190.904329 |
+| Gate coupling capacitance (fF) | 0.609580 | 0.609580 | 3.352940 | 3.352940 |
+| Gate coupling series resistance (Ω) | 504.450 | 504.450 | 145.614286 | 145.614286 |
+| Well resistance (Ω) | 41.890 | 41.890 | 79.384 | 79.384 |
+
+The first MOSVAR connects to `gate` and the second to `other`. Each has
+its own floating `bi` node. Both share the internal well `w0`, reached
+from the external `well` through the well resistor. The substrate diode
+has its anode at `w1`, behind the substrate resistance, and its cathode
+at `well`. Both geometries bind `dta=0`, `swres=1`, `swigate=1`,
+`toxo=6.945e-9` m and `vfbo=-0.04009` V.
+
+The well resistance expression senses `V(well,sub)` through two unloaded
+0.1 mΩ resistors. Its three voltage coefficients are zero in the nominal
+card. With a 1 mA test injection at `w0`, ngspice's branch voltage divided
+by its branch current gives the resistance in the table at **both −0.32 V
+and +0.20 V**. A separate sensitivity probe sets `rwellvw=10` Ω/V on
+the large instance. Using the same expression, both engines give 69.784 Ω
+and 85.384 Ω at those voltages. All port comparisons use the nominal card.
+[Resistance probe deck](../tools/oracle/decks/svaricap-probe.sp.in)
+
+The drive reaches `gate` through 100 kΩ. Ideal sources hold `other` and
+`sub` at 0 V. DC leakage at the gate and substrate is positive into the
+device, measured as `-i(vdrive)` and `-i(vsub)`. At each well voltage
+the drive takes −1, 0 and +1 V. The AC comparison uses the real and
+imaginary parts of `-i(vdrive)/v(gate)` at 100 MHz and 1 GHz.
+At +0.20 V well bias, sweeping the drive from −1 to +1 V raises the
+100 MHz imaginary admittance from 3.04749 to 5.76446 µS on the small
+device and from 22.4487 to 47.6953 µS on the large one in both engines.
+The large device also runs a −1 to +1 V drive ramp over 200 ns with the
+well at +0.20 V. Both engines start at the operating point, use Gear-2
+with a 0.2 ns maximum step and interpolate gate current and the loaded
+node voltage `v(gate)` at 10, 20, …, 200 ns.
+[Port and ramp deck](../tools/oracle/decks/svaricap.sp.in)
+
+| Observable | Absolute allowance | Relative allowance |
+|---|---:|---:|
+| DC gate current | 1e-12 A | 1e-9 |
+| DC substrate current | 2e-17 A | 1e-5 |
+| Real gate admittance | 2e-12 S | 1e-7 |
+| Imaginary gate admittance | 1e-15 S | 1e-8 |
+| Ramp gate current | 1e-12 A | 5e-4 |
+| Ramp gate voltage | 1e-7 V | 1e-5 |
+
+The allowed difference is the absolute allowance plus the relative
+allowance times the magnitude of the ngspice value. The omission check
+retains both MOSVARs with their expanded arguments, connects their common
+body directly to `well`, and repeats the same loaded measurements. Each
+row below must differ by more than its allowance. These values were
+measured with the command above on an Intel Xeon Platinum 8488C,
+Linux x86-64, one simulation thread, ngspice 47 and openvaf-r v24.0.2mob.
+
+| Large geometry at +0.20 V well bias | Complete wrapper, ngspice | Compact pair alone, ngspice |
+|---|---:|---:|
+| Substrate leakage at −1 V drive | −2.1464e-13 A | 0 A |
+| Imaginary gate admittance at −1 V drive, 100 MHz | 22.4487 µS | 20.3415 µS |
+| Gate current at 100 ns | 0.527672 µA | 0.495931 µA |
+| Gate voltage at 100 ns | −52.7672 mV | −49.5931 mV |
+
+The card's geometry guidance is W = 3.74–9.74 µm, L = 0.30–0.80 µm,
+`Nx` from 1 to 10, and `Ny=1`.
+Coverage is limited to the two listed geometries, the typical corner,
+`Ny=1`, zero temperature rise and the default initial-condition branch.
+Other geometries, mismatch and statistical corners, explicit capacitor
+initial conditions and time-varying well or substrate drives are untested.
+The fixed well and substrate sources let the fixture evaluate the control
+voltage once per circuit.
+
 #### VBIC 1.3
 
 **Status, 2026-12-29 (#598).** The compiler reads the SG13G2 HBT model,
