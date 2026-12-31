@@ -10,6 +10,32 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2026-12-31
+
+- **PR #643**: bsim4: compare the remaining sky130 RF cores and directly wired RF cells at their ports
+
+### 2026-12-30
+
+- **PR #642**: bsim4: compare the last nfet_20v0 port tuples and sample nine RF model families
+- **PR #641**: bsim4: compare sky130's RF FETs at their ports, with the rgatemod = 3 gate network
+- **PR #640**: test: compare BSIM4 port capacitance of sky130's 16 V pair
+- **PR #639**: Reuse numeric factors for fixed transient clamp matrices
+- **PR #638**: Read clamped-a2 BSIM4 outcomes from the oracle fixture
+- **PR #637**: Use the shared allocation counter in sparse solver tests
+- **PR #635**: Store profiler log markers with their byte ranges
+- **PR #633**: test: finish the BSIM4 port comparison of sky130's 20 V wrappers
+- **PR #631**: test: compare BSIM4 port capacitance behind sky130's 20 V drift resistors
+- **PR #629**: test: validate BSIM4 wrapper capacitance across 23 devices
+- **PR #627**: Validate BSIM4 intrinsic charge across the full catalogue grid
+- **PR #625**: bsim4: compare conducting wrappers with terminal resistance at their ports
+- **PR #623**: Judge excepted BSIM4 port entries against an oracle-only reference
+- **PR #622**: bsim4: compare conducting wrappers at further geometries and finger counts
+- **PR #620**: bsim4: compare conducting pinned wrappers with the oracle's AC response at their ports (#121)
+- **Issue #487** (closed): Reuse the factorization of fixed transient clamp matrices
+- **Issue #481** (closed): Read the clamped-a2 bin outcomes from the BSIM4 oracle table
+- **Issue #466** (closed): Reuse the shared allocation counter in the sparse-solver tests
+- **Issue #502** (closed): Store profiler log markers with their byte ranges
+
 ### 2026-12-29
 
 - **PR #615**: bsim4: intrinsic, overlap and fringing charges and capacitances (#121)
@@ -43,6 +69,7 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 - **PR #580**: chore(loom): resync installed Loom to v0.20.200
 - **PR #579**: Lower BSIM-CMG's accumulating variables (CDSCDR_i, VSAT1R_i)
 - **PR #566**: Lower variables assigned and read under related conditions
+- **PR #565**: Accept $simparam in Verilog-A parameter defaults, as R3_CMC uses it
 - **Issue #617** (closed): test(verilog-a): compare generated BSIM-CMG 107 small-signal AC capacitances and transient response against ngspice
 - **Issue #616** (closed): bjt: implement Gummel-Poon excess phase (ptf) and verify SKY130 npn cards against ngspice
 - **Issue #612** (closed): diode: at tlev = 2 the oracle reads an eg given on the card, and we ignore it
@@ -64,6 +91,10 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 - **PR #561**: Write the PSP block's evaluate as several methods, so rustc can build it (#550)
 - **Issue #550** (closed): The generated PSP block neither optimizes nor carries debug information: rustc is killed on it
+- **Issue #120** (closed): [Epic #16] Phase 2: BSIM4 DC core against the oracle
+- **Issue #249** (closed): [Epic #24] Phase 2: Compile compact-model Verilog-A into batched Rust, starting with PSP
+- **Issue #284** (closed): Validate generated PSP across bias, geometry and temperature
+- **Issue #3** (closed): Epic: Project foundation — CI gates, licence gate and the pinned ngspice oracle
 
 ### 2026-12-28
 

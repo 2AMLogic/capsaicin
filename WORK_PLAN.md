@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-30T00:56:32Z (snapshot; compare against live labels)_
+_Generated: 2026-12-31T01:21:36Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -24,6 +24,7 @@ _None._
 
 `loom:important`; taken before unlabelled work.
 
+- **#122**: [Epic #16] Phase 2: Struct-of-arrays block evaluator with portable SIMD and a scalar fallback *(held)*
 - **#434**: Solve .op and .dc of a linear deck with the sparse solver and check them against ngspice
 - **#437**: Add the capsaicin command: run a deck and write an ngspice-readable raw file *(held)*
 
@@ -50,7 +51,7 @@ Issues currently being built (`loom:building`).
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#620**: bsim4: compare conducting pinned wrappers with the oracle's AC response at their ports (#121)
+_None._
 
 ## Approved (Awaiting Merge)
 
@@ -72,17 +73,20 @@ Issues carrying `loom:curated`.
 
 - **#250**: [Epic #24] Phase 2: SG13G2 compiled device coverage *(architect)*
 - **#251**: [Epic #24] Phase 2: ASAP7 BSIM-CMG compiled device coverage *(architect)*
-- **#466**: Reuse the shared allocation counter in the sparse-solver tests *(hermit)*
-- **#476**: Reuse the shared circuit builder in AC and transient fixture loaders *(hermit)*
-- **#481**: Read the clamped-a2 bin outcomes from the BSIM4 oracle table *(hermit)*
-- **#487**: Reuse the factorization of fixed transient clamp matrices *(hermit)*
-- **#502**: Store profiler log markers with their byte ranges *(hermit)*
 - **#545**: Skip the full transient matrix reload after step halving *(hermit)*
 - **#557**: Share the sparse solve used by linear transient steps and Newton updates *(hermit)*
 - **#572**: Remove the uncalled Model::mfactor_alias query *(hermit)*
 - **#575**: Share the smoke-fixture and matrix helpers across the Verilog-A tests *(hermit)*
 - **#595**: Remove the empty Geometry::UNHELD list and the unheld() query *(hermit)*
 - **#600**: Remove the WASM runner request fields that the workbench never sends *(hermit)*
+- **#624**: Share fixture-loading helpers between the BJT and diode oracle tests *(hermit)*
+- **#626**: Build profiler phase timings directly in PhasesReport *(hermit)*
+- **#628**: Remove the write-only Deck.volts vector from the BJT oracle test reader *(hermit)*
+- **#630**: Share the common shell helpers between psp-device and mom-device *(hermit)*
+- **#632**: Share the TranResult-to-Plot conversion across the four transient oracle tests *(hermit)*
+- **#634**: Store the BSIM4 port oracle substrate resistor branches once *(hermit)*
+- **#636**: Derive the left-looking LU dimension from its row permutation *(hermit)*
+- **#644**: Reuse the checkout-aware repository reader in docs_sources *(hermit)*
 
 ## Epics
 
@@ -97,13 +101,13 @@ Issues carrying `loom:curated`.
 |------|-------|
 | Operator merge-risk holds | 0 |
 | Very important | 1 |
-| Important | 2 |
+| Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 2 |
-| Held, no other bucket | 5 |
-| PRs awaiting review | 1 |
+| Held, no other bucket | 4 |
+| PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
 | Curated | 5 |
-| Architect / Hermit proposals | 13 |
+| Architect / Hermit proposals | 16 |
 | Active epics | 4 |
 <!-- guide:plan-body:end -->
