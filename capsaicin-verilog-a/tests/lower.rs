@@ -6,15 +6,14 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
-
 use capsaicin_verilog_a::ast::RangeKeyword;
 use capsaicin_verilog_a::graph::{
     Constants, ControlTask, EvalError, Function, Input, Inputs, NodeId, NodeKind, SimparamName,
     Type, Value,
 };
 use capsaicin_verilog_a::lower::{Bound, Model, ParameterDefault, ParameterError, RangeBound};
-use capsaicin_verilog_a::{Config, FsProvider, Lowerer, Parser, Preprocessor, SyntaxTree};
+use capsaicin_verilog_a::Lowerer;
+use common::model::{fixture, lower_fixture, one_model, parse_fixture};
 
 /// The disciplines of the smoke models, as `disciplines.va` declares them.
 const ELECTRICAL: &str = "\
@@ -32,35 +31,6 @@ discipline electrical; potential Voltage; flow Current; enddiscipline
 /// [`Constants::default`] uses.
 const K: f64 = 1.3806503e-23;
 const Q: f64 = 1.602176462e-19;
-
-fn fixture(relative: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/smoke")
-        .join(relative)
-}
-
-/// Parses a smoke-test fixture on disk.
-fn parse_fixture(relative: &str) -> SyntaxTree {
-    let stream = Preprocessor::new(Config::default(), Box::new(FsProvider))
-        .preprocess_file(fixture(relative))
-        .unwrap_or_else(|diagnostics| panic!("{relative}: {diagnostics}"));
-    Parser::default()
-        .parse(stream)
-        .unwrap_or_else(|diagnostics| panic!("{relative}: {diagnostics}"))
-}
-
-/// The one module of a lowered tree.
-fn one_model(tree: &SyntaxTree) -> Model {
-    let models = Lowerer::new()
-        .lower(tree)
-        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
-    assert_eq!(models.len(), 1, "one module per tree");
-    models.into_iter().next().unwrap()
-}
-
-fn lower_fixture(relative: &str) -> Model {
-    one_model(&parse_fixture(relative))
-}
 
 /// The module `m(p, n)` of `electrical` nets with `body`, lowered.
 fn module(body: &str) -> Model {

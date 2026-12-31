@@ -528,14 +528,26 @@ fn between(y: &mut Admittance, a: usize, b: usize, value: f64) {
     y[b][a] -= value;
 }
 
+/// The five substrate resistor branches of one device with `rbodymod = 1`.
+fn substrate_branches(p: &Params) -> [(usize, usize, f64); 5] {
+    let conductance = |r: f64| 1.0 / r.max(1e-3) + p.gbmin;
+    [
+        (BI, B, conductance(p.rbpb)),
+        (SB, B, conductance(p.rbsb)),
+        (SB, BI, conductance(p.rbps)),
+        (DB, B, conductance(p.rbdb)),
+        (DB, BI, conductance(p.rbpd)),
+    ]
+}
+
 pub(super) struct Network {
     /// The card without its network: the intrinsic device.
     intrinsic: Dc,
     inst: Instance,
     /// `type` of the card: 1 for n-channel, -1 for p-channel.
     sign: f64,
-    /// The conductances of `rbpb`, `rbsb`, `rbps`, `rbdb` and `rbpd`.
-    resistors: Option<[f64; 5]>,
+    /// The two nodes and conductance of each substrate resistor.
+    resistors: Option<[(usize, usize, f64); 5]>,
     /// The port voltages against the source port.
     ports: [f64; 4],
     /// The resistances on the drain and the source ports, zero for none.
@@ -576,9 +588,7 @@ impl Network {
     ) -> Self {
         let p = &fet.params;
         assert!(p.rbodymod == 0 || p.rbodymod == 1, "a scalable network");
-        let conductance = |r: f64| 1.0 / r.max(1e-3) + p.gbmin;
-        let resistors =
-            (p.rbodymod == 1).then(|| [p.rbpb, p.rbsb, p.rbps, p.rbdb, p.rbpd].map(conductance));
+        let resistors = (p.rbodymod == 1).then(|| substrate_branches(p));
         let mut bare = Resolved {
             params: p.clone(),
             polarity: fet.polarity,
@@ -669,16 +679,14 @@ impl Network {
 
     /// The internal node voltages at DC.
     fn settle(&mut self) {
-        let Some([rbpb, rbsb, rbps, rbdb, rbpd]) = self.resistors else {
+        let Some(branches) = &self.resistors else {
             return;
         };
         for _ in 0..50 {
             let mut y = [[0.0; NODES]; NODES];
-            between(&mut y, BI, B, rbpb);
-            between(&mut y, SB, B, rbsb);
-            between(&mut y, SB, BI, rbps);
-            between(&mut y, DB, B, rbdb);
-            between(&mut y, DB, BI, rbpd);
+            for &(a, b, conductance) in branches {
+                between(&mut y, a, b, conductance);
+            }
             let mut residual =
                 [BI, SB, DB].map(|i| (0..NODES).map(|j| y[i][j] * self.v[j]).sum::<f64>());
             let at = [self.v[D], self.v[G], self.v[BI]];
@@ -741,12 +749,10 @@ impl Network {
         for (port, capacitance) in [D, S].into_iter().zip(self.diodes) {
             between(&mut c, port, B, capacitance);
         }
-        if let Some([rbpb, rbsb, rbps, rbdb, rbpd]) = self.resistors {
-            between(&mut g, BI, B, rbpb);
-            between(&mut g, SB, B, rbsb);
-            between(&mut g, SB, BI, rbps);
-            between(&mut g, DB, B, rbdb);
-            between(&mut g, DB, BI, rbpd);
+        if let Some(branches) = &self.resistors {
+            for &(a, b, conductance) in branches {
+                between(&mut g, a, b, conductance);
+            }
         }
         // The core supplies the small-signal conductances in physical D/G/B voltages.
         let op = self.intrinsic.evaluate(&self.inst, vds, vgs, vbs).unwrap();

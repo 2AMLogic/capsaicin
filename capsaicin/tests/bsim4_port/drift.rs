@@ -294,16 +294,11 @@ impl Network {
             // The anode is the body on the n-channel cards.
             flow(*node, B, -self.sign * current);
         }
-        let Some([rbpb, rbsb, rbps, rbdb, rbpd]) = self.resistors else {
-            panic!("these cards have a substrate network");
-        };
-        for (a, b, g) in [
-            (BI, B, rbpb),
-            (SB, B, rbsb),
-            (SB, BI, rbps),
-            (DB, B, rbdb),
-            (DB, BI, rbpd),
-        ] {
+        let branches = self
+            .resistors
+            .as_ref()
+            .expect("these cards have a substrate network");
+        for &(a, b, g) in branches {
             flow(a, b, g * (v[a] - v[b]));
         }
         let [vds, vgs, vbs] = [di, G, BI].map(|n| v[n] - v[si]);
