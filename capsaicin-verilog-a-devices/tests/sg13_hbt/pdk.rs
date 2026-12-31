@@ -51,8 +51,18 @@ fn main() {
         let (key, value) = arg.split_once('=').unwrap();
         call = call.with(key, value.parse().unwrap());
     }
-    let lib = Library::load_section(path, corner).unwrap();
-    let hbt = lib.resolve_sg13_hbt(&call, temp).unwrap();
+    // An empty corner reads a root library containing its own references
+    // and corner overrides, just as the corresponding oracle deck does.
+    let lib = if corner.is_empty() {
+        Library::load(path)
+    } else {
+        Library::load_section(path, corner)
+    }
+    .unwrap();
+    let hbt = lib.resolve_sg13_hbt(&call, temp).unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(1);
+    });
     if mode == "card" {
         for (key, value) in &hbt.parameters {
             println!("{key} {value:.16e}");

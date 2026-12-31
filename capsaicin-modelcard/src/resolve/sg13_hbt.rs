@@ -5,7 +5,6 @@ use crate::ast::{Element, ParamValue};
 use crate::expr::Scope;
 use crate::library::{Library, ScopeData, ScopeId};
 use crate::{Error, Location};
-use capsaicin_netlist::expr::ThreeArgLimit;
 use std::collections::BTreeMap;
 
 /// One SG13G2 NPN wrapper, resolved for a circuit temperature.
@@ -68,6 +67,8 @@ fn model_argument(name: &str) -> Result<Option<&str>, Error> {
 impl Library {
     /// Resolve one of the six npn13G2, npn13G2l and npn13G2v wrappers
     /// in a loaded cornerHBT.lib section, including their five-port forms.
+    /// Scalar corner and wrapper parameter definitions that read `temper`
+    /// are unsupported. The card can read `temper` directly, as in `tf`.
     pub fn resolve_sg13_hbt(&self, instance: &Instance, celsius: f64) -> Result<Sg13Hbt, Error> {
         let name = instance.name.to_ascii_lowercase();
         let base = name.strip_suffix("_5t").unwrap_or(&name);
@@ -102,7 +103,7 @@ impl Library {
         if !celsius.is_finite() || celsius <= -273.15 {
             return Err(unsupported("circuit temperature"));
         }
-        let root = Bindings::at_temperature(self, celsius, ThreeArgLimit::Draw);
+        let root = Bindings::for_sg13_hbt(self, celsius);
         let bindings = root
             .enter(self.root(), &[], None)?
             .enter(body, &passed, None)?;

@@ -1421,6 +1421,7 @@ struct Bindings<'a> {
     lib: &'a Library,
     celsius: f64,
     limit: ThreeArgLimit,
+    reject_temper_in_definitions: bool,
     locals: Vec<LocalParameter<'a>>,
     /// Index of the latest binding for ordinary numerical lookups.
     by_name: BTreeMap<&'a str, usize>,
@@ -1434,18 +1435,24 @@ struct Bindings<'a> {
 
 impl<'a> Bindings<'a> {
     fn new(lib: &'a Library) -> Self {
-        Self::at_temperature(lib, NOMINAL_TEMPERATURE, ThreeArgLimit::Clamp)
-    }
-
-    fn at_temperature(lib: &'a Library, celsius: f64, limit: ThreeArgLimit) -> Self {
         Self {
             lib,
-            celsius,
-            limit,
+            celsius: NOMINAL_TEMPERATURE,
+            limit: ThreeArgLimit::Clamp,
+            reject_temper_in_definitions: false,
             locals: Vec::new(),
             by_name: BTreeMap::new(),
             pending: BTreeSet::new(),
             current: None,
+        }
+    }
+
+    fn for_sg13_hbt(lib: &'a Library, celsius: f64) -> Self {
+        Self {
+            celsius,
+            limit: ThreeArgLimit::Draw,
+            reject_temper_in_definitions: true,
+            ..Self::new(lib)
         }
     }
 
@@ -1494,6 +1501,26 @@ impl<'a> Bindings<'a> {
             match argument {
                 Some(value) => bindings.bind(&param.name, value, None),
                 None => pending.push(param),
+            }
+        }
+        if self.reject_temper_in_definitions {
+            // ngspice substitutes scalar parameters before evaluating deferred
+            // model expressions containing `temper`. Refuse these definitions
+            // even at 27 C, where the substituted value can look correct.
+            // Checking the effective definitions here also catches an alias
+            // through other parameters without restricting the model's `tf`.
+            for param in &pending {
+                let ParamValue::Expr(text) = &param.value else {
+                    continue;
+                };
+                let expression = Expr::parse(text).map_err(|e| e.at(param.location.clone()))?;
+                if expression.reads_temper() {
+                    return Err(Error::new(format!(
+                        "unsupported HBT scalar parameter `{}`: definition reads `temper`",
+                        param.name
+                    ))
+                    .at(param.location.clone()));
+                }
             }
         }
         // A pending declaration shadows any earlier binding of its name, and

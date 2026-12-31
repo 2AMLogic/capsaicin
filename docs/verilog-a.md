@@ -1423,9 +1423,12 @@ private. With heating off, ngspice disconnects the Q from that node. The
 binding grounds the VBIC 1.3 thermal port and leaves the wrapper shunt
 connected. With a +5 K clamp the shunt then draws exactly 5 nW.
 
-The resolver evaluates the corner and local parameters at the requested
-temperature, including `temper` in `tf`. The following names cover the
-model inputs in the pinned cards.
+The resolver expands scalar corner and wrapper parameters, then evaluates
+the model card at the requested temperature, including its direct use of
+`temper` in `tf`. Scalar parameter definitions that read `temper` are
+unsupported, including when the model reaches such a definition through
+another parameter. The following names cover the model inputs in the
+pinned cards.
 
 | Level-9 card inputs | VBIC 1.3 binding |
 |---|---|
@@ -1445,6 +1448,20 @@ even when the card reads the draw through a corner parameter. For example,
 the saturation-current factor. The characterized scope is deterministic DC.
 Charge, transit-time derivatives, AC, transient response, noise and `fT`
 require separate comparisons.
+
+ngspice 47 handles scalar `.param` definitions and direct model expressions
+of `temper` differently. With `.param vbic_is={1+(temper-27)/100}`
+after the `hbt_typ` library reference, `npn13g2` at Vce = 1 V and Vbe =
+0.8 V retains its effective `is` of 1.2025e-17 A at both 27 and 75 °C.
+Its collector currents (139.917 µA and 468.395 µA) match the unmodified
+wrapper. The literal `.param vbic_is=1.48` instead produces an effective
+`is` of 1.7797e-17 A at both temperatures. The oracle checks those scalar
+overrides at both temperatures, including the native terminal currents
+(1e-15 A plus 1e-9 relative) and effective saturation current (2e-14
+relative). The resolver accepts the literal and diagnoses the definition
+containing `temper` at either temperature, before it can silently change
+the expanded card. The normal card's direct temperature-dependent `tf`
+remains covered by the parameter comparison.
 
 **Oracle measurements.** Run `tools/oracle/sg13-hbt` on Linux x86-64.
 One reference runs the original wrappers in ngspice 47. The other uses

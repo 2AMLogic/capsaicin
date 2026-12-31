@@ -464,7 +464,10 @@ The four-terminal synthetic NPN/PNP check compares 280 DC currents at
 27 °C. The SG13G2 check binds all six PDK wrappers and compares 792 DC
 observables per reference at 27 and 75 °C. It reports agreement with
 ngspice running OpenVAF and, separately, with ngspice running the shipped
-level-9 wrappers. The x86-64 `models` job runs both checks.
+level-9 wrappers. A corner-override check also measures ngspice's scalar
+`.param` substitution at both temperatures and verifies that the binder
+accepts the literal override and diagnoses a definition reading `temper`.
+The x86-64 `models` job runs these checks.
 [Binding, grid, tolerances and measured differences](../../docs/verilog-a.md#sg13g2-hbt-wrappers-in-dc).
 
 - `--pdk PATH` reuses a checkout at the Verilog-A revision in `osdi.lock`.

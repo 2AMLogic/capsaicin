@@ -387,6 +387,82 @@ def add_generated_heat(values, card):
         values["Pheat"] = values["Pout"] + values["dT"] * conductance
 
 
+def temperature_override(work, exe, ngspice, lib):
+    """Measure the scalar definition ngspice ignores, and the literal it accepts."""
+    wrapper = "npn13g2"
+    base = f'.lib "{lib}" hbt_typ'
+    libraries = {
+        "base": base,
+        "temper": base + "\n.param vbic_is={1+(temper-27)/100}",
+        "literal": base + "\n.param vbic_is=1.48",
+    }
+    paths = {}
+    for name, definitions in libraries.items():
+        path = work / f"corner-{name}.lib"
+        path.write_text(definitions + "\n")
+        paths[name] = path
+
+    for temp in (27, 75):
+        currents, saturation = {}, {}
+        for name, definitions in libraries.items():
+            run = work / f"corner-{name}-{temp}"
+            currents[name] = oracle_point(
+                run,
+                ngspice,
+                temp,
+                ("bias", 1.0, 0.8, 0),
+                False,
+                LIBRARY=definitions,
+                PRELOAD="",
+                CAPTURE=capture(wrapper)
+                + "\nwrdata saturation.txt @xq:npn13g2_nx_vbic[is]",
+                DEVICE=f"Xq c b e bulk {wrapper}",
+            )
+            [[_, saturation[name]]] = passives.table(run, "saturation.txt", 2)
+            if name != "temper":
+                card = expanded_card(run, wrapper)
+                bound = block_values(
+                    [exe, paths[name], "", wrapper, str(temp)], "card", 0, 0, 0
+                )
+                check_card(f"corner-{name}-{temp}", card, bound)
+                if not math.isclose(bound["is"], saturation[name], rel_tol=2e-14):
+                    raise ValueError(f"{name} at {temp} C: effective is differs")
+
+        if not math.isclose(saturation["temper"], saturation["base"], rel_tol=2e-14):
+            raise ValueError(
+                f"ngspice used the temperature-dependent override at {temp} C"
+            )
+        if not math.isclose(
+            saturation["literal"], 1.48 * saturation["base"], rel_tol=2e-14
+        ):
+            raise ValueError(f"ngspice did not use the literal override at {temp} C")
+        passives.compare(
+            {(temp, k): v for k, v in currents["base"].items()},
+            {(temp, k): v for k, v in currents["temper"].items()},
+            f"ngspice scalar temperature override at {temp} C",
+            TOL,
+        )
+        refused = subprocess.run(
+            [exe, paths["temper"], "", wrapper, str(temp), "card", "0", "0", "0"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        diagnostic = (
+            "unsupported HBT scalar parameter `vbic_is`: definition reads `temper`"
+        )
+        if refused.returncode != 1 or diagnostic not in refused.stderr:
+            raise ValueError(
+                f"temperature override at {temp} C was not diagnosed: {refused}"
+            )
+        print(
+            f"{temp} C: ngspice is={saturation['temper']:.7g} A, "
+            f"Ic={currents['temper']['Ic']:.7g} A; "
+            f"literal is={saturation['literal']:.7g} A. "
+            "The temperature-dependent scalar definition is refused."
+        )
+
+
 def wrappers(work, exe, ngspice, corpus_home):
     lib = card_library(work, corpus_home)
     # Retain the original notice alongside any derived numerical card in a
@@ -452,6 +528,7 @@ def wrappers(work, exe, ngspice, corpus_home):
     passives.compare(
         native, block, "shipped level-9 wrappers vs generated block", LEVEL9
     )
+    temperature_override(work, exe, ngspice, lib)
 
 
 def main():

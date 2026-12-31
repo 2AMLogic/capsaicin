@@ -115,3 +115,36 @@ fn rejects_three_argument_limit_in_a_used_corner_parameter() {
         .resolve_sg13_hbt(&Instance::subckt("npn13g2l_5t"), 27.0)
         .unwrap();
 }
+
+#[test]
+fn rejects_temperature_in_scalar_parameter_definitions() {
+    for (file, from, to, parameter) in [
+        (
+            "hbt_temper_corner.lib",
+            ".endl",
+            ".param vbic_is={1+(temper-27)/100}\n.endl",
+            "vbic_is",
+        ),
+        (
+            "hbt_temper_alias.lib",
+            ".param vbic_is=1",
+            ".param thermal_factor={1+(temper-27)/100}\n.param vbic_is=thermal_factor",
+            "thermal_factor",
+        ),
+        (
+            "hbt_temper_local.lib",
+            "sw_nqs=0",
+            "sw_nqs={0*(temper-27)}",
+            "sw_nqs",
+        ),
+    ] {
+        let library = edited(file, from, to);
+        for temperature in [27.0, 75.0] {
+            let err = library
+                .resolve_sg13_hbt(&Instance::subckt("npn13g2"), temperature)
+                .unwrap_err();
+            assert!(err.message().contains("temper"), "{err}");
+            assert!(err.message().contains(parameter), "{err}");
+        }
+    }
+}
