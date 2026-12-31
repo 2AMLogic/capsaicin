@@ -116,9 +116,17 @@ impl Expr {
         names
     }
 
-    /// Parameter references including names that can shadow an evaluator
-    /// constant. `temper` always reads the circuit temperature.
+    /// Names that can refer to parameters in a value expression.
+    /// `temper` always reads the circuit temperature in this context.
     pub(crate) fn parameter_references(&self) -> Vec<&str> {
+        let mut names = self.identifiers();
+        names.retain(|name| *name != "temper");
+        names
+    }
+
+    /// Every name the expression reads, the built-ins' among them: a
+    /// parameter declared as `e` or `pi` shadows the constant.
+    pub(crate) fn identifiers(&self) -> Vec<&str> {
         let mut names: Vec<&str> = Vec::new();
         // The arguments of `v` are nodes, not parameters.
         let mut nodes: Vec<*const spice::Expr> = Vec::new();
@@ -129,10 +137,7 @@ impl Expr {
                 }
             }
             if let ExprKind::Ident(name) = &node.kind {
-                if !nodes.contains(&std::ptr::from_ref(node))
-                    && name != "temper"
-                    && !names.contains(&name.as_str())
-                {
+                if !nodes.contains(&std::ptr::from_ref(node)) && !names.contains(&name.as_str()) {
                     names.push(name);
                 }
             }
@@ -204,7 +209,26 @@ impl Expr {
         self.0
             .eval_shifted(&Constants {
                 scope,
-                temper: celsius,
+                temper: Some(celsius),
+                nodes: self.node_voltages(),
+            })
+            .map_err(|e| Error::new(e.message))
+    }
+
+    /// As [`Expr::eval_pair`], in the context ngspice expands a deck in,
+    /// where an `.if` condition is read: the names are the parameters of
+    /// `scope` and nothing else. A parameter named `temper` is read like
+    /// any other, and no constant, `temper` among them, answers for a
+    /// name that no parameter has. Measured on ngspice-47 by
+    /// `tools/oracle/sg13-mos`.
+    pub(crate) fn eval_pair_expanding(
+        &self,
+        scope: &dyn Scope,
+    ) -> Result<(f64, Option<f64>), Error> {
+        self.0
+            .eval_shifted(&Constants {
+                scope,
+                temper: None,
                 nodes: self.node_voltages(),
             })
             .map_err(|e| Error::new(e.message))
@@ -223,7 +247,9 @@ fn node_name(arg: &spice::Expr) -> Option<&str> {
 /// A library's scope, with the constants a library may use beside it.
 struct Constants<'a> {
     scope: &'a dyn Scope,
-    temper: f64,
+    /// The circuit temperature, or `None` where the deck is expanded and
+    /// only the scope's parameters are read.
+    temper: Option<f64>,
     /// [`Expr::node_voltages`] of the expression being evaluated.
     nodes: Vec<(&'a str, &'a str)>,
 }
@@ -235,17 +261,20 @@ impl ParamScope for Constants<'_> {
         // argument, does not replace it in ngspice-47
         // (`tests/temper_oracle.rs`). The other built-ins a parameter of
         // the scope does replace.
+        let Some(temper) = self.temper else {
+            return self.scope.lookup(name);
+        };
         if name == "temper" {
-            return Some(self.temper);
+            return Some(temper);
         }
         self.scope
             .lookup(name)
-            .or_else(|| constant(name, self.temper).filter(|_| !self.scope.is_pending(name)))
+            .or_else(|| constant(name, temper).filter(|_| !self.scope.is_pending(name)))
     }
 
     fn lookup_shifted(&self, name: &str) -> Option<f64> {
         // No draw reaches `temper`: the scope's binding of it is not read.
-        if name == "temper" {
+        if name == "temper" && self.temper.is_some() {
             return None;
         }
         self.scope.lookup_shifted(name)

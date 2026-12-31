@@ -36,7 +36,7 @@ use std::sync::Arc;
 use capsaicin_netlist::expr::normalize_param_name;
 use capsaicin_netlist::parser::IncludeSearch;
 
-use crate::ast::{self, Element, ModelCard, Param, ParamValue, Statement};
+use crate::ast::{self, Arm, Element, ModelCard, Param, ParamValue, Statement};
 use crate::error::{Error, Location};
 use crate::expr::{Expr, Scope as ExprScope, Value};
 use crate::resolve::{self, BinRule, Instance, ResolvedInstance};
@@ -75,9 +75,11 @@ pub(crate) struct ScopeData {
     pub families: BTreeMap<Box<str>, Family>,
     pub elements: Vec<Element>,
     /// First conditional or function directive written directly in this scope.
-    /// Wrapper resolution refuses these because the loader reads every branch
-    /// and skips function definitions.
+    /// The single-device wrapper resolver evaluates neither guards nor functions.
     pub unsupported_wrapper_directive: Option<(Box<str>, Location)>,
+    /// The first definition inside an `.if` block of the body, which the
+    /// reader cannot make conditional: resolving the subcircuit fails there.
+    pub conditional_definition: Option<Location>,
 }
 
 /// A loaded library.
@@ -380,13 +382,16 @@ impl Library {
         let mut found = None;
         for element in &self.scopes[id.0].elements {
             match element.kind() {
-                'm' => {
+                kind @ ('m' | 'n') => {
                     let Some(target) = element.target.as_deref() else {
                         continue;
                     };
                     let Some((owner, family)) = self.find_family(id, target) else {
                         continue;
                     };
+                    if kind == 'n' && !self.family_is_psp(owner, family) {
+                        continue;
+                    }
                     found = Some((family.name.clone(), owner, Vec::new()));
                     break;
                 }
@@ -408,6 +413,39 @@ impl Library {
         }
         seen.pop();
         found
+    }
+
+    /// Whether an element is a PSP MOSFET: an `N` line, the letter ngspice
+    /// gives every compiled model, on a PSP card.
+    pub(crate) fn is_psp(&self, from: ScopeId, element: &Element) -> bool {
+        element.kind() == 'n'
+            && element
+                .target
+                .as_deref()
+                .is_some_and(|target| self.is_psp_model(from, target))
+    }
+
+    /// Whether an element names a model that nothing in reach defines.
+    pub(crate) fn is_undefined_model(&self, from: ScopeId, element: &Element) -> bool {
+        element
+            .target
+            .as_deref()
+            .is_some_and(|target| self.find_family(from, target).is_none())
+    }
+
+    /// Whether the family `target` names from scope `from` holds PSP cards.
+    pub(crate) fn is_psp_model(&self, from: ScopeId, target: &str) -> bool {
+        self.find_family(from, target)
+            .is_some_and(|(owner, family)| self.family_is_psp(owner, family))
+    }
+
+    fn family_is_psp(&self, owner: ScopeId, family: &Family) -> bool {
+        family.bins.iter().any(|b| {
+            matches!(
+                &*self.scopes[owner.0].models[b].kind,
+                "psp103va" | "pspnqs103va"
+            )
+        })
     }
 
     fn family_is_mos(&self, owner: ScopeId, family: &Family) -> bool {
@@ -733,6 +771,9 @@ struct Loader {
     search: IncludeSearch,
     scopes: Vec<ScopeData>,
     scope_stack: Vec<ScopeId>,
+    /// The `.if` blocks open inside subcircuits, each with the depth of the
+    /// scope that opened it.
+    conditionals: Vec<(usize, Arm)>,
     global_nodes: Vec<GlobalNode>,
     scale: Option<(ParamValue, Location)>,
     stats: LoadStats,
@@ -747,6 +788,7 @@ impl Loader {
             search: IncludeSearch::new(),
             scopes: vec![ScopeData::default()],
             scope_stack: vec![ScopeId::ROOT],
+            conditionals: Vec::new(),
             global_nodes: Vec::new(),
             scale: None,
             stats: LoadStats::default(),
@@ -906,7 +948,69 @@ impl Loader {
 
     fn consume(&mut self, statement: &Statement, file: &Path) -> Result<(), Error> {
         let location = statement.location().clone();
+        let depth = self.scope_stack.len();
+        // Guarded element lines can be selected by the MOSFET walk. The
+        // single-device wrapper resolver requires an unconditional definition.
+        let unsupported = match statement {
+            Statement::If(_) => Some(".if"),
+            Statement::ElseIf(_) => Some(".elseif"),
+            Statement::Else(_) => Some(".else"),
+            Statement::EndIf(_) => Some(".endif"),
+            Statement::Other(keyword, _)
+                if keyword.starts_with(".if")
+                    || keyword.starts_with(".else")
+                    || &**keyword == ".func" =>
+            {
+                Some(keyword.as_ref())
+            }
+            _ => None,
+        };
+        if let Some(directive) = unsupported {
+            let current = *self.scope_stack.last().unwrap();
+            self.scopes[current.0]
+                .unsupported_wrapper_directive
+                .get_or_insert_with(|| (directive.into(), location.clone()));
+        }
+        if matches!(
+            statement,
+            Statement::Param(..) | Statement::Model(_) | Statement::SubcktStart { .. }
+        ) && !self.conditionals.is_empty()
+        {
+            let current = *self.scope_stack.last().unwrap();
+            self.scopes[current.0]
+                .conditional_definition
+                .get_or_insert_with(|| location.clone());
+        }
         match statement {
+            Statement::If(_) if depth == 1 => self.warnings.push(Warning {
+                message: "`.if` outside a subcircuit is not evaluated".to_owned(),
+                location,
+            }),
+            Statement::If(condition) => self.conditionals.push((
+                depth,
+                Arm {
+                    earlier: Vec::new(),
+                    when: Some(condition.clone()),
+                },
+            )),
+            Statement::ElseIf(_) | Statement::Else(_) | Statement::EndIf(_) if depth == 1 => {}
+            Statement::ElseIf(_) | Statement::Else(_) | Statement::EndIf(_) => {
+                let Some((_, arm)) = self.conditionals.last_mut().filter(|(d, _)| *d == depth)
+                else {
+                    return Err(Error::new("conditional directive without an `.if`").at(location));
+                };
+                if matches!(statement, Statement::EndIf(_)) {
+                    self.conditionals.pop();
+                    return Ok(());
+                }
+                let Some(previous) = arm.when.take() else {
+                    return Err(Error::new("conditional arm after `.else`").at(location));
+                };
+                arm.earlier.push(previous);
+                if let Statement::ElseIf(condition) = statement {
+                    arm.when = Some(condition.clone());
+                }
+            }
             Statement::Param(pairs, _) => {
                 let current = *self.scope_stack.last().unwrap();
                 self.scopes[current.0].params.extend(pairs.iter().cloned());
@@ -950,6 +1054,10 @@ impl Loader {
                 if self.scope_stack.len() == 1 {
                     return Err(Error::new("`.ends` without a `.subckt`").at(location.clone()));
                 }
+                if self.conditionals.last().is_some_and(|(d, _)| *d == depth) {
+                    return Err(Error::new("`.ends` inside an `.if` without its `.endif`")
+                        .at(location.clone()));
+                }
                 let id = self.scope_stack.pop().unwrap();
                 let closed = self.scopes[id.0].name.clone();
                 if let Some(given) = name {
@@ -977,7 +1085,9 @@ impl Loader {
             Statement::Element(element) => {
                 if self.scope_stack.len() > 1 {
                     let current = *self.scope_stack.last().unwrap();
-                    self.scopes[current.0].elements.push(element.clone());
+                    let mut element = element.clone();
+                    element.guard = self.conditionals.iter().map(|(_, a)| a.clone()).collect();
+                    self.scopes[current.0].elements.push(element);
                 }
             }
             Statement::LibReference(reference, section, location) => {
@@ -1004,18 +1114,7 @@ impl Loader {
                     }
                 }
             }
-            Statement::Other(keyword, _) => {
-                if keyword.starts_with(".if")
-                    || keyword.starts_with(".else")
-                    || matches!(&**keyword, ".endif" | ".func")
-                {
-                    let current = *self.scope_stack.last().unwrap();
-                    self.scopes[current.0]
-                        .unsupported_wrapper_directive
-                        .get_or_insert_with(|| (keyword.clone(), location));
-                }
-            }
-            Statement::End(_) => {}
+            Statement::Other(..) | Statement::End(_) => {}
             Statement::Include(..) | Statement::LibStart(..) | Statement::EndLib(..) => {
                 unreachable!("handled when preparing the file")
             }

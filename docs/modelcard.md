@@ -144,7 +144,8 @@ An [`Instance`] goes in as a deck would write it. Parameters are given
 in the library's own unit, micrometres for sky130 and metres for
 gf180mcu; `scale()` says which. What comes out is in metres:
 `ResolvedInstance::l` and `w` are the sizes the MOSFET sees, after
-`.option scale` and after any wrapper derived them. `params` holds the
+`.option scale` and after any wrapper derived them (an `N` line's
+parameters are not scaled, as in ngspice). `params` holds the
 selected card's parameters evaluated, `instance_params` the MOSFET
 line's parameters evaluated and scaled, `bin` the card's name, `path`
 the subcircuits entered and `calls` their element names, so that
@@ -306,6 +307,38 @@ library. Every error names its file, line and column.
 that holds a MOSFET, directly or through other subcircuits, and each
 model family a top-level `M` line can name, with the family's bins and
 their bounds.
+
+## PSP wrappers
+
+IHP SG13G2's MOSFETs are subcircuits around an `N` element on a `psp103va`
+card, chosen by `.if` blocks. The reader evaluates `.if`, `.elseif` and
+`.else` inside a subcircuit for each instance. A `.param`, `.model` or
+`.subckt` inside such a block loads, and resolving that subcircuit is an
+error. An `.if` outside every subcircuit is not evaluated and leaves a
+warning.
+
+A condition is read as ngspice reads it when it expands the deck: its names
+are parameters and nothing else. A parameter named `temper` is read like any
+other, and `temper`, `pi`, `e`, `time` or `hertz` with no parameter of that
+name is an error. In a value, `temper` stays the circuit temperature.
+
+An `N` line whose model nothing defines is an error. On a PSP card, a line
+may leave `w` or `l` to the card, and the card to PSP's default of 10 µm,
+when the family has one card; a card without `type` is n-channel. A
+parameter on the line that is not one of PSP's instance parameters
+([`PSP103_INSTANCE_PARAMETERS`]) is an error, as in ngspice.
+
+`Library::resolve_psp` returns the card and the `N` line's effective
+values, the polarity, the port each terminal is wired to, the multiplier
+and the instance parameters that no evaluated condition, nor the line taken
+or its card, reads. `.option scale` does not scale the `N` line's
+parameters: ngspice applies it to its own MOSFETs, not to a compiled
+model's.
+`PspDevice::arguments` pairs the values with the parameter names a compiled
+model declares, and lists those it does not declare. A card of the
+non-quasi-static model, as `rfmode=1` selects, is an error. What is checked
+against ngspice is in
+[the oracle's README](../tools/oracle/README.md#sg13g2-mosfet-wrappers).
 
 ## Bin selection
 

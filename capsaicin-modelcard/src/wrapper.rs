@@ -23,12 +23,10 @@
 
 use std::collections::BTreeMap;
 
-use capsaicin_netlist::expr::normalize_param_name;
-
 use crate::ast::Param;
 use crate::error::Error;
 use crate::library::{Library, ScopeId};
-use crate::resolve::{Bindings, Instance, Passed};
+use crate::resolve::{Bindings, Instance};
 
 /// What a node of the wrapped element is, seen from the call.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,15 +76,7 @@ pub(crate) fn resolve_wrapper(lib: &Library, instance: &Instance) -> Result<Wrap
             "`{name}`: a wrapper under `.option scale` is not supported"
         )));
     }
-    let passed: Vec<Passed> = instance
-        .params
-        .iter()
-        .map(|(n, v)| Passed {
-            name: normalize_param_name(n).into_boxed_str(),
-            value: (*v, None),
-            literal: true,
-        })
-        .collect();
+    let passed = instance.passed_params();
     for given in &passed {
         if !scope.params.iter().any(|p| p.name == given.name) {
             return Err(fail(format!(
