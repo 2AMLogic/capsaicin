@@ -57,6 +57,25 @@ fn binds_the_nodes_and_the_parameters_of_the_line_and_the_card() {
 }
 
 #[test]
+fn ground_and_global_nodes_take_precedence_over_formal_ports() {
+    let lib = library(
+        "global-ports",
+        "*\n.global BN\n.subckt d a 0 bn\nN1 a Bn 0 th card\n.model card x\n.ends\n",
+    );
+    // X1 in other_ground other_substrate d still connects N1 to bn and 0.
+    let device = lib.resolve_wrapper(&Instance::subckt("d")).unwrap();
+    assert_eq!(
+        device.nodes,
+        [
+            WrapperNode::Port(0),
+            WrapperNode::Global("bn".into()),
+            WrapperNode::Ground,
+            WrapperNode::Internal("th".into()),
+        ]
+    );
+}
+
+#[test]
 fn refuses_what_it_does_not_bind() {
     let lib = library("refuse", CAP);
     let unknown = resolve(&lib, Instance::subckt("cap").with("nf", 2.0));
@@ -120,12 +139,12 @@ fn refuses_conditionals_and_temperature() {
         (
             "if",
             ".subckt d a\n.if (0)\nN1 a card\n.endif\n.model card x\n.ends",
-            "`.if` blocks",
+            "`.if` is not supported",
         ),
         (
             "if-root",
             ".if (0)\n.param g=1\n.endif\n.subckt d a\nN1 a card\n.model card x\n.ends",
-            "`.if` blocks",
+            "`.if` is not supported",
         ),
         (
             "temper-card",
@@ -142,5 +161,61 @@ fn refuses_conditionals_and_temperature() {
         let lib = library(name, &format!("*\n{text}\n"));
         let error = resolve(&lib, Instance::subckt("d"));
         assert!(error.contains(message), "{name}: {error}");
+    }
+}
+
+#[test]
+fn tracks_dependencies_through_names_that_shadow_expression_constants() {
+    for name in ["e", "pi", "time", "hertz"] {
+        let local = library(
+            name,
+            &format!(
+                "*\n.subckt d a\n.param {name}={{temper}}\nN1 a card\n\
+                 .model card x r={{1000+{name}}}\n.ends\n"
+            ),
+        );
+        let error = resolve(&local, Instance::subckt("d"));
+        assert!(error.contains("follows `temper`"), "{name}: {error}");
+        let device = local
+            .resolve_wrapper(&Instance::subckt("d").with(name, 50.0))
+            .unwrap();
+        assert_eq!(device.model_params["r"], 1050.0);
+
+        let global = library(
+            name,
+            &format!(
+                "*\n.param {name}={{temper}} g={{{name}}}\n.model card x r={{1000+g}}\n\
+                 .subckt d a {name}=50\nN1 a card\n.ends\n"
+            ),
+        );
+        let error = resolve(&global, Instance::subckt("d"));
+        assert!(error.contains("follows `temper`"), "{name}: {error}");
+
+        let undeclared = library(
+            name,
+            &format!(
+                "*\n.subckt d a\n.param g={{{name}}}\nN1 a card w={{g}}\n.model card x\n.ends\n"
+            ),
+        );
+        let error = resolve(&undeclared, Instance::subckt("d"));
+        assert!(
+            error.contains(&format!("undefined parameter `{name}`")),
+            "{name}: {error}"
+        );
+    }
+}
+
+#[test]
+fn refuses_function_definitions_visible_to_the_wrapper() {
+    let function = ".FuNc sqrt(x) {x*2}\n";
+    for (name, root, local) in [("func-local", "", function), ("func-root", function, "")] {
+        let lib = library(
+            name,
+            &format!(
+                "*\n{root}.subckt d a\n{local}N1 a card\n.model card x r={{1000*sqrt(4)}}\n.ends\n"
+            ),
+        );
+        let error = resolve(&lib, Instance::subckt("d"));
+        assert!(error.contains("`.func`"), "{name}: {error}");
     }
 }

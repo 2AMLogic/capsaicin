@@ -11,12 +11,13 @@
 //! What the shape does not cover is an error, never a default: an argument
 //! the subcircuit does not declare, a second element, a nested call, a
 //! `.option scale`, a repeated name, an expression that does not evaluate
-//! to a finite number, a `.if` block in the subcircuit or at the top level
-//! of the library, or a value that follows `temper`: the result holds at
-//! every circuit temperature. A value that a statistical function takes part
-//! in is evaluated at its nominal and named in
-//! [`WrapperDevice::statistical`], for the caller to accept or refuse, even
-//! where the draws would cancel or be multiplied by zero.
+//! to a finite number, a conditional block or `.func` definition in the
+//! subcircuit or at the top level, or a value that follows `temper`.
+//! Expressions require declarations for `pi`, `e`, `time` and `hertz`.
+//! Ground and global nodes retain their identities even when named as
+//! formal ports. Parameters that depend on a draw take their nominal values
+//! and are named in [`WrapperDevice::statistical`], even where the draws
+//! would cancel or be multiplied by zero.
 
 use std::collections::BTreeMap;
 
@@ -95,12 +96,12 @@ pub(crate) fn resolve_wrapper(lib: &Library, instance: &Instance) -> Result<Wrap
             return Err(fail(format!("`{name}`: `{}` is not finite", given.name)));
         }
     }
-    if let Some(at) = scope
-        .conditional
+    if let Some((directive, at)) = scope
+        .unsupported_wrapper_directive
         .as_ref()
-        .or(lib.root().conditional.as_ref())
+        .or(lib.root().unsupported_wrapper_directive.as_ref())
     {
-        return Err(Error::new(format!("`{name}`: `.if` blocks are not supported")).at(at.clone()));
+        return Err(Error::new(format!("`{name}`: `{directive}` is not supported")).at(at.clone()));
     }
     let [element] = &scope.elements[..] else {
         return Err(fail(format!(
@@ -170,16 +171,16 @@ pub(crate) fn resolve_wrapper(lib: &Library, instance: &Instance) -> Result<Wrap
         .iter()
         .map(|node| {
             let node = node.to_ascii_lowercase();
-            if let Some(port) = scope
+            if node == "0" || node == "gnd" {
+                WrapperNode::Ground
+            } else if lib.is_global_node(&node) {
+                WrapperNode::Global(node)
+            } else if let Some(port) = scope
                 .ports
                 .iter()
                 .position(|p| p.eq_ignore_ascii_case(&node))
             {
                 WrapperNode::Port(port)
-            } else if node == "0" || node == "gnd" {
-                WrapperNode::Ground
-            } else if lib.is_global_node(&node) {
-                WrapperNode::Global(node)
             } else {
                 WrapperNode::Internal(node)
             }

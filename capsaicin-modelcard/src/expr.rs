@@ -111,6 +111,14 @@ impl Expr {
     /// `pi`, `e`, `temper`, `time` and `hertz`, and not the nodes a
     /// `v(a, b)` names. Each once, in the order met.
     pub fn parameters(&self) -> Vec<&str> {
+        let mut names = self.parameter_references();
+        names.retain(|name| !matches!(*name, "pi" | "e" | "time" | "hertz"));
+        names
+    }
+
+    /// Parameter references including names that can shadow an evaluator
+    /// constant. `temper` always reads the circuit temperature.
+    pub(crate) fn parameter_references(&self) -> Vec<&str> {
         let mut names: Vec<&str> = Vec::new();
         // The arguments of `v` are nodes, not parameters.
         let mut nodes: Vec<*const spice::Expr> = Vec::new();
@@ -122,7 +130,7 @@ impl Expr {
             }
             if let ExprKind::Ident(name) = &node.kind {
                 if !nodes.contains(&std::ptr::from_ref(node))
-                    && !matches!(name.as_str(), "pi" | "e" | "temper" | "time" | "hertz")
+                    && name != "temper"
                     && !names.contains(&name.as_str())
                 {
                     names.push(name);

@@ -1412,8 +1412,8 @@ voltage once per circuit.
 
 #### SG13G2 passive wrappers
 
-The two comparisons above and the MoM comparison bind a model from values
-written for them. `tools/oracle/sg13-wrappers` starts from the PDK instead.
+`tools/oracle/sg13-wrappers` starts with the public passive wrappers in
+the pinned PDK.
 For one `X` line of `rsil`, `rhigh`, `rppd`, `cap_cmomi` or `cap_cmomf`,
 `capsaicin-modelcard` reads the `res_typ` section of `cornerRES.lib` and
 the `cap_typ` section of `cornerCAP.lib` at the revision `osdi.lock` pins,
@@ -1425,9 +1425,11 @@ ngspice runs the same `X` line, and its `listing expand` is the reference
 for the binding. Type, card, element, nodes and parameter names must be
 equal, and values within 1e-12 relative. An argument the wrapper does not
 declare, an unknown selector, a value outside the model's range, a
-mismatch draw, a `.if` block in the wrapper or at the library's top level,
-a parameter that follows `temper`, or a parameter the block does not have
-is an error.
+mismatch draw, a conditional block or `.func` definition in the wrapper or
+at the library's top level, a parameter that follows `temper`, or a
+parameter the block does not have is an error. References to `pi`, `e`,
+`time` and `hertz` require explicit parameter declarations. Ground and
+`.global` nodes keep their identities when a wrapper names them as ports.
 
 Coverage is nominal `res_typ` and `cap_typ` at -40, 27 and 125 °C:
 
@@ -1489,7 +1491,8 @@ and the measured 1.8e-16 A is that roundoff. A transient value is within
 1e-6 of the largest magnitude its signal reaches; the largest measured
 difference is 5.4e-8. The command also shows that swapped nodes, a changed
 or missing parameter, a 1% change of a current or voltage, a nonfinite or
-missing row, a transient that stops before the last compared time and a narrower `rhigh` each fail.
+missing row, a transient that stops before the last compared time and a
+narrower `rhigh` each fail.
 
 #### VBIC 1.3
 
