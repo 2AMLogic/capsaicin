@@ -428,6 +428,25 @@ pub enum Limiter {
         /// The reference voltage of each instance.
         reference: Vec<f64>,
     },
+    /// The junction limiter of a device of either polarity: the junction
+    /// voltage is `sign * (v_positive - v_negative)`, with a `sign` of `1`
+    /// or `-1` per instance, and is limited by [`junction`]. The positive
+    /// terminal is the one rewritten in both cases, so the bulk-source and
+    /// bulk-drain junctions of a p-channel FET list the bulk there, as
+    /// those of an n-channel one do, and are limited together.
+    PolarJunction {
+        /// The terminal the limiter rewrites, such as the bulk.
+        positive: usize,
+        /// The other terminal of the junction.
+        negative: usize,
+        /// `1` where `positive` is the anode and `-1` where it is the
+        /// cathode, per instance.
+        sign: Vec<f64>,
+        /// The thermal voltage of each instance.
+        vt: Vec<f64>,
+        /// The critical voltage of each instance.
+        vcrit: Vec<f64>,
+    },
     /// A pn junction with reverse breakdown between `positive` and
     /// `negative`: limited as [`Junction`](Self::Junction) in forward bias
     /// and, near and beyond the breakdown voltage, as a junction of the
@@ -483,6 +502,9 @@ impl Limiter {
             }
             | Self::Breakdown {
                 positive, negative, ..
+            }
+            | Self::PolarJunction {
+                positive, negative, ..
             } => (*positive, *negative),
         }
     }
@@ -495,14 +517,40 @@ impl Limiter {
     pub(crate) fn limited_with(&self, next: &Limiter) -> bool {
         match (self, next) {
             (Self::Junction { positive: a, .. }, Self::Junction { positive: b, .. }) => a == b,
+            // The members of a set must agree on which request is the
+            // limiting one, instance by instance.
+            (
+                Self::PolarJunction {
+                    positive: a,
+                    sign: s,
+                    ..
+                },
+                Self::PolarJunction {
+                    positive: b,
+                    sign: t,
+                    ..
+                },
+            ) => a == b && s == t,
             _ => false,
+        }
+    }
+
+    /// The direction of the junction voltage of `lane` against the voltage
+    /// between the terminals: `-1` where the limiter raises its positive
+    /// terminal.
+    pub(crate) fn sign(&self, lane: usize) -> f64 {
+        match self {
+            Self::PolarJunction { sign, .. } => sign[lane],
+            _ => 1.0,
         }
     }
 
     /// The number of instances the limiter has parameters for.
     pub fn lanes(&self) -> usize {
         match self {
-            Self::Junction { vt, .. } | Self::Breakdown { vt, .. } => vt.len(),
+            Self::Junction { vt, .. }
+            | Self::Breakdown { vt, .. }
+            | Self::PolarJunction { vt, .. } => vt.len(),
             Self::Fet { reference, .. } => reference.len(),
         }
     }
@@ -514,6 +562,10 @@ impl Limiter {
         }
         match self {
             Self::Junction { vcrit, .. } if vcrit.len() != expected => Some(vcrit.len()),
+            Self::PolarJunction { sign, vcrit, .. } => [sign, vcrit]
+                .into_iter()
+                .map(Vec::len)
+                .find(|&length| length != expected),
             Self::Breakdown {
                 vcrit,
                 voltage,
@@ -533,6 +585,12 @@ impl Limiter {
         match self {
             Self::Junction { vt, vcrit, .. } => junction(vnew, vold, vt[lane], vcrit[lane]),
             Self::Fet { reference, .. } => fet(vnew, vold, reference[lane]),
+            Self::PolarJunction {
+                sign, vt, vcrit, ..
+            } => {
+                let sign = sign[lane];
+                sign * junction(sign * vnew, sign * vold, vt[lane], vcrit[lane])
+            }
             Self::Breakdown {
                 vt,
                 vcrit,

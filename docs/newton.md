@@ -1,10 +1,9 @@
 # The DC operating point: Newton iteration with device limiting, gmin and source stepping
 
-**Status: solves, driven by test device blocks.** `capsaicin::newton` finds
-the DC operating point of a circuit whose nonlinear instances are device
-blocks, and its results are held to the oracle. No production device model
-implements a block yet: the BSIM4 blocks are the model issues of epic #16
-(#120, #121, #122). The linear systems are solved by the crate's dense LU
+**Status: solves.** `capsaicin::newton` finds the DC operating point of a
+circuit whose nonlinear instances are device blocks, and its results are
+held to the oracle. The diode, bipolar and
+[BSIM4](#the-bsim4-block) models implement blocks. The linear systems are solved by the crate's dense LU
 until the sparse solver lands (#15); `LinearSolver` is what the iteration
 needs, so that solver plugs in through an adapter. Everything below was
 written and measured on 2026-12-16 against the pinned oracle, ngspice-47.
@@ -91,6 +90,66 @@ first limit, and registering such a block is refused with
 terminal, listed one after the other, are the exception: they are limited
 together (below), which is what the bulk-drain and bulk-source junctions
 of a four-terminal FET need.
+
+## The BSIM4 block
+
+`capsaicin::bsim4::MosfetBlock` puts the
+[batched evaluator](bsim4.md#the-block-evaluator) in this iteration
+(#123). Its terminals are the drain, gate, source and bulk ports and the
+two nodes between the drain and source resistances and the channel. A lane
+with no resistance at a side shorts that node to its port, and
+`MosfetBlock::connections` names the nodes. The substrate network of
+`rbodymod` stays inside the evaluator. One evaluation writes straight into
+the loop's buffers and allocates nothing
+(`capsaicin/tests/newton_no_alloc.rs`).
+
+The currents are the channel, impact-ionisation, gate-induced leakage and
+junction currents, which sum to zero over the terminals, and the gate
+carries none. The raised gmin of a stepping solve is placed across the two
+bulk junctions. The conductances are those at the intrinsic bias. With a
+substrate network they approximate the derivatives at the ports: that
+affects the path of the iteration, and the convergence test still evaluates
+the actual currents.
+
+The limiters are the FET limiter on `v_gs`, about the threshold at zero
+bias, and on `v_ds`, then junction limiters on the two bulk junctions.
+`Limiter::PolarJunction` is the junction limiter with a sign per instance:
+both junctions rewrite the bulk on either polarity and are limited
+together, and on a p-channel card the *highest* request wins. One block
+holds both polarities.
+
+**It has no charges.** It reports NaN for them, so an AC or transient
+analysis of a circuit that holds it fails instead of answering without the
+device's capacitances. The charges of [`bsim4.md`](bsim4.md) are not yet
+stamped.
+
+**Against the oracle** (`capsaicin/tests/newton_bsim4_oracle.rs`, decks and
+expected files under `capsaicin/tests/newton_bsim4_decks/`). The test reads
+each circuit from its deck. The cards are written in the decks, `version =
+4.5`; the device quantities on the PDK cards are held apart, by
+[`bsim4.md`](bsim4.md#the-block-evaluator). The tolerance and the
+tenth-of-tolerance margin are those of the [decks below](#how-it-is-checked),
+at the default solver tolerances and at tighter ones.
+
+| Deck | What it shows | Path from zero, default tolerances |
+|---|---|---|
+| `amplifiers` | resistive loads, a diode-connected FET, a source follower, both polarities | direct |
+| `inverter_chain` | three CMOS inverters in their gain region | direct |
+| `stacks_and_pass` | a NAND stack; pass FETs with the drain below the source | direct |
+| `series_resistance` | internal nodes from `rsh` squares, one side or both, and from `rdsmod = 1` | direct |
+| `junctions` | forward-biased bulk junctions of both polarities | gmin stepping |
+| `substrate_and_leakage` | impact ionisation into a resistive bulk, gate-induced drain leakage, `rbodymod = 1` | direct |
+
+On `junctions` the direct iteration runs into a cycle of period two. When
+the drain junction of the n-channel FET turns from reverse to forward bias,
+its limit restarts from zero and, as the lowest request, pulls the bulk
+back below where the source junction's limit had brought it. Gmin stepping
+reaches the oracle's point.
+
+```sh
+cargo test -p capsaicin --test newton_bsim4_oracle
+CAPSAICIN_NGSPICE=tools/oracle/ngspice cargo test -p capsaicin --test newton_bsim4_oracle -- --ignored
+```
 
 ## Device limiting
 
@@ -288,11 +347,8 @@ b4 qb 0 i = 1e-3*V(qb)*0.5*(1+tanh((V(q)-0.9)/0.1))
 
 ## What is not covered, and where this differs from the oracle
 
-- **No production device.** The blocks in the tests are small models
-  written to be checked by hand. A BSIM4 block implements `Block` with the
-  currents and conductances of #120 and the charges of #121, and lists FET
-  limiters on `v_gs` and `v_ds` and then junction limiters on its bulk
-  junctions, which are limited together; its first circuits are #124.
+- **No BSIM4 charges.** The [BSIM4 block](#the-bsim4-block) solves DC
+  operating points only; the first PDK circuits are #124.
 - **The oracle's own paths are not reproduced.** ngspice-47 steps a
   dynamic gmin and ramps its sources by its own schedule (manual, section
   11.3.5). A path shows in the operating point only through the convergence

@@ -342,7 +342,9 @@ scaled to it, and evaluates them in one call. It takes terminal voltages in
 the `[terminal][lane]` layout (drain, gate, source, bulk) and writes each
 quantity of the operating point in a `[field][lane]` layout. A refused lane
 holds NaN and its own refusal, and affects no other. Charge and gate-network
-evaluations use the separate `Dc` entry points.
+evaluations use the separate `Dc` entry points. The
+[Newton block](newton.md#the-bsim4-block), `capsaicin::bsim4::MosfetBlock`,
+drives this evaluator in a DC operating point.
 
 On x86-64 with SSE2 and AArch64 with NEON, `Block::evaluate` processes
 two devices per group. It packs their body parameters at setup, subtracts
@@ -597,7 +599,8 @@ at its drain and `igisl` at its source, whichever way the channel
 conducts, and both leave through the body (the signs reverse on a
 p-channel card).
 Parallel multiplicity `m` scales both currents and the conductances.
-Current conservation in the full terminal stamp is tracked in #123.
+The [Newton block](newton.md#the-bsim4-block) stamps each of these currents
+between two terminals, so the terminal currents sum to zero.
 
 ### The source and drain junction diodes (ngspice-47, 2026-12-29)
 

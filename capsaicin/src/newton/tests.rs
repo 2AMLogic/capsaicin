@@ -435,3 +435,44 @@ fn a_dense_solve_reports_a_singular_column() {
     let empty = Matrix::<f64>::zeros(Arc::new(Pattern::from_entries(0, [])));
     assert_eq!(DenseLu::new(0).solve(&empty, &[], &mut []), Ok(()));
 }
+
+/// The bulk of a p-channel FET is the cathode of both its junctions: the
+/// limiter raises it, the mirror of what it does to an n-channel bulk.
+#[test]
+fn a_reversed_junction_set_takes_the_highest_request() {
+    let (vt, vcrit) = (0.025, 0.7);
+    for sign in [1.0, -1.0] {
+        let on = |negative| Limiter::PolarJunction {
+            positive: 0,
+            negative,
+            sign: vec![sign],
+            vt: vec![vt],
+            vcrit: vec![vcrit],
+        };
+        // Junction voltages of 5 V and 4 V proposed from 0 V: both are
+        // limited to vt ln(1 + v / vt), and the second ends lower.
+        let mut present = [sign * 5.0, 0.0, sign * 1.0];
+        assert!(super::limiting::apply_limiters(
+            &[on(1), on(2)],
+            1,
+            &mut present,
+            &[0.0; 3],
+        ));
+        let first = junction(5.0, 0.0, vt, vcrit);
+        let second = 1.0 + junction(4.0, 0.0, vt, vcrit);
+        assert_eq!(present[0], sign * first.min(second));
+    }
+}
+
+#[test]
+fn polar_junctions_of_opposite_signs_are_not_one_set() {
+    let on = |sign| Limiter::PolarJunction {
+        positive: 3,
+        negative: 0,
+        sign: vec![sign],
+        vt: vec![0.026],
+        vcrit: vec![0.73],
+    };
+    assert!(on(-1.0).limited_with(&on(-1.0)));
+    assert!(!on(-1.0).limited_with(&on(1.0)));
+}

@@ -31,6 +31,9 @@
 //! below −30 V, odd tails and other targets use scalar arithmetic.
 //! [`Block::evaluate_scalar`] selects it explicitly.
 //!
+//! [`MosfetBlock`] places that evaluator in the Newton iteration of
+//! [`newton`](crate::newton), for a DC operating point.
+//!
 //! Reproduce the per-field bit comparisons and the ngspice-47 checks on
 //! the pinned sky130 and gf180mcu decks from the workspace root.
 //!
@@ -51,6 +54,7 @@ mod body;
 mod charge;
 pub mod dc;
 mod junction;
+mod mosfet;
 pub mod params;
 mod tangent;
 
@@ -58,4 +62,5 @@ pub use block::{Block, Field, Outputs};
 pub use charge::TerminalCharges;
 pub use dc::{Dc, GateNetwork, OperatingPoint, Unsupported};
 pub use junction::JunctionCharge;
+pub use mosfet::{MosfetBlock, SetupError};
 pub use params::{Instance, Params, Polarity, Release};

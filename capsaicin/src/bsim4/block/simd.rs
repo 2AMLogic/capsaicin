@@ -15,7 +15,7 @@ use std::arch::x86_64::{
     _mm_mul_pd as mul, _mm_sqrt_pd as sqrt, _mm_storeu_pd as store, _mm_sub_pd as sub,
 };
 
-use super::{Block, Lane, Outputs, Unsupported, TERMINALS};
+use super::{Block, Lane, Sink, Unsupported, TERMINALS};
 use crate::bsim4::body::{lengths, lower_limit, upper_limit, BodyValue, DEFAULT_MIN_VBC};
 use crate::bsim4::dc::{forward_biases, Body};
 
@@ -129,7 +129,12 @@ impl Groups {
         Self(lanes.as_chunks::<2>().0.iter().map(Group::new).collect())
     }
 
-    pub(super) fn evaluate(&self, block: &Block, v: &[f64], out: &mut Outputs) -> usize {
+    pub(super) fn evaluate(
+        &self,
+        block: &Block,
+        v: [&[f64]; TERMINALS],
+        out: &mut impl Sink,
+    ) -> usize {
         for (pair, (group, devices)) in self
             .0
             .iter()
@@ -141,10 +146,8 @@ impl Groups {
                 block.scalar_lanes(first..first + 2, v, out);
                 continue;
             };
-            let [d, g, s, b] = std::array::from_fn::<_, TERMINALS, _>(|t| {
-                let start = t * block.lanes() + first;
-                Pair::load(v[start..start + 2].try_into().unwrap())
-            });
+            let [d, g, s, b] =
+                v.map(|column| Pair::load(column[first..first + 2].try_into().unwrap()));
             let [ds, gs, bs] = [d - s, g - s, b - s].map(Pair::lanes);
             let devices = [left, right];
             let at: [_; 2] = std::array::from_fn(|i| {
@@ -162,7 +165,10 @@ impl Groups {
                 let lane = devices[i];
                 out.set(
                     first + i,
-                    at.and_then(|a| lane.dc.evaluate_intrinsic(&lane.instance, a, Some(body))),
+                    at.and_then(|a| {
+                        let point = lane.dc.evaluate_intrinsic(&lane.instance, a, Some(body))?;
+                        Ok((a, point))
+                    }),
                 );
             }
         }

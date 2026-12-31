@@ -14,7 +14,7 @@
 //! unpaired lane and other targets use the scalar path. [`Block::evaluate_scalar`]
 //! selects that path for the whole block.
 
-use super::dc::{Dc, LeakageConductances, OperatingPoint, Setup, Unsupported};
+use super::dc::{Dc, Intrinsic, LeakageConductances, OperatingPoint, Setup, Unsupported};
 use super::params::Instance;
 
 #[cfg(any(
@@ -28,7 +28,7 @@ mod simd;
     all(target_arch = "aarch64", target_feature = "neon"),
 )))]
 mod simd {
-    use super::{Block, Lane, Outputs, Unsupported};
+    use super::{Block, Lane, Sink, Unsupported};
 
     #[derive(Clone, Debug)]
     pub(super) struct Groups;
@@ -37,7 +37,7 @@ mod simd {
         pub(super) fn new(_: &[Result<Lane, Unsupported>]) -> Self {
             Self
         }
-        pub(super) fn evaluate(&self, _: &Block, _: &[f64], _: &mut Outputs) -> usize {
+        pub(super) fn evaluate(&self, _: &Block, _: [&[f64]; 4], _: &mut impl Sink) -> usize {
             0
         }
     }
@@ -108,6 +108,20 @@ fields! {
     Weff => weff,
 }
 
+/// Where an evaluation puts each lane: the [`Outputs`] of a sweep, or the
+/// matrix entries of [`MosfetBlock`](super::MosfetBlock).
+pub(super) trait Sink {
+    /// The solved intrinsic biases and the operating point of `lane`, or
+    /// why it has none.
+    fn set(&mut self, lane: usize, result: Result<(Intrinsic, OperatingPoint), Unsupported>);
+}
+
+impl Sink for Outputs {
+    fn set(&mut self, lane: usize, result: Result<(Intrinsic, OperatingPoint), Unsupported>) {
+        Outputs::set(self, lane, result.map(|(_, point)| point));
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Lane {
     /// The card scaled to the instance, with its setup.
@@ -163,15 +177,35 @@ impl Block {
     /// another number of lanes.
     pub fn evaluate(&self, v: &[f64], out: &mut Outputs) {
         self.check_layout(v, out);
+        self.evaluate_into(self.columns(v), out);
+    }
+
+    /// The drain, gate, source and bulk columns of a `[terminal][lane]`
+    /// layout.
+    fn columns<'a>(&self, v: &'a [f64]) -> [&'a [f64]; TERMINALS] {
+        std::array::from_fn(|t| &v[t * self.lanes()..][..self.lanes()])
+    }
+
+    /// [`Self::evaluate`] into any sink, from one column of voltages per
+    /// terminal, wherever each of them is held.
+    pub(super) fn evaluate_into(&self, v: [&[f64]; TERMINALS], out: &mut impl Sink) {
         let done = self.groups.evaluate(self, v, out);
         self.scalar_lanes(done..self.lanes(), v, out);
+    }
+
+    /// The scaled card and the instance of `lane`, unless setup refused it.
+    pub(super) fn device(&self, lane: usize) -> Result<(&Dc, &Instance), Unsupported> {
+        self.lanes[lane]
+            .as_ref()
+            .map(|lane| (&lane.dc, &lane.instance))
+            .map_err(Clone::clone)
     }
 
     /// Evaluates all lanes with scalar arithmetic, with the same layouts
     /// and panics as [`Self::evaluate`].
     pub fn evaluate_scalar(&self, v: &[f64], out: &mut Outputs) {
         self.check_layout(v, out);
-        self.scalar_lanes(0..self.lanes(), v, out);
+        self.scalar_lanes(0..self.lanes(), self.columns(v), out);
     }
 
     fn check_layout(&self, v: &[f64], out: &Outputs) {
@@ -179,15 +213,22 @@ impl Block {
         assert_eq!(out.lanes(), self.lanes(), "outputs for this block's lanes");
     }
 
-    fn scalar_lanes(&self, range: std::ops::Range<usize>, v: &[f64], out: &mut Outputs) {
-        let lanes = self.lanes();
+    fn scalar_lanes(
+        &self,
+        range: std::ops::Range<usize>,
+        v: [&[f64]; TERMINALS],
+        out: &mut impl Sink,
+    ) {
         for i in range {
             let lane = &self.lanes[i];
-            let [d, g, s, b] = std::array::from_fn(|t| v[t * lanes + i]);
-            let result = lane
-                .as_ref()
-                .map_err(Clone::clone)
-                .and_then(|lane| lane.dc.evaluate_scaled(&lane.instance, d - s, g - s, b - s));
+            let [d, g, s, b] = v.map(|column| column[i]);
+            let result = lane.as_ref().map_err(Clone::clone).and_then(|lane| {
+                let at = lane
+                    .dc
+                    .intrinsic_biases(&lane.instance, d - s, g - s, b - s)?;
+                let point = lane.dc.evaluate_intrinsic(&lane.instance, at, None)?;
+                Ok((at, point))
+            });
             out.set(i, result);
         }
     }

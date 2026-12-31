@@ -8,6 +8,13 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- `capsaicin::bsim4::MosfetBlock` solves DC operating points of circuits
+  with BSIM4 devices, with internal nodes for the drain and source
+  resistances, and matches ngspice-47 on committed circuit decks. It has no
+  charges yet, so AC and transient analyses of such a circuit fail (#123).
+- `capsaicin::newton::Limiter::PolarJunction` limits the bulk junctions of
+  p-channel devices as those of n-channel ones. It is a new variant of a
+  public enum (#123).
 - `capsaicin::bsim4::Block` evaluates many BSIM4 instances from and to
   struct-of-arrays buffers, doing each instance's bias-independent setup
   once. On x86-64 with SSE2 and AArch64 with NEON, pairs of devices now

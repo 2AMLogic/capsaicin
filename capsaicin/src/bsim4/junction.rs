@@ -20,7 +20,7 @@ use super::params::{given, Instance, Release};
 const ZERO_AREA_JUNCTION_CURRENT: f64 = 1.0e-14;
 /// The conductance across each junction at the oracle's default `gmin`, in
 /// siemens.
-const JUNCTION_GMIN: f64 = 1.0e-12;
+pub(super) const JUNCTION_GMIN: f64 = 1.0e-12;
 /// The smallest `VTSS - V` of the tunnelling exponent, in volts.
 const TUNNEL_VOLTAGE_FLOOR: f64 = 1.0e-3;
 /// The argument beyond which the oracle continues the tunnelling exponential
@@ -69,6 +69,12 @@ pub(super) struct Diode {
 }
 
 impl Diode {
+    /// The saturation current and the thermal voltage times the emission
+    /// coefficient, which set where a Newton step on the junction is limited.
+    pub(super) fn exponential_scales(&self) -> (f64, f64) {
+        (self.saturation, self.nvt)
+    }
+
     /// The exponential characteristic without its limits, (10.1.1), (10.1.4)
     /// and (10.1.5) as the oracle sums them: the constant breakdown term is
     /// held at `exp(-34)`, so that it does not cancel at zero bias once
