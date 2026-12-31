@@ -44,7 +44,6 @@ pub struct ComplexLeftLooking;
 /// The ordering and the symbolic analysis of one pattern.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Symbolic {
-    n: usize,
     row_perm: Vec<u32>,
     col_perm: Vec<u32>,
     block_ptr: Vec<u32>,
@@ -141,7 +140,7 @@ impl FactorQuality {
 impl Symbolic {
     /// The dimension of the matrix.
     pub fn n(&self) -> usize {
-        self.n
+        self.row_perm.len()
     }
 
     /// The number of diagonal blocks of the block triangular form.
@@ -451,7 +450,6 @@ fn analyze(pattern: &Pattern) -> Result<Arc<Symbolic>, AnalyzeError> {
     }
 
     Ok(Arc::new(Symbolic {
-        n,
         row_perm: btf.row_perm,
         col_perm: btf.col_perm,
         block_ptr: btf.block_ptr,
@@ -527,7 +525,7 @@ fn factor<T: Field>(symbolic: &Arc<Symbolic>, values: &[T]) -> Result<Numeric<T>
     Ok(Numeric {
         symbolic: Arc::clone(symbolic),
         blocks,
-        perm_x: vec![T::ZERO; symbolic.n],
+        perm_x: vec![T::ZERO; symbolic.n()],
         quality,
     })
 }
@@ -556,7 +554,7 @@ fn update_blocks<T: Field>(
 
 fn solve<T: Field>(numeric: &mut Numeric<T>, rhs: &[T], out: &mut [T]) {
     let symbolic = numeric.symbolic.as_ref();
-    check_solve_lengths(symbolic.n, rhs, out);
+    check_solve_lengths(symbolic.n(), rhs, out);
     let perm_x = &mut numeric.perm_x[..];
     for (i, (block, numeric)) in symbolic
         .blocks

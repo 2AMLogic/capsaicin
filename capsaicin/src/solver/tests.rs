@@ -597,6 +597,13 @@ fn small_pivots_after_a_refactor_are_reported() {
 }
 
 #[test]
+fn left_looking_reports_the_empty_pattern_dimension() {
+    let (pattern, _) = Pattern::from_triplets(0, &[]);
+    let symbolic = LeftLooking::analyze(&pattern).unwrap();
+    assert_eq!(symbolic.n(), pattern.n);
+}
+
+#[test]
 fn block_triangular_form_splits_the_blocks() {
     let entries = vec![
         (0, 0, 2.0),
@@ -612,6 +619,8 @@ fn block_triangular_form_splits_the_blocks() {
     let btf = BlockTriangular::compute(&pattern).unwrap();
     assert_eq!(btf.block_count(), 4);
     let symbolic = LeftLooking::analyze(&pattern).unwrap();
+    assert_ne!(symbolic.row_perm(), [0, 1, 2, 3]);
+    assert_eq!(symbolic.n(), pattern.n);
     assert_eq!(symbolic.block_count(), 4);
     assert_eq!(symbolic.largest_block(), 1);
     let mut numeric = LeftLooking::factor(&symbolic, &values).unwrap();
