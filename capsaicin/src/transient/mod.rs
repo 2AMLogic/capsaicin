@@ -673,6 +673,9 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     newton_rhs: Vec<f64>,
     /// The update of one Newton iteration.
     update: Vec<f64>,
+    /// What the error weight of each unknown gains from the voltage error
+    /// of the terminal charges at a step where a current may step.
+    allowance: Vec<f64>,
     /// The tolerances of the iteration at a trial point and at the
     /// operating point.
     newton_options: crate::newton::Options,
@@ -945,6 +948,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             flows,
             newton_rhs: vec![0.0; n],
             update: vec![0.0; n],
+            allowance: vec![0.0; n],
             newton_options,
         };
         analysis.initialize(&nodes, &capacitor_initial, &inductor_initial)?;
@@ -1226,12 +1230,11 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         let switched = self.switches();
         let correction = predicted.then(|| self.error(coefficients.error_factor, h, false));
         // A derivative can jump across a corner with continuous charge.
-        // Only look for a crossing when the ordinary current test fails:
-        // roundoff can move a quiescent junction either side of zero.
-        let current_error = correction.is_some_and(|(error, worst)| {
-            error > 1.0 && worst.is_some_and(|i| i >= self.assembly.node_count())
-        });
-        let crossing = current_error && self.capacitance_crossing();
+        // Only look for a crossing when the ordinary test fails: roundoff
+        // can move a quiescent junction either side of zero. The jumping
+        // current can show in any unknown, through a controlled source.
+        let failed = correction.is_some_and(|(error, _)| error > 1.0);
+        let crossing = failed && self.capacitance_crossing();
         let accuracy = (self.newton_options.reltol / RESET_RELTOL).min(1.0);
         let resolution = self.max_step * RESET_STEP * accuracy;
         // The search also ends when no shorter step reaches an earlier
@@ -1257,7 +1260,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         let (estimate, worst) = if switched {
             (0.0, None)
         } else if let Some(error) = correction {
-            if current_error && self.current_may_step() && self.charge_response(h)? {
+            if failed && self.charge_allowance(h, crossing)? {
                 self.error(coefficients.error_factor, h, true)
             } else {
                 error
@@ -1869,8 +1872,8 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                 } else {
                     self.tran.reltol * self.state.x[i].abs() + self.tran.abstol
                 };
-            let weight = if charge && i >= nodes {
-                weight + self.update[i].abs()
+            let weight = if charge {
+                weight + self.allowance[i]
             } else {
                 weight
             };
@@ -1888,27 +1891,64 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         (factor * (sum / count).sqrt(), worst)
     }
 
-    /// Whether a current may step here: a charge that can jump is not
-    /// linear in the voltages over the step, or a current has alternated
-    /// over the last three steps, as the trapezoidal rule carries a step on.
-    fn current_may_step(&mut self) -> bool {
+    /// Fills `allowance` for a trial that failed the ordinary test, and
+    /// returns whether any unknown earns one.
+    ///
+    /// The instances whose capacitance moves over the step are not linear
+    /// in their voltages there: a current they draw may step. The currents
+    /// that follow one of them are allowed its response, and at a detected
+    /// crossing the voltages that follow too. An unknown that has
+    /// alternated over the last three steps, as the trapezoidal rule
+    /// carries a step on, is allowed the response of every instance.
+    fn charge_allowance(&mut self, h: f64, crossing: bool) -> Result<bool, TranError> {
+        let nodes = self.assembly.node_count();
+        self.allowance.fill(0.0);
+        let mut earned = false;
+        if self.capacitance_varies(CAPACITANCE_STEP) && self.charge_response(h, false)? {
+            for (i, (allowance, update)) in self.allowance.iter_mut().zip(&self.update).enumerate()
+            {
+                if crossing || i >= nodes || self.flows[i] {
+                    *allowance = update.abs();
+                    earned = true;
+                }
+            }
+        }
+        if self.state.depth >= 2
+            && (0..self.solved.len()).any(|i| self.alternates(i))
+            && self.charge_response(h, true)?
+        {
+            for i in 0..self.solved.len() {
+                if self.alternates(i) {
+                    self.allowance[i] = self.allowance[i].max(self.update[i].abs());
+                    earned = true;
+                }
+            }
+        }
+        Ok(earned)
+    }
+
+    /// Whether unknown `i` has alternated over the last three steps and
+    /// this trial. Needs two accepted steps behind it.
+    fn alternates(&self, i: usize) -> bool {
         let s = &self.state;
-        let alternates = s.depth >= 2
-            && (self.assembly.node_count()..self.solved.len()).any(|i| {
-                let (a, b) = (self.solved[i], s.x[i]);
-                let (c, d) = (s.x_prev[i], s.x_prev2[i]);
-                (a - b) * (b - c) < 0.0
-                    && (b - c) * (c - d) < 0.0
-                    && (a - b).abs() > self.tran.reltol * a.abs() + self.tran.abstol
-            });
-        self.capacitance_varies(CAPACITANCE_STEP) || alternates
+        let (a, b) = (self.solved[i], s.x[i]);
+        let (c, d) = (s.x_prev[i], s.x_prev2[i]);
+        let absolute = if i < self.assembly.node_count() && !self.flows[i] {
+            self.tran.vntol
+        } else {
+            self.tran.abstol
+        };
+        (a - b) * (b - c) < 0.0
+            && (b - c) * (c - d) < 0.0
+            && (a - b).abs() > self.tran.reltol * a.abs() + absolute
     }
 
     /// Solves into `update` the response of every unknown to the voltage
-    /// error of the moving terminal charges, divided by the step length.
-    /// The response follows series and controlled sources alike. False when
-    /// the Jacobian of the step cannot be solved.
-    fn charge_response(&mut self, h: f64) -> Result<bool, TranError> {
+    /// error of the terminal charges, divided by the step length: of the
+    /// marked instances, or of all that can jump. The response follows
+    /// series and controlled sources alike. False when the Jacobian of the
+    /// step cannot be solved.
+    fn charge_response(&mut self, h: f64, all: bool) -> Result<bool, TranError> {
         self.newton_rhs.fill(0.0);
         // A smooth charge, such as a diode's, earns no allowance.
         for group in &self.groups {
@@ -1918,6 +1958,9 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             }
             let charges = group.trial.charges();
             for lane in 0..placed.lanes {
+                if !(all || group.moving[lane]) {
+                    continue;
+                }
                 for row in 0..placed.terminals {
                     let node = placed.node(lane, row);
                     if node == NO_SLOT || group.trial.derivative(row, lane) == 0.0 {

@@ -346,8 +346,11 @@ at the predictor, or at the last accepted point where a step has none,
 and the block's limiters and the current check of
 [`newton.md`](newton.md), with its allowance for the rounding of a large
 companion, decide when it has settled. A block row with a charge also
-allows `64 eps a0 (|Q_i| + sum_j |dQ_i/dV_j V_j|)` for the rounding of its
-charge terms; its resistive terms add nothing there. The residual `b - J x`
+allows `64 eps a0 sum_j |dQ_i/dV_j| max(|V_j|, 1 V)` for the rounding of its
+charge terms, with the capacitances of terminals tied to one node summed
+first; its resistive terms add nothing there. The charge itself does not
+enter, so a constant offset in it changes nothing. The 1 V floor covers the
+charge a device holds at zero terminal voltage. The residual `b - J x`
 is formed with each capacitor, inductor, coupling and block term as a
 difference from the iterate, so a large companion of a very short step
 does not round a static current away. The accepted capacitor current is
@@ -380,21 +383,25 @@ available for a retry. The staging buffers are allocated once per run.
 
 **Error control.** With a predictor, the controller weighs the correction
 of every unknown, including each block node, and separately the first-order
-error of the [excess-phase states](bjt.md#excess-phase). When a branch
-current dominates a failed estimate and a current may step there, source
-currents get an additional allowance. A current may step when a capacitance
-of a block with `Block::capacitance_may_jump` (true for a MOSFET) moves by
-more than 1e-6 of itself over the step, or when a current has alternated over
-the last three steps, as the trapezoidal rule carries a step on. For each
-terminal charge of such a block, `|dQ_i/dV_j| (vntol + reltol |V_j|) / h`,
-summed over the terminal voltages, is injected at the terminal's node, and
-the step's Jacobian is solved for the response of every current. Series and
-controlled sources therefore follow the current they carry or copy. A charge
-that stays linear, and the charges of smooth blocks such as a diode, keep the
-usual weights.
+error of the [excess-phase states](bjt.md#excess-phase). When that estimate
+fails, some unknowns can get an additional allowance, in two cases. First,
+the instances of a block with `Block::capacitance_may_jump` (true for a
+MOSFET) whose capacitance moves by more than 1e-6 of itself over the step
+may draw a current that steps: the source and block currents that respond to
+one of them are allowed its response, and at a detected crossing the node
+voltages that respond too. Other instances add nothing to it. Second, an
+unknown that has alternated over the last three steps, as the trapezoidal
+rule carries a step on, is allowed the response of every such instance. For
+the response, `|dQ_i/dV_j| (vntol + reltol |V_j|) / h` of each terminal
+charge, summed over the terminal voltages, is injected at the terminal's
+node, and the step's Jacobian is solved. Series and controlled sources
+therefore follow the current they carry or copy. A charge that stays linear,
+and the charges of smooth blocks such as a diode, keep the usual weights.
+An instance whose capacitance moves on an otherwise smooth step still earns
+its allowance.
 
-`Block::capacitance_crossing` checks the accepted and trial voltages for
-a corner. In BSIM4 this includes the drain/source exchange and the
+`Block::capacitance_crossing` checks the accepted and trial voltages of a
+failing step for a corner. In BSIM4 this includes the drain/source exchange and the
 [junction capacitance step](bsim4.md#the-source-and-drain-junction-capacitances-ngspice-47-2026-12-29).
 The controller shortens a failing step across a corner to at most the
 step ceiling times the square root of `reltol`, subject to time resolution,

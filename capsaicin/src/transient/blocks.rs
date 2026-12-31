@@ -57,6 +57,11 @@ pub(super) fn options(card: &super::Tran) -> Options {
     }
 }
 
+/// The least voltage a charge is taken to be formed from in its rounding
+/// allowance, volts: a device holds charge at zero terminal voltage, as a
+/// MOSFET does below its flat-band voltage.
+const CHARGE_VOLTAGE: f64 = 1.0;
+
 /// One block of the circuit over the instances it evaluates, with the
 /// voltages the iteration limits and expands at, and the charge history
 /// of the run.
@@ -68,6 +73,9 @@ pub(super) struct Group<'a> {
     /// The charges at the accepted point, to compare a trial's
     /// capacitances against.
     before: Charges,
+    /// The lanes [`capacitance_varies`](TransientAnalysis::capacitance_varies)
+    /// marked.
+    pub(super) moving: Vec<bool>,
     /// The expansion point of the last evaluation: `[terminal][instance]`.
     expansion: Vec<f64>,
     /// Currents the last linearisation predicts at the candidate solution.
@@ -100,6 +108,7 @@ impl<'a> Group<'a> {
             placed,
             present: vec![0.0; points],
             before: Charges::new(terminals, lanes),
+            moving: vec![false; lanes],
             expansion: vec![0.0; points],
             predicted: vec![0.0; points],
             absolute: vec![0.0; points],
@@ -476,11 +485,11 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                                         .filter(tied)
                                         .map(|other| charges.capacitance(row, other, lane))
                                         .sum();
-                                    (c * group.expansion[col * lanes + lane]).abs()
+                                    let v = group.expansion[col * lanes + lane];
+                                    c.abs() * v.abs().max(CHARGE_VOLTAGE)
                                 })
                                 .sum();
-                            let q = charges.charge(row, lane);
-                            base + 64.0 * f64::EPSILON * c.a0.abs() * (q.abs() + terms)
+                            base + 64.0 * f64::EPSILON * c.a0.abs() * terms
                         }
                     };
                 }
@@ -751,11 +760,14 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         })
     }
 
-    /// Whether a capacitance of a block that can jump differs between the
-    /// accepted point and the trial by more than `fraction` of its own.
+    /// Marks each lane of a block that can jump whose capacitance differs
+    /// between the accepted point and the trial by more than `fraction` of
+    /// its own. True when any lane is marked.
     pub(super) fn capacitance_varies(&mut self, fraction: f64) -> bool {
+        let mut any = false;
         for group in &mut self.groups {
             let p = &group.placed;
+            group.moving.fill(false);
             if !p.block.capacitance_may_jump() {
                 continue;
             }
@@ -764,21 +776,20 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             gather(&self.solved, &p.nodes, t, l, &mut group.expansion);
             p.block.evaluate_charge(&group.present, &mut group.before);
             let now = group.trial.charges();
-            for lane in 0..l {
-                for row in 0..t {
-                    for col in 0..t {
+            for (lane, moving) in group.moving.iter_mut().enumerate() {
+                *moving = (0..t).any(|row| {
+                    (0..t).any(|col| {
                         let (a, b) = (
                             group.before.capacitance(row, col, lane),
                             now.capacitance(row, col, lane),
                         );
-                        if (a - b).abs() > fraction * now.capacitance(row, row, lane).abs() {
-                            return true;
-                        }
-                    }
-                }
+                        (a - b).abs() > fraction * now.capacitance(row, row, lane).abs()
+                    })
+                });
+                any |= *moving;
             }
         }
-        false
+        any
     }
 
     /// Commits the endpoint trial against the history it was solved from.

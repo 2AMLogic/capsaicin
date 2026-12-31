@@ -19,8 +19,9 @@ changed, and why it matters. The format is set out in
   the extra terminals in a block that contains such a device (#124).
 - `capsaicin::newton::Block::capacitance_crossing` lets a block signal a
   capacitance step between two sets of terminal voltages. Transient step
-  control can restart at that crossing and still checks the currents of
-  independent branches (#124).
+  control can restart at that crossing, including when the step shows in a
+  controlled voltage, and still checks the currents of independent branches
+  (#124).
 
 - `tools/oracle/sg13-psp` compares SG13G2's quasi-static PSP library devices
   (the four MOSFETs, both ESD clamps and both MOS capacitors) with ngspice-47
