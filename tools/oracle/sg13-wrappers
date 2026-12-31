@@ -76,6 +76,7 @@ MOM = ("p m", ((1, -0.3), (-2, 3)))
 RESISTOR_HZ = (1e-3,)
 MOM_HZ = (1e6, 1e9, 1e10, 3e10, 5e10, 1e11)
 RAMP = ("cmomi-same", "cmomf-m")
+RAMP_STOP = 600e-12
 RAMP_SIGNALS = ("i(vt)", "i(vp)", "i(vm)", "i(vf)", "v(p)", "v(m)")
 
 # (absolute floor, relative tolerance) of each observable, in A, A per 1 V of
@@ -403,7 +404,7 @@ def measure(work, args):
     ramp_worst = {}
     for temp in TEMPS:
         live = ramp_oracle(work / f"ramp_{temp}", ngspice, models, temp)
-        got = rows(capsaicin("ramp", *RAMP, temp))
+        got = rows(capsaicin("ramp", *RAMP, temp, RAMP_STOP))
         compare_ramp(live, got, ramp_worst)
     print("largest ramp differences, as shares of each signal's peak:", ramp_worst, flush=True)
 
@@ -421,12 +422,19 @@ def measure(work, args):
         {k: v for k, v in got.items() if k != key},
     ):
         altered(live, bad, lambda a, b: compare(a, b, "altered", True, {}))
-    wave = rows(capsaicin("ramp", *RAMP, TEMPS[-1]))
+    wave = rows(capsaicin("ramp", *RAMP, TEMPS[-1], RAMP_STOP))
     altered(
         ramp_oracle(work / "ramp_altered", ngspice, models, TEMPS[-1]),
         wave | {("v(p)", 100.0): wave["v(p)", 100.0] * 1.01},
         lambda a, b: compare_ramp(a, b, {}),
     )
+    # A run that stops short of the compared grid is not extrapolated.
+    short = subprocess.run(
+        [exe, "ramp", *RAMP, str(TEMPS[-1]), "599e-12"],
+        cwd=work, env=env, capture_output=True, text=True, check=False,
+    )
+    if short.returncode != 1 or "does not cover" not in short.stderr:
+        raise ValueError(f"a shortened ramp was not refused: {short.stderr}")
     # A binding altered before simulation: a narrower rhigh against ngspice's.
     (work / "cases.txt").write_text(
         case_line("rhigh", "rhigh", CASES["rhigh"][1].replace("w=0.75e-6", "w=0.74e-6")) + "\n"

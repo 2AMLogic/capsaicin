@@ -74,6 +74,9 @@ pub(crate) struct ScopeData {
     pub models: BTreeMap<Box<str>, SharedCard>,
     pub families: BTreeMap<Box<str>, Family>,
     pub elements: Vec<Element>,
+    /// The first `.if`, `.elseif`, `.else` or `.endif` written directly in
+    /// this scope. The loader reads every branch.
+    pub conditional: Option<Location>,
 }
 
 /// A loaded library.
@@ -984,7 +987,16 @@ impl Loader {
                     }
                 }
             }
-            Statement::Other(..) | Statement::End(_) => {}
+            Statement::Other(keyword, _) => {
+                if keyword.starts_with(".if")
+                    || keyword.starts_with(".else")
+                    || &**keyword == ".endif"
+                {
+                    let current = *self.scope_stack.last().unwrap();
+                    self.scopes[current.0].conditional.get_or_insert(location);
+                }
+            }
+            Statement::End(_) => {}
             Statement::Include(..) | Statement::LibStart(..) | Statement::EndLib(..) => {
                 unreachable!("handled when preparing the file")
             }

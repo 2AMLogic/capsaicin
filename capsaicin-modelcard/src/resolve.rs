@@ -1529,6 +1529,21 @@ impl<'a> Bindings<'a> {
         })
     }
 
+    /// Whether `value` reads the circuit temperature, in its own text or
+    /// through a parameter it names.
+    pub(crate) fn reads_temperature(
+        &self,
+        value: &ParamValue,
+        at: &Location,
+    ) -> Result<bool, Error> {
+        let ParamValue::Expr(text) = value else {
+            return Ok(false);
+        };
+        let expression = Expr::parse(text).map_err(|e| e.at(at.clone()))?;
+        let parameters = self.parameters(&expression, at, &self.locals)?;
+        Ok(follows_temperature(&expression, &parameters))
+    }
+
     fn parameters(
         &self,
         expression: &Expr,

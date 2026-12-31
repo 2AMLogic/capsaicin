@@ -283,9 +283,27 @@ const RAMP: [(f64, f64); 6] = [
     (600e-12, 0.0),
 ];
 
+/// The linear interpolation of `wave` at `t`, which the run must cover: the
+/// last grid time may differ from the stop time by rounding only.
+fn sample(times: &[f64], wave: &[f64], t: f64) -> Result<f64, String> {
+    let (&first, &last) = times.first().zip(times.last()).ok_or("an empty trace")?;
+    if times.len() < 2 || t < first - 1e-18 || t > last + 1e-18 {
+        return Err(format!("the trace does not cover {t:e} s"));
+    }
+    let hi = times.partition_point(|&x| x < t).clamp(1, times.len() - 1);
+    let lo = hi - 1;
+    let share = (t - times[lo]) / (times[hi] - times[lo]);
+    Ok(wave[lo] + (wave[hi] - wave[lo]) * share)
+}
+
 /// The loaded ramp of decks/sg13-wrapper-ramp.sp.in: 1 kOhm into PLUS of a
 /// `cap_cmomi` whose MINUS returns through 50 Ohm, loaded by a `cap_cmomf`.
-fn ramp(mut interdigitated: Case, mut fringe: Case, celsius: f64) -> Result<(), String> {
+fn ramp(
+    mut interdigitated: Case,
+    mut fringe: Case,
+    celsius: f64,
+    stop: f64,
+) -> Result<(), String> {
     // The deck's `X1 p m` and `X2 q 0`.
     interdigitated.nodes = vec!["p".to_owned(), "m".to_owned()];
     fringe.nodes = vec!["q".to_owned(), "0".to_owned()];
@@ -304,7 +322,7 @@ fn ramp(mut interdigitated: Case, mut fringe: Case, celsius: f64) -> Result<(), 
     let assembly = circuit.assemble().unwrap();
     let at = |name| assembly.nonlinear.find(name).unwrap();
     let (x1, x2) = ([at("x1")], [at("x2")]);
-    let mut tran = Tran::new(10e-12, 600e-12);
+    let mut tran = Tran::new(10e-12, stop);
     tran.method = Method::Trapezoidal;
     tran.tmax = Some(0.1e-12);
     let sources = Sources::new([("vt", Waveform::pwl(RAMP.to_vec()).unwrap())]);
@@ -323,10 +341,7 @@ fn ramp(mut interdigitated: Case, mut fringe: Case, celsius: f64) -> Result<(), 
         let wave = result.signal(signal).unwrap();
         for step in 1..=60 {
             let t = f64::from(step) * 10e-12;
-            let hi = times.partition_point(|&x| x < t).clamp(1, times.len() - 1);
-            let lo = hi - 1;
-            let share = (t - times[lo]) / (times[hi] - times[lo]);
-            let value = wave[lo] + (wave[hi] - wave[lo]) * share;
+            let value = sample(times, &wave, t).map_err(|e| format!("{signal}: {e}"))?;
             println!("{signal} {} {value:.16e}", step * 10);
         }
     }
@@ -361,8 +376,13 @@ fn run(args: &[String]) -> Result<(), String> {
             &list(volts)?,
             &list(frequencies)?,
         )?,
-        [mode, first, second, celsius] if mode == "ramp" => {
-            ramp(find(first)?, find(second)?, number(celsius)?)?;
+        [mode, first, second, celsius, stop] if mode == "ramp" => {
+            ramp(
+                find(first)?,
+                find(second)?,
+                number(celsius)?,
+                number(stop)?,
+            )?;
         }
         _ => return Err(format!("unknown arguments {args:?}")),
     }

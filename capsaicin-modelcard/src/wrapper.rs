@@ -10,10 +10,13 @@
 //!
 //! What the shape does not cover is an error, never a default: an argument
 //! the subcircuit does not declare, a second element, a nested call, a
-//! `.option scale`, a repeated name, or an expression that does not evaluate
-//! to a finite number. A value that a statistical function takes part in is
-//! evaluated at its nominal and named in
-//! [`WrapperDevice::statistical`], for the caller to accept or refuse.
+//! `.option scale`, a repeated name, an expression that does not evaluate
+//! to a finite number, a `.if` block in the subcircuit or at the top level
+//! of the library, or a value that follows `temper`: the result holds at
+//! every circuit temperature. A value that a statistical function takes part
+//! in is evaluated at its nominal and named in
+//! [`WrapperDevice::statistical`], for the caller to accept or refuse, even
+//! where the draws would cancel or be multiplied by zero.
 
 use std::collections::BTreeMap;
 
@@ -92,6 +95,13 @@ pub(crate) fn resolve_wrapper(lib: &Library, instance: &Instance) -> Result<Wrap
             return Err(fail(format!("`{name}`: `{}` is not finite", given.name)));
         }
     }
+    if let Some(at) = scope
+        .conditional
+        .as_ref()
+        .or(lib.root().conditional.as_ref())
+    {
+        return Err(Error::new(format!("`{name}`: `.if` blocks are not supported")).at(at.clone()));
+    }
     let [element] = &scope.elements[..] else {
         return Err(fail(format!(
             "`{name}` holds {} elements, not the one compiled device",
@@ -111,36 +121,48 @@ pub(crate) fn resolve_wrapper(lib: &Library, instance: &Instance) -> Result<Wrap
     let target = element.target.as_deref().ok_or_else(|| {
         Error::new(format!("`{}` names no model", element.name)).at(element.location.clone())
     })?;
-    let card = lib
-        .chain(id)
-        .find_map(|s| {
-            lib.scope(s)
-                .models
-                .get(target.to_ascii_lowercase().as_str())
-        })
+    // The subcircuit is defined at the top level, so a card it does not
+    // define itself is the library's, and reads only global parameters.
+    let key = target.to_ascii_lowercase();
+    let local = scope.models.get(key.as_str());
+    let card = local
+        .or_else(|| lib.root().models.get(key.as_str()))
         .ok_or_else(|| {
             Error::new(format!("undefined model `{target}`")).at(element.location.clone())
         })?;
 
-    let multiplier_of_call = passed.iter().find(|p| &*p.name == "m").map(|p| p.value);
-    let bindings = Bindings::new(lib).enter(scope, &passed, multiplier_of_call)?;
+    // The call is the outermost one: its `m` is the argument of a declared
+    // `m`, and there is no multiplier above it.
+    let bindings = Bindings::new(lib).enter(scope, &passed, None)?;
+    let global = Bindings::new(lib);
+    let card_bindings = if local.is_some() { &bindings } else { &global };
     let mut statistical = Vec::new();
-    let mut evaluate = |params: &[Param]| -> Result<BTreeMap<String, f64>, Error> {
-        let mut values = BTreeMap::new();
-        for param in params {
-            let (value, shifted) = param.value.eval_pair(&bindings, &param.location)?;
-            if shifted.is_some_and(|s| s != value) {
-                statistical.push(param.name.to_string());
-            }
-            if values.insert(param.name.to_string(), value).is_some() {
-                return Err(Error::new(format!("`{}` is written twice", param.name))
+    let mut evaluate =
+        |params: &[Param], bindings: &Bindings<'_>| -> Result<BTreeMap<String, f64>, Error> {
+            let mut values = BTreeMap::new();
+            for param in params {
+                let (value, shifted) = param.value.eval_pair(bindings, &param.location)?;
+                if bindings.reads_temperature(&param.value, &param.location)? {
+                    return Err(Error::new(format!(
+                        "`{}` follows `temper`, which a wrapper cannot",
+                        param.name
+                    ))
                     .at(param.location.clone()));
+                }
+                // Whether the draws move the value together says nothing about
+                // independent ones, so meeting one at all counts.
+                if shifted.is_some() {
+                    statistical.push(param.name.to_string());
+                }
+                if values.insert(param.name.to_string(), value).is_some() {
+                    return Err(Error::new(format!("`{}` is written twice", param.name))
+                        .at(param.location.clone()));
+                }
             }
-        }
-        Ok(values)
-    };
-    let mut instance_params = evaluate(&element.params)?;
-    let model_params = evaluate(&card.params)?;
+            Ok(values)
+        };
+    let mut instance_params = evaluate(&element.params, &bindings)?;
+    let model_params = evaluate(&card.params, card_bindings)?;
     let multiplier = instance_params.remove("m").unwrap_or(1.0);
 
     let nodes = element

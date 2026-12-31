@@ -2,7 +2,7 @@
 //! refuses. `tools/oracle/sg13-wrappers` holds it to ngspice on the SG13G2
 //! wrappers.
 
-use capsaicin_modelcard::{Instance, Library, LibraryBuilder, WrapperNode};
+use capsaicin_modelcard::{BinRule, Instance, Library, LibraryBuilder, WrapperNode};
 
 fn library(name: &str, text: &str) -> Library {
     let path = std::env::temp_dir().join(format!("wrapper-{}-{name}.lib", std::process::id()));
@@ -74,6 +74,72 @@ fn refuses_what_it_does_not_bind() {
         ("twice", "N1 a card w=1 w=2\n.model card x", "written twice"),
     ] {
         let lib = library(name, &format!("*\n.subckt d a\n{body}\n.ends\n"));
+        let error = resolve(&lib, Instance::subckt("d"));
+        assert!(error.contains(message), "{name}: {error}");
+    }
+}
+
+#[test]
+fn a_card_outside_the_wrapper_reads_its_own_scope() {
+    let lib = library(
+        "outer",
+        "*\n.param rho=1000\n.model sheet compiled r={rho}\n\
+         .subckt d a b\n.param rho=2000\nN1 a b sheet w={rho}\n.ends\n",
+    );
+    let device = lib.resolve_wrapper(&Instance::subckt("d")).unwrap();
+    assert_eq!(device.model_params["r"], 1000.0);
+    assert_eq!(device.instance_params["w"], 2000.0);
+}
+
+#[test]
+fn a_declared_multiplier_applies_once() {
+    let lib = library(
+        "once",
+        "*\n.subckt d a\n.param m=1\nN1 a card m={m}\n.model card x\n.ends\n",
+    )
+    .with_bin_rule(BinRule::Hspice);
+    let device = lib.resolve_wrapper(&Instance::subckt("d").m(3.0)).unwrap();
+    assert_eq!(device.multiplier, 3.0);
+}
+
+#[test]
+fn draws_that_move_together_are_still_reported() {
+    let lib = library(
+        "cancel",
+        "*\n.param x='agauss(0,10,1)' y='agauss(0,10,1)'\n.subckt d a\n\
+         N1 a card w={x-y}\n.model card x r='1000+agauss(0,10,1)-agauss(0,10,1)'\n.ends\n",
+    );
+    let device = lib.resolve_wrapper(&Instance::subckt("d")).unwrap();
+    assert_eq!(device.model_params["r"], 1000.0);
+    assert_eq!(device.statistical, ["w", "r"]);
+}
+
+#[test]
+fn refuses_conditionals_and_temperature() {
+    for (name, text, message) in [
+        (
+            "if",
+            ".subckt d a\n.if (0)\nN1 a card\n.endif\n.model card x\n.ends",
+            "`.if` blocks",
+        ),
+        (
+            "if-root",
+            ".if (0)\n.param g=1\n.endif\n.subckt d a\nN1 a card\n.model card x\n.ends",
+            "`.if` blocks",
+        ),
+        (
+            "temper-card",
+            ".subckt d a\nN1 a card\n.model card x r={1000+temper}\n.ends",
+            "follows `temper`",
+        ),
+        (
+            "temper-bound",
+            ".param t={temper}\n.subckt d a\n.param u={t*2}\nN1 a card w={u}\n\
+             .model card x\n.ends",
+            "follows `temper`",
+        ),
+    ] {
+        let lib = library(name, &format!("*\n{text}\n"));
         let error = resolve(&lib, Instance::subckt("d"));
         assert!(error.contains(message), "{name}: {error}");
     }
