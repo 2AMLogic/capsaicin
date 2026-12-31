@@ -676,6 +676,8 @@ pub struct TransientAnalysis<'a, S: SparseLu<Value = f64> = LeftLooking> {
     /// What the error weight of each unknown gains from the voltage error
     /// of the terminal charges at a step where a current may step.
     allowance: Vec<f64>,
+    /// The summed magnitudes of the responses to the charge errors.
+    response: Vec<f64>,
     /// The tolerances of the iteration at a trial point and at the
     /// operating point.
     newton_options: crate::newton::Options,
@@ -949,6 +951,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             newton_rhs: vec![0.0; n],
             update: vec![0.0; n],
             allowance: vec![0.0; n],
+            response: vec![0.0; n],
             newton_options,
         };
         analysis.initialize(&nodes, &capacitor_initial, &inductor_initial)?;
@@ -1905,10 +1908,11 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         self.allowance.fill(0.0);
         let mut earned = false;
         if self.capacitance_varies(CAPACITANCE_STEP) && self.charge_response(h, false)? {
-            for (i, (allowance, update)) in self.allowance.iter_mut().zip(&self.update).enumerate()
+            for (i, (allowance, update)) in
+                self.allowance.iter_mut().zip(&self.response).enumerate()
             {
                 if crossing || i >= nodes || self.flows[i] {
-                    *allowance = update.abs();
+                    *allowance = *update;
                     earned = true;
                 }
             }
@@ -1919,7 +1923,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
         {
             for i in 0..self.solved.len() {
                 if self.alternates(i) {
-                    self.allowance[i] = self.allowance[i].max(self.update[i].abs());
+                    self.allowance[i] = self.allowance[i].max(self.response[i]);
                     earned = true;
                 }
             }
@@ -1943,25 +1947,30 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
             && (a - b).abs() > self.tran.reltol * a.abs() + absolute
     }
 
-    /// Solves into `update` the response of every unknown to the voltage
+    /// Sums into `response` how far every unknown can move for a voltage
     /// error of the terminal charges, divided by the step length: of the
     /// marked instances, or of all that can jump. The response follows
-    /// series and controlled sources alike. False when the Jacobian of the
-    /// step cannot be solved.
+    /// series and controlled sources alike. Each terminal is solved for on
+    /// its own and the magnitudes added, so that the opposite currents of
+    /// two terminals do not cancel in an observer of their difference.
+    /// False when the Jacobian of the step cannot be solved.
     fn charge_response(&mut self, h: f64, all: bool) -> Result<bool, TranError> {
-        self.newton_rhs.fill(0.0);
-        // A smooth charge, such as a diode's, earns no allowance.
-        for group in &self.groups {
-            let placed = &group.placed;
-            if !placed.block.capacitance_may_jump() {
-                continue;
-            }
-            let charges = group.trial.charges();
-            for lane in 0..placed.lanes {
-                if !(all || group.moving[lane]) {
+        self.response.fill(0.0);
+        let terminals = self.groups.iter().map(|g| g.placed.terminals).max();
+        for row in 0..terminals.unwrap_or(0) {
+            self.newton_rhs.fill(0.0);
+            let mut driven = false;
+            // A smooth charge, such as a diode's, earns no allowance.
+            for group in &self.groups {
+                let placed = &group.placed;
+                if row >= placed.terminals || !placed.block.capacitance_may_jump() {
                     continue;
                 }
-                for row in 0..placed.terminals {
+                let charges = group.trial.charges();
+                for lane in 0..placed.lanes {
+                    if !(all || group.moving[lane]) {
+                        continue;
+                    }
                     let node = placed.node(lane, row);
                     if node == NO_SLOT || group.trial.derivative(row, lane) == 0.0 {
                         continue;
@@ -1973,12 +1982,22 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                             let voltage = self.tran.vntol + self.tran.reltol * v.abs();
                             self.newton_rhs[node as usize] +=
                                 charges.capacitance(row, col, lane).abs() * voltage / h;
+                            driven = true;
                         }
                     }
                 }
             }
+            if !driven {
+                continue;
+            }
+            if self.solve_update()?.is_some() {
+                return Ok(false);
+            }
+            for (sum, update) in self.response.iter_mut().zip(&self.update) {
+                *sum += update.abs();
+            }
         }
-        Ok(self.solve_update()?.is_none())
+        Ok(true)
     }
 
     fn worst_name(&self, index: Option<usize>) -> String {

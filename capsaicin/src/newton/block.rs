@@ -754,6 +754,14 @@ pub trait Block {
         false
     }
 
+    /// The least voltage, in volts, a charge is formed from, for its
+    /// rounding allowance. A device that holds charge at zero terminal
+    /// voltage, as a MOSFET does, forms it from internal voltages of its
+    /// own; other blocks keep zero.
+    fn charge_voltage_scale(&self) -> f64 {
+        0.0
+    }
+
     /// Whether the instances carry a charge, which
     /// [`evaluate_charge`](Self::evaluate_charge) then writes. `false` by
     /// default, for a block that is resistive only.

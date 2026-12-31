@@ -1958,19 +1958,30 @@ fn a_capacitance_step_across_a_source_does_not_stall_the_step_control() {
     )
     .unwrap();
     let sources = Sources::new([("v1", ramp)]);
+    // Probe 1 observes in series and by controlled copies, probe 2 by the
+    // difference of the two opposite terminal currents.
     for (method, probe) in [Method::Trapezoidal, Method::Gear2]
         .into_iter()
-        .flat_map(|method| [(method, false), (method, true)])
+        .flat_map(|method| [0, 1, 2].map(|probe| (method, probe)))
     {
         let mut circuit = Circuit::new();
         circuit.voltage_source("v1", "in", "0", 0.0);
         // An ideal ammeter in series carries the same step of current.
-        if probe {
+        if probe == 1 {
             circuit.voltage_source("vsense", "in", "cap", 0.0);
         }
-        circuit.nonlinear("c1", [if probe { "cap" } else { "in" }, "0"]);
+        match probe {
+            0 => circuit.nonlinear("c1", ["in", "0"]),
+            1 => circuit.nonlinear("c1", ["cap", "0"]),
+            _ => circuit
+                .nonlinear("c1", ["in", "ret"])
+                .voltage_source("v2", "ret", "0", 0.0)
+                .cccs("fp", "copy", "0", "v1", 1.0)
+                .cccs("fn", "copy", "0", "v2", -1.0)
+                .voltage_source("vcopy", "copy", "0", 0.0),
+        };
         // A controlled copy of the current steps too, and draws nothing.
-        if probe {
+        if probe == 1 {
             circuit
                 .cccs("fcopy", "copy", "0", "v1", 1000.0)
                 .voltage_source("vcopy", "copy", "0", 0.0)
@@ -2182,27 +2193,37 @@ impl Block for NoRootWithCharge {
     }
 }
 
-/// Capacitances that cancel on a tied node earn no rounding allowance.
+/// Capacitances that cancel on a tied node, or sit at zero volts, earn no
+/// rounding allowance.
 #[test]
 fn a_tied_charge_does_not_hide_a_missing_transient_solution() {
-    let mut circuit = Circuit::new();
-    circuit
-        .voltage_source("v1", "p", "0", 1.0)
-        .nonlinear("none", ["p", "p", "x", "0"]);
-    let assembly = circuit.assemble().unwrap();
-    let initial = InitialConditions {
-        nodes: vec![("p".into(), 1.0), ("x".into(), 1.0005)],
-        ..Default::default()
-    };
-    for method in [Method::Trapezoidal, Method::Gear2] {
-        let mut tran = Tran::new(1e-9, 10e-9);
-        tran.uic = true;
-        tran.method = method;
-        let blocks: [(&dyn Block, &[usize]); 1] = [(&NoRootWithCharge, &[0])];
-        let result =
-            TransientAnalysis::with_blocks(&assembly, tran, &Sources::default(), &initial, &blocks)
-                .and_then(|mut analysis| analysis.run());
-        assert!(result.is_err(), "{method:?}");
+    // Tied at 1 V, then each input on its own source: at 0 V nothing of
+    // the charge can round.
+    for (bias, second) in [(1.0, "p"), (0.0, "0")] {
+        let mut circuit = Circuit::new();
+        circuit
+            .voltage_source("v1", "p", "0", bias)
+            .nonlinear("none", ["p", second, "x", "0"]);
+        let assembly = circuit.assemble().unwrap();
+        let initial = InitialConditions {
+            nodes: vec![("p".into(), bias), ("x".into(), 1.0005)],
+            ..Default::default()
+        };
+        for method in [Method::Trapezoidal, Method::Gear2] {
+            let mut tran = Tran::new(1e-9, 10e-9);
+            tran.uic = true;
+            tran.method = method;
+            let blocks: [(&dyn Block, &[usize]); 1] = [(&NoRootWithCharge, &[0])];
+            let result = TransientAnalysis::with_blocks(
+                &assembly,
+                tran,
+                &Sources::default(),
+                &initial,
+                &blocks,
+            )
+            .and_then(|mut analysis| analysis.run());
+            assert!(result.is_err(), "{method:?}, bias {bias}");
+        }
     }
 }
 

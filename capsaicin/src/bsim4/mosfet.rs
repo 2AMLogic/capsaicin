@@ -549,6 +549,11 @@ impl newton::Block for MosfetBlock {
         true
     }
 
+    /// The flat-band and threshold voltages, of the order of a volt.
+    fn charge_voltage_scale(&self) -> f64 {
+        1.0
+    }
+
     /// The intrinsic charge swaps drain and source at zero channel bias.
     /// Negative junction components enter only on the forward side of zero.
     fn capacitance_crossing(&self, before: &[f64], after: &[f64]) -> bool {

@@ -346,11 +346,12 @@ at the predictor, or at the last accepted point where a step has none,
 and the block's limiters and the current check of
 [`newton.md`](newton.md), with its allowance for the rounding of a large
 companion, decide when it has settled. A block row with a charge also
-allows `64 eps a0 sum_j |dQ_i/dV_j| max(|V_j|, 1 V)` for the rounding of its
+allows `64 eps a0 sum_j |dQ_i/dV_j| max(|V_j|, V_min)` for the rounding of its
 charge terms, with the capacitances of terminals tied to one node summed
 first; its resistive terms add nothing there. The charge itself does not
-enter, so a constant offset in it changes nothing. The 1 V floor covers the
-charge a device holds at zero terminal voltage. The residual `b - J x`
+enter, so a constant offset in it changes nothing. `V_min` is
+`Block::charge_voltage_scale`: 1 V for a MOSFET, which holds charge at zero
+terminal voltage, and zero for other blocks. The residual `b - J x`
 is formed with each capacitor, inductor, coupling and block term as a
 difference from the iterate, so a large companion of a very short step
 does not round a static current away. The accepted capacitor current is
@@ -394,7 +395,9 @@ unknown that has alternated over the last three steps, as the trapezoidal
 rule carries a step on, is allowed the response of every such instance. For
 the response, `|dQ_i/dV_j| (vntol + reltol |V_j|) / h` of each terminal
 charge, summed over the terminal voltages, is injected at the terminal's
-node, and the step's Jacobian is solved. Series and controlled sources
+node, and the step's Jacobian is solved, once per terminal index; the
+magnitudes of the responses are added, so opposite terminal currents do not
+cancel in an observer of their difference. Series and controlled sources
 therefore follow the current they carry or copy. A charge that stays linear,
 and the charges of smooth blocks such as a diode, keep the usual weights.
 An instance whose capacitance moves on an otherwise smooth step still earns

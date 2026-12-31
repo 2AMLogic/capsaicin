@@ -57,11 +57,6 @@ pub(super) fn options(card: &super::Tran) -> Options {
     }
 }
 
-/// The least voltage a charge is taken to be formed from in its rounding
-/// allowance, volts: a device holds charge at zero terminal voltage, as a
-/// MOSFET does below its flat-band voltage.
-const CHARGE_VOLTAGE: f64 = 1.0;
-
 /// One block of the circuit over the instances it evaluates, with the
 /// voltages the iteration limits and expands at, and the charge history
 /// of the run.
@@ -486,7 +481,7 @@ impl<'a, S: SparseLu<Value = f64>> TransientAnalysis<'a, S> {
                                         .map(|other| charges.capacitance(row, other, lane))
                                         .sum();
                                     let v = group.expansion[col * lanes + lane];
-                                    c.abs() * v.abs().max(CHARGE_VOLTAGE)
+                                    c.abs() * v.abs().max(group.placed.block.charge_voltage_scale())
                                 })
                                 .sum();
                             base + 64.0 * f64::EPSILON * c.a0.abs() * terms
