@@ -121,6 +121,23 @@ fetch() {
   done
 }
 
+# --- device commands on systems without realpath -----------------------------------
+
+mkdir "$WORK/help-bin" "$WORK/links"
+for tool in awk bash dirname readlink; do
+  ln -s "$(command -v "$tool")" "$WORK/help-bin/$tool"
+done
+help_matches() {
+  PATH=$WORK/help-bin "$1" --help >"$WORK/actual.help" && cmp "$WORK/expected.help" "$WORK/actual.help"
+}
+for device in psp-device mom-device; do
+  ln -s "$HERE/$device" "$WORK/links/$device"
+  ln -s "links/$device" "$WORK/$device"
+  "$HERE/$device" --help >"$WORK/expected.help"
+  holds "$device --help matches without realpath" help_matches "$HERE/$device"
+  holds "$device --help through chained symlinks matches without realpath" help_matches "$WORK/$device"
+done
+
 # --- --version: the compiler, the pins and the model versions ----------------------
 
 pass 'osdi --version exits 0' "$OSDI" --version

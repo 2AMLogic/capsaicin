@@ -1,19 +1,31 @@
 //! Compiled beside the two pinned blocks by tools/oracle/sg13-passives.
-//! The input files contain the expanded arguments from the PDK cards.
+//! The isolated cases use ngspice-expanded arguments. The wrapper resolves its own.
 #![allow(non_snake_case)]
 
 pub mod mosvar;
 pub mod r3_cmc;
+mod svaricap;
 pub use capsaicin_verilog_a_devices::support;
 
 use capsaicin::ac::AcAnalysis;
 use capsaicin::mna::{Ac, Assembly, Circuit};
 use capsaicin::newton::{Block, Charges, Linearized, OperatingPoint, Options};
-use capsaicin::transient::{InitialConditions, Method, Sources, Tran, TransientAnalysis, Waveform};
+use capsaicin::transient::{
+    InitialConditions, Method, Sources, Tran, TranResult, TransientAnalysis, Waveform,
+};
 use mosvar::{Mosvar, MosvarInstance};
 use r3_cmc::{R3Cmc, R3CmcInstance};
 use std::f64::consts::TAU;
 use support::{Argument, Constants, Simparam};
+
+fn argument(names: &[&'static str], key: &str, value: f64) -> (&'static str, Argument) {
+    let name = if key == "m" {
+        "$mfactor"
+    } else {
+        *names.iter().find(|n| n.eq_ignore_ascii_case(key)).unwrap()
+    };
+    (name, Argument::from(value))
+}
 
 fn bindings(case: &str, names: &[&'static str]) -> Vec<(&'static str, Argument)> {
     std::fs::read_to_string(format!("{case}.params"))
@@ -21,12 +33,7 @@ fn bindings(case: &str, names: &[&'static str]) -> Vec<(&'static str, Argument)>
         .lines()
         .map(|line| {
             let (key, value) = line.split_once(' ').unwrap();
-            let name = if key == "m" {
-                "$mfactor"
-            } else {
-                *names.iter().find(|n| n.eq_ignore_ascii_case(key)).unwrap()
-            };
-            (name, Argument::from(value.parse::<f64>().unwrap()))
+            argument(names, key, value.parse().unwrap())
         })
         .collect()
 }
@@ -134,8 +141,7 @@ fn mos_point(block: &Mosvar, bias: f64) {
     }
 }
 
-fn ramp(block: &Mosvar, start: f64) {
-    let assembly = mos_circuit(start);
+fn gate_ramp(assembly: &Assembly, blocks: &[(&dyn Block, &[usize])], start: f64) -> TranResult {
     let mut tran = Tran::new(0.2e-9, 200e-9);
     tran.method = Method::Gear2;
     tran.tmax = Some(0.2e-9);
@@ -144,25 +150,33 @@ fn ramp(block: &Mosvar, start: f64) {
     tran.abstol = 1e-12;
     let drive = Waveform::pwl(vec![(0.0, start), (200e-9, -start)]).unwrap();
     let sources = Sources::new([("vdrive", drive)]);
-    let result = TransientAnalysis::with_blocks(
-        &assembly,
+    TransientAnalysis::with_blocks(
+        assembly,
         tran,
         &sources,
         &InitialConditions::default(),
-        &[(block, &[0])],
+        blocks,
     )
     .unwrap()
     .run()
-    .unwrap();
-    let currents = result.signal("i(vdrive)").unwrap();
+    .unwrap()
+}
+
+fn samples(result: &TranResult, signal: &str, sign: f64, label: &str) {
+    let y = result.signal(signal).unwrap();
     let ts = result.times();
     for ns in (10..=200).step_by(10) {
         let t = f64::from(ns) / 1e9;
         let hi = ts.partition_point(|&x| x < t);
         let lo = hi - 1;
-        let i = currents[lo] + (currents[hi] - currents[lo]) * ((t - ts[lo]) / (ts[hi] - ts[lo]));
-        println!("Itran {ns} {i:.16e}");
+        let value = y[lo] + (y[hi] - y[lo]) * ((t - ts[lo]) / (ts[hi] - ts[lo]));
+        println!("{label} {ns} {:.16e}", sign * value);
     }
+}
+
+fn ramp(block: &Mosvar, start: f64) {
+    let result = gate_ramp(&mos_circuit(start), &[(block, &[0])], start);
+    samples(&result, "i(vdrive)", 1.0, "Itran");
 }
 
 fn evaluate(block: &dyn Block, v: &[f64], lanes: usize) -> (Linearized, Charges) {
@@ -210,6 +224,9 @@ fn parity<I, B: Block>(instances: &[I], build: impl Fn(&[I]) -> B) {
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "wrapper") {
+        return svaricap::run(&args[1..]);
+    }
     if args == ["parity"] {
         parity(
             &[

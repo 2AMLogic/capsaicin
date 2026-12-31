@@ -27,6 +27,9 @@
 //! # }
 //! ```
 //!
+//! For the numeric BSIM-CMG 107 cards in ASAP7, [`Asap7Corner`] reads the
+//! original HSPICE corner file and resolves explicit instance length and fins.
+//!
 //! # Resolve an instance
 //!
 //! Parameters go in as the PDK's own decks write them: micrometres for
@@ -57,18 +60,22 @@
 
 #![forbid(unsafe_code)]
 
+mod asap7;
 pub mod error;
 pub mod expr;
 pub mod library;
 pub mod pdk;
+pub mod psp;
 pub mod resolve;
 
 mod ast;
 mod text;
 
+pub use asap7::Asap7Corner;
 pub use error::{Error, Location};
 pub use library::{Bin, Library, LibraryBuilder, LoadStats, MosDevice, Subckt, Warning};
 pub use pdk::{Pdk, Pdks};
+pub use psp::{PspArguments, PspDevice, PSP103_INSTANCE_PARAMETERS};
 pub use resolve::{
     BinRule, Binding, Instance, Resistance, ResolveKind, ResolvedInstance, SeriesResistance,
     SeriesResistor, Sg13Hbt, BIN_EDGE_TOLERANCE,

@@ -83,6 +83,18 @@ impl Library {
             .find_subckt(ScopeId::ROOT, &name)
             .ok_or_else(|| Error::new(format!("missing subcircuit `{name}`")))?;
         let body = self.scope(id);
+        // The pinned wrappers have a fixed topology and unconditional definitions.
+        // A guarded line in the parsed body may be absent from the expanded circuit.
+        if let Some(at) = body.conditional_definition.as_ref().or_else(|| {
+            body.elements
+                .iter()
+                .find(|element| !element.guard.is_empty())
+                .map(|element| &element.location)
+        }) {
+            return Err(
+                Error::new(format!("unsupported `.if` in HBT wrapper `{name}`")).at(at.clone()),
+            );
+        }
         let unsupported = |what: &str| {
             Error::new(format!("unsupported {what} in `{name}`")).at(body.location.clone())
         };

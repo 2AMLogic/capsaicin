@@ -1,0 +1,19 @@
+SG13G2 varactor well resistance at a known control voltage
+.lib "@MODELS@/cornerMOShv.lib" mos_tt
+Xdut gate well other sub sg13_hv_svaricap @GEOMETRY@ @OVERRIDE@
+Vgate gate 0 0
+Vother other 0 0
+Vwell well 0 @WELL@
+Vsub sub 0 0
+Iprobe 0 xdut.w0 1m
+.temp 27
+.control
+pre_osdi ../mosvar.osdi
+set numdgt=16
+set wr_singlescale
+listing expand > cards.txt
+op
+wrdata probe.txt v(xdut.2,xdut.4) v(well,xdut.w0)/@b.xdut.brww[i]
+quit
+.endc
+.end

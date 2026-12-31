@@ -1,0 +1,733 @@
+#!/usr/bin/env python3
+"""Bind the four nominal SG13G2 MOSFET wrappers to the generated PSP block.
+
+usage: tools/oracle/sg13-mos [--pdk CHECKOUT]
+
+Starts from the unmodified `mos_tt` sections of cornerMOSlv.lib and
+cornerMOShv.lib at PSP_REF of osdi.lock. For each wrapper, at rfmode=0, one
+geometry, one bias and 27 degrees C:
+
+* the model, its type, the terminal mapping and every model and instance
+  argument capsaicin binds are compared with pinned ngspice's expansion of
+  the same library and its parameter queries, and the values the generated
+  device holds with those queries;
+* the four DC currents into the terminals from the generated block are
+  compared with ngspice's.
+
+On wrappers of the script's own, against ngspice: where a multiplier is
+written, on the call or on the `N` line; which arm an `.if` on `temper`
+takes; the W and L a card or PSP gives a line that has none; and that a
+model's parameter on an `N` line and a missing model are refused. The list of
+what an `N` line takes is compared with the model's `devhelp`.
+
+A nonexistent corner and rfmode=1 must each be refused with a diagnostic.
+The command fails if a case or a value is missing or a comparison exceeds
+its tolerance. Vendor inputs, generated code and binaries stay in a
+temporary directory.
+"""
+
+import argparse
+import importlib.machinery
+import importlib.util
+import math
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+TESTS = ROOT / "capsaicin-verilog-a-devices/tests"
+MODELS = Path("ihp-sg13g2/libs.tech/ngspice/models")
+PSP = Path("ihp-sg13g2/libs.tech/verilog-a/psp103")
+DISCIPLINE = Path("ihp-sg13g2/libs.tech/verilog-a/mosvar/discipline.h")
+INPUTS = [PSP, DISCIPLINE] + [
+    MODELS / f
+    for f in (
+        "cornerMOSlv.lib",
+        "cornerMOShv.lib",
+        "sg13g2_moslv_mod.lib",
+        "sg13g2_moslv_parm.lib",
+        "sg13g2_moshv_mod.lib",
+        "sg13g2_moshv_parm.lib",
+        "sg13g2_svaricaphv_mod.lib",
+        # ngspice reads the other corners' includes of the corner files too.
+        "sg13g2_moslv_mismatch.lib",
+        "sg13g2_moslv_mod_mismatch.lib",
+        "sg13g2_moslv_stat.lib",
+        "sg13g2_moshv_mismatch.lib",
+        "sg13g2_moshv_mod_mismatch.lib",
+        "sg13g2_moshv_stat.lib",
+        "sg13g2_svaricaphv_mod_mismatch.lib",
+    )
+]
+PORTS = ("d", "g", "s", "b")
+CELSIUS = 27
+
+# wrapper: (voltage class, type, inputs, bias d g s b). The biases are inside
+# each class's supply (1.5 V and 3.3 V), with the source off ground and the
+# bulk off the source, so that a swapped terminal or polarity shows.
+CASES = {
+    # ng = 3 takes the odd-finger arm; m = 3 is the non-unit multiplier.
+    "sg13_lv_nmos": ("lv", 1, {"w": 1e-6, "l": 0.13e-6, "ng": 3, "m": 3},
+                     (1.2, 0.9, 0.1, -0.2)),
+    # ng = 2 takes the even-finger arm.
+    "sg13_lv_pmos": ("lv", -1, {"w": 2e-6, "l": 0.13e-6, "ng": 2},
+                     (0.1, 0.2, 1.3, 1.5)),
+    "sg13_hv_nmos": ("hv", 1, {"w": 2e-6, "l": 0.45e-6},
+                     (3.0, 1.8, 0.2, -0.3)),
+    "sg13_hv_pmos": ("hv", -1, {"w": 2e-6, "l": 0.4e-6, "m": 2},
+                     (0.3, 1.0, 3.0, 3.3)),
+}  # fmt: skip
+MULTIPLIERS = {"sg13_lv_nmos": 3, "sg13_hv_pmos": 2}
+# Every wrapper CASES must hold, with its voltage class and type.
+REQUIRED = {
+    "sg13_lv_nmos": ("lv", 1),
+    "sg13_lv_pmos": ("lv", -1),
+    "sg13_hv_nmos": ("hv", 1),
+    "sg13_hv_pmos": ("hv", -1),
+}
+# The wrapper also run under `.option scale`, which ngspice does not apply to
+# a compiled model's dimensions.
+SCALED, SCALE = "sg13_lv_nmos", 0.5
+
+# An argument, not at its default in this wrapper, that the check withholds
+# from the generated device to see the comparison fail.
+DROPPED = ("sg13_lv_nmos", "CFRW")
+
+# (absolute, relative). Arguments are one evaluation of one expression on
+# each side; currents go through two solvers and two compilers.
+ARGUMENT_TOL = (0.0, 1e-12)
+CURRENT_TOL = (1e-15, 1e-9)
+# Card values the model declares as integers: ngspice reports them rounded.
+INTEGERS = {"level"}
+
+
+def passives():
+    """The pinned-checkout helper of tools/oracle/sg13-passives."""
+    loader = importlib.machinery.SourceFileLoader(
+        "sg13_passives", str(HERE / "sg13-passives")
+    )
+    module = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader(loader.name, loader)
+    )
+    loader.exec_module(module)
+    return module
+
+
+def output(*cmd, **kwargs):
+    return subprocess.check_output(cmd, text=True, **kwargs).strip()
+
+
+def close(got, want, tol):
+    atol, rtol = tol
+    return (
+        math.isfinite(got)
+        and math.isfinite(want)
+        and abs(got - want) <= atol + rtol * abs(want)
+    )
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def statement(notes):
+    """The licence statement between the first ruled lines of the notes."""
+    lines, ruled, inside = [], False, False
+    for line in notes.read_text(errors="replace").splitlines():
+        line = line.rstrip()
+        if re.fullmatch("=+", line):
+            if inside:
+                break
+            ruled = True
+        elif ruled:
+            inside = True
+            lines.append(line)
+    require(lines, f"{notes} holds no ruled statement")
+    return "\n".join(lines) + "\n"
+
+
+def held_source(rust):
+    """A module that lists every numeric parameter a generated instance
+    holds, by its Verilog-A name."""
+    [body] = re.findall(
+        r"^pub struct PSP103VAInstance \{\n(.*?)^\}", rust, re.MULTILINE | re.DOTALL
+    )
+    fields = re.findall(
+        r"/// Parameter `(\w+)`, (?:real|integer)\b.*\n(?:\s*(?:///|#).*\n)*"
+        r"\s*pub ((?:r#)?\w+):",
+        body,
+    )
+    require(fields, "the generated instance lists no parameters")
+    rows = "".join(f'        ("{n}", f64::from(i.{f})),\n' for n, f in fields)
+    return (
+        "use psp_device::psp103va::PSP103VAInstance;\n\n"
+        "pub fn parameters(i: &PSP103VAInstance) -> Vec<(&'static str, f64)> {\n"
+        f"    vec![\n{rows}    ]\n}}\n"
+    )
+
+
+def build(work, source, repo, rev):
+    lock = (HERE / "osdi.lock").read_text()
+    version = re.search("^PSP_VERSION=(.+)$", lock, re.MULTILINE)[1]
+    notice = work / "statement"
+    notice.write_text(statement(source / PSP / f"releasenotesPSP{version}.txt"))
+    crate = work / "crate"
+    src = crate / "src"
+    src.mkdir(parents=True)
+    # psp_block/common.rs, shared with psp-device, names the crate psp_device.
+    deps = (
+        "capsaicin",
+        "capsaicin-modelcard",
+        "capsaicin-verilog-a",
+        "capsaicin-verilog-a-devices",
+    )
+    (crate / "Cargo.toml").write_text(
+        '[workspace]\n[package]\nname="psp-device"\nversion="0.0.0"\nedition="2021"\n'
+        "publish=false\n[dependencies]\n"
+        + "".join(f'{d} = {{ path = "{ROOT / d}" }}\n' for d in deps)
+        + "[lints.rust]\nnon_snake_case='allow'\n"
+    )
+    shutil.copyfile(ROOT / "Cargo.lock", crate / "Cargo.lock")
+    (src / "lib.rs").write_text(
+        "pub mod psp103va;\npub use capsaicin_verilog_a_devices::support;\n"
+    )
+    shutil.copyfile(TESTS / "sg13_mos/compare.rs", src / "main.rs")
+    shutil.copyfile(TESTS / "psp_block/common.rs", src / "common.rs")
+    (crate / "rustfmt.toml").touch()
+    block = src / "psp103va.rs"
+    with block.open("w") as rust:
+        subprocess.run(
+            ["cargo", "run", "-q", "--manifest-path", ROOT / "Cargo.toml",
+             "-p", "capsaicin-verilog-a", "--example", "emit", "--",
+             f"-I{PSP}", f"-I{DISCIPLINE.parent}", "--repository", repo,
+             "--revision", rev, "--command", "tools/oracle/sg13-mos",
+             "--notice", notice, "--module", "PSP103VA", PSP / "psp103.va"],
+            cwd=source,
+            stdout=rust,
+            check=True,
+        )  # fmt: skip
+    subprocess.run(
+        [
+            "rustfmt",
+            "--edition",
+            "2021",
+            "--config-path",
+            crate / "rustfmt.toml",
+            block,
+        ],
+        check=True,
+    )
+    (src / "held.rs").write_text(held_source(block.read_text()))
+    target = crate / "target"
+    subprocess.run(
+        ["cargo", "build", "-q", "--manifest-path", crate / "Cargo.toml"],
+        check=True,
+        env={
+            **os.environ,
+            "CARGO_PROFILE_DEV_DEBUG": "0",
+            "CARGO_TARGET_DIR": str(target),
+        },
+    )
+    return target / "debug/psp-device"
+
+
+def require_cases(cases):
+    held = {wrapper: case[:2] for wrapper, case in cases.items()}
+    require(held == REQUIRED, f"the cases are {held}, not {REQUIRED}")
+
+
+def corner_library(source, wrapper):
+    return source / MODELS / f"cornerMOS{CASES[wrapper][0]}.lib"
+
+
+def scaled_library(work, source, wrapper):
+    """The wrapper's `mos_tt` section under `.option scale`."""
+    path = work / "scaled.lib"
+    path.write_text(
+        f".lib mos_tt\n.option scale={SCALE}\n"
+        f'.lib "{corner_library(source, wrapper)}" mos_tt\n.endl mos_tt\n'
+    )
+    return path
+
+
+def harness(
+    exe, source, wrapper, inputs, bias, corner="mos_tt", library=None, drop=None
+):
+    library = library or corner_library(source, wrapper)
+    cmd = [exe, library, corner, wrapper, str(CELSIUS), *map(str, bias)]
+    cmd += [f"{k}={v!r}" for k, v in inputs.items()]
+    env = {**os.environ, **({"SG13_MOS_DROP": drop} if drop else {})}
+    return subprocess.run(cmd, capture_output=True, text=True, check=False, env=env)
+
+
+def bound(text):
+    """What the harness printed."""
+    out = {k: {} for k in ("card", "line", "held", "unhandled", "current")}
+    out["unused"], out["instance_parameter"] = [], []
+    for row in text.splitlines():
+        key, *rest = row.split()
+        if key in ("card", "line", "held", "unhandled", "current"):
+            out[key][rest[0]] = float(rest[1])
+        elif key in ("unused", "instance_parameter"):
+            out[key].append(rest[0])
+        else:
+            out[key] = rest if key == "ports" else rest[0]
+    return out
+
+
+def ngspice_run(run, ngspice, osdi, library, wrapper, commands):
+    _, _, inputs, bias = CASES[wrapper]
+    run.mkdir()
+    geometry = " ".join(f"{k}={v!r}" for k, v in inputs.items())
+    deck = [
+        f"SG13G2 {wrapper}",
+        f'.lib "{library}" mos_tt',
+        f".temp {CELSIUS}",
+        ".options reltol=1e-9 abstol=1e-16 vntol=1e-12",
+        *(f"v{p} {p} 0 {v}" for p, v in zip(PORTS, bias)),
+        f"x1 d g s b {wrapper} {geometry}",
+        ".control",
+        f"pre_osdi {osdi}",
+        "set numdgt=15",
+        *commands,
+        "quit",
+        ".endc",
+        ".end",
+    ]
+    (run / "deck.sp").write_text("\n".join(deck) + "\n")
+    proc = subprocess.run(
+        [ngspice, "-n", "-b", "deck.sp"],
+        cwd=run,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    # Kept apart: merged, the two streams cut each other's lines.
+    require(proc.returncode == 0, f"{run}/deck.sp\n{proc.stdout}{proc.stderr}")
+    return proc.stdout, proc.stderr
+
+
+def printed(listing):
+    """The `name = value` lines of `print`."""
+    return {
+        name.lower(): float(value)
+        for name, value in re.findall(r"^(\S+) = (\S+)$", listing, re.MULTILINE)
+    }
+
+
+def raw_card(source, kind, model):
+    """The parameter names the card states, read without capsaicin."""
+    path = source / MODELS / f"sg13g2_mos{kind}_parm.lib"
+    lines = [x for x in path.read_text(errors="replace").splitlines() if x[:1] != "*"]
+    text = "\n".join(lines).replace("\n+", " ")
+    [card] = re.findall(rf"^\.model\s+{model}\s+(\S+)(.*)$", text, re.MULTILINE)
+    return card[0], {n.lower() for n in re.findall(r"(\w+)\s*=", card[1])}
+
+
+def arguments(run, ngspice, osdi, source, library, wrapper, ours):
+    """Hold what capsaicin bound to ngspice's expansion and queries."""
+    kind, polarity, _, _ = CASES[wrapper]
+    mos, model = ours["mos"], ours["model"]
+    log, errors = ngspice_run(
+        run / f"{wrapper}-expand",
+        ngspice,
+        osdi,
+        library,
+        wrapper,
+        ["listing expand > cards.txt", "op", "print i(vd) i(vg) i(vs) i(vb)"],
+    )
+    require(
+        not re.search(
+            r"^\s*(error|fatal)(:| on)", log + errors, re.IGNORECASE | re.MULTILINE
+        ),
+        log + errors,
+    )
+    values = printed(log)
+    # Into each terminal: minus the current of its source.
+    currents = {p: -values[f"i(v{p})"] for p in PORTS}
+
+    # The expanded N line: nodes, model and arguments, as ngspice wrote them.
+    listing = (run / f"{wrapper}-expand/cards.txt").read_text()
+    [line] = re.findall(rf": ({re.escape(mos)} .*)$", listing, re.MULTILINE)
+    fields = re.sub(r"\s*=\s*", "=", line).split()
+    require(fields[1:5] == ours["ports"], f"{wrapper}: nodes {fields[1:5]}")
+    require(fields[5] == model, f"{wrapper}: ngspice selects {fields[5]}, not {model}")
+    expanded = {k: float(v) for k, v in (f.split("=") for f in fields[6:])}
+    mine = {k: v for k, v in ours["line"].items() if k != "m"}
+    require(
+        mine.keys() == expanded.keys(),
+        f"{wrapper}: instance arguments {sorted(mine)} against {sorted(expanded)}",
+    )
+    for name, want in expanded.items():
+        require(
+            close(mine[name], want, ARGUMENT_TOL),
+            f"{wrapper}: instance {name} = {mine[name]!r}, ngspice {want!r}",
+        )
+
+    card_name = model.split(":")[-1]
+    card_type, names = raw_card(source, kind, card_name)
+    require(card_type == ours["kind"] == "psp103va", f"{wrapper}: type {card_type}")
+    require(
+        names == ours["card"].keys(),
+        f"{wrapper}: card names differ: {sorted(names ^ ours['card'].keys())}",
+    )
+
+    # Effective values: the instance's where the line has the name, else the
+    # card's. A parameter of one instance is not one of the model in ngspice,
+    # so each card name is asked of both and the model's answer is taken.
+    queries = [f"print @{mos}[_mfactor]"]
+    for name in sorted(names | mine.keys()):
+        queries += [f"print @{mos}[{name}]", f"print @{model}[{name}]"]
+    values = printed(
+        ngspice_run(
+            run / f"{wrapper}-query",
+            ngspice,
+            osdi,
+            library,
+            wrapper,
+            ["op", *queries],
+        )[0]
+    )
+    require(
+        values.get(f"@{mos}[_mfactor]") == float(ours["mfactor"]) == 1.0,
+        f"{wrapper}: $mfactor differs",
+    )
+    effective = {}
+    for name in sorted(names | mine.keys()):
+        ask = (
+            [f"@{mos}[{name}]"]
+            if name in mine
+            else [f"@{model}[{name}]", f"@{mos}[{name}]"]
+        )
+        answers = [values[q] for q in ask if q in values]
+        require(answers, f"{wrapper}: ngspice has no parameter {name}")
+        effective[name] = answers[0]
+    compare_held(wrapper, ours["held"], effective)
+    require(values[f"@{model}[type]"] == polarity == int(ours["polarity"]),
+            f"{wrapper}: polarity")  # fmt: skip
+    multiplier = MULTIPLIERS.get(wrapper, 1)
+    require(
+        values[f"@{mos}[mult]"] == ours["held"]["mult"] == multiplier,
+        f"{wrapper}: the multiplier is not {multiplier}",
+    )
+    require(not ours["unhandled"], f"{wrapper}: unhandled {ours['unhandled']}")
+    require(not ours["unused"], f"{wrapper}: unused inputs {ours['unused']}")
+    print(
+        f"{wrapper}: {model} ({ours['kind']}, type {polarity}), ports "
+        f"{' '.join(ours['ports'])}, mult {multiplier}, {len(names)} card and "
+        f"{len(mine)} line arguments agree; none unhandled",
+        flush=True,
+    )
+    return currents
+
+
+def compare_held(wrapper, held, effective):
+    """The values in the generated device against ngspice's queries."""
+    require(
+        held.keys() == effective.keys(),
+        f"{wrapper}: the device lists {sorted(held.keys() ^ effective.keys())} "
+        "differently",
+    )
+    for name, want in effective.items():
+        require(
+            close(held[name], want, ARGUMENT_TOL),
+            f"{wrapper}: the device holds {name} = {held[name]!r}, ngspice {want!r}",
+        )
+
+
+def compare_currents(wrapper, got, want):
+    require(got.keys() == set(PORTS) == want.keys(), f"{wrapper}: missing a current")
+    for port in PORTS:
+        require(
+            close(got[port], want[port], CURRENT_TOL),
+            f"{wrapper}: i({port}) = {got[port]!r}, ngspice {want[port]!r}",
+        )
+
+
+def refused(exe, source, wrapper, inputs, corner, needed):
+    bias = CASES[wrapper][3]
+    proc = harness(exe, source, wrapper, inputs, bias, corner)
+    require(
+        proc.returncode == 1 and all(n in proc.stderr for n in needed),
+        f"{wrapper} {corner} {inputs} was not refused as expected:\n{proc.stderr}",
+    )
+    print("refused:", proc.stderr.strip(), flush=True)
+
+
+# (name, what follows the N line, what follows the X line, $mfactor)
+PLACEMENTS = (
+    ("call", "", " m=3", 1),
+    ("line", " _mfactor=3", "", 3),
+    ("both", " m=2", " m=3", 2),
+)
+
+
+def own_wrapper(work, exe, ngspice, osdi, name, subckt, call="", inputs=None):
+    """Run a wrapper of this script's own, `nfet`, in ngspice and in the
+    harness; return the run directory, ngspice's process and ours."""
+    bias = (1.0, 1.2, 0.0, 0.0)
+    run = work / f"own-{name}"
+    run.mkdir()
+    library = run / "wrapper.lib"
+    library.write_text(f".lib mos_tt\n{subckt}\n.ends\n.endl mos_tt\n")
+    deck = [
+        name,
+        f'.lib "{library}" mos_tt',
+        f".temp {CELSIUS}",
+        ".options reltol=1e-9 abstol=1e-16 vntol=1e-12",
+        *(f"v{p} {p} 0 {v}" for p, v in zip(PORTS, bias)),
+        f"x1 d g s b nfet{call}",
+        ".control",
+        f"pre_osdi {osdi}",
+        "set numdgt=15",
+        "op",
+        "print i(vd) i(vg) i(vs) i(vb)",
+        "print @n.x1.n1[_mfactor] @n.x1.n1[w] @n.x1.n1[l]",
+        "quit",
+        ".endc",
+        ".end",
+    ]
+    (run / "deck.sp").write_text("\n".join(deck) + "\n")
+    theirs = subprocess.run(
+        [ngspice, "-n", "-b", "deck.sp"],
+        cwd=run,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    proc = harness(exe, None, "nfet", inputs or {}, bias, library=library)
+    return theirs, proc
+
+
+def agrees(name, theirs, proc):
+    """Both solve: hold the dimensions, multiplier and currents together."""
+    require(theirs.returncode == 0, f"{name}: {theirs.stdout}{theirs.stderr}")
+    require(proc.returncode == 0, f"{name}: {proc.stderr}")
+    values, ours = printed(theirs.stdout), bound(proc.stdout)
+    mfactor = values["@n.x1.n1[_mfactor]"]
+    require(mfactor == float(ours["held_mfactor"]), f"{name}: $mfactor differs")
+    require(not ours["unused"], f"{name}: unused inputs {ours['unused']}")
+    held = ours["held"]
+    for key in ("w", "l"):
+        if key in held:
+            want = values[f"@n.x1.n1[{key}]"]
+            require(
+                close(held[key], want, ARGUMENT_TOL),
+                f"{name}: {key} = {held[key]!r}, ngspice {want!r}",
+            )
+    compare_currents(name, ours["current"], {p: -values[f"i(v{p})"] for p in PORTS})
+    return values
+
+
+def multipliers(work, exe, ngspice, osdi):
+    """Where a multiplier is written against what ngspice makes of it: a
+    wrapper with no formal `m`, on a card of its own."""
+    for name, line, call, mfactor in PLACEMENTS:
+        subckt = (
+            ".subckt nfet d g s b\n.model card psp103va type=1\n"
+            f"N1 d g s b card w=1u l=0.3u{line}"
+        )
+        inputs = {"m": 3} if call else {}
+        theirs, proc = own_wrapper(
+            work, exe, ngspice, osdi, name, subckt, call, inputs
+        )
+        # A call-level `m` that does not reach the device is unused.
+        unused = ["m"] if call else []
+        require(proc.returncode == 0, f"{name}: {proc.stderr}")
+        require(bound(proc.stdout)["unused"] == unused, f"{name}: unused inputs")
+        proc.stdout = proc.stdout.replace("unused m\n", "")
+        values = agrees(name, theirs, proc)
+        require(values["@n.x1.n1[_mfactor]"] == mfactor, f"{name}: $mfactor")
+        print(f"multiplier, {name}: $mfactor {mfactor} agrees", flush=True)
+
+
+# (name, the `.subckt` body of `nfet`, what follows the X line, inputs)
+AGREEING = (
+    ("guard-temper", """.subckt nfet d g s b temper=10
+.model card psp103va type=1
+.if (temper > 40)
+N1 d g s b card w=2u l=0.3u
+.else
+N1 d g s b card w=1u l=0.3u
+.endif""", " temper=100", {"temper": 100}),
+    ("card-width", """.subckt nfet d g s b
+.model card psp103va type=1 w=5u
+N1 d g s b card l=0.3u""", "", {}),
+    ("psp-defaults", """.subckt nfet d g s b
+.model card psp103va
+N1 d g s b card""", "", {}),
+)  # fmt: skip
+# (name, the body, what ngspice says, what the harness says)
+BOTH_REFUSE = (
+    ("guard-no-temper", """.subckt nfet d g s b
+.model card psp103va type=1
+.if (temper > 40)
+N1 d g s b card w=2u l=0.3u
+.endif""", "Undefined parameter [temper]", "temper"),
+    ("model-type-on-line", """.subckt nfet d g s b
+.model card psp103va type=1
+N1 d g s b card w=1u l=0.3u type=-1""",
+     "unknown parameter (type)", "unknown parameter `type`"),
+    ("model-vfbo-on-line", """.subckt nfet d g s b
+.model card psp103va type=1
+N1 d g s b card w=1u l=0.3u vfbo=-1""",
+     "unknown parameter (vfbo)", "unknown parameter `vfbo`"),
+    ("missing-model", """.subckt nfet d g s b
+.model card psp103va type=1
+N1 d g s b card w=1u l=0.3u
+N2 d g s b missing""",
+     "Unable to find definition of model", "model `missing`"),
+)  # fmt: skip
+
+
+def selections(work, exe, ngspice, osdi):
+    """What a wrapper selects, defaults or refuses, against ngspice."""
+    for name, subckt, call, inputs in AGREEING:
+        theirs, proc = own_wrapper(
+            work, exe, ngspice, osdi, name, subckt, call, inputs
+        )
+        values = agrees(name, theirs, proc)
+        print(
+            f"{name}: w {values['@n.x1.n1[w]']:g}, currents agree",
+            flush=True,
+        )
+    for name, subckt, their_word, our_word in BOTH_REFUSE:
+        theirs, proc = own_wrapper(work, exe, ngspice, osdi, name, subckt)
+        text = theirs.stdout + theirs.stderr
+        require(
+            their_word.lower() in text.lower() and "i(vd) =" not in text,
+            f"{name}: ngspice did not refuse:\n{text}",
+        )
+        require(
+            proc.returncode == 1 and our_word in proc.stderr,
+            f"{name}: not refused as expected:\n{proc.stderr}",
+        )
+        print(f"{name}: refused by both", flush=True)
+
+
+def instance_parameters(work, ngspice, osdi, ours):
+    """capsaicin's list of what an `N` line takes against the model's."""
+    run = work / "devhelp"
+    run.mkdir()
+    deck = [
+        "devhelp",
+        ".model card psp103va type=1",
+        "vd d 0 0",
+        "N1 d d d d card",
+        ".control",
+        f"pre_osdi {osdi}",
+        "devhelp psp103va",
+        "quit",
+        ".endc",
+        ".end",
+    ]
+    (run / "deck.sp").write_text("\n".join(deck) + "\n")
+    text = output(ngspice, "-n", "-b", "deck.sp", cwd=run)
+    [_, table] = text.split("Instance Parameters")
+    rows = re.findall(r"^\s*\d+\s+(\S+)\s+(?:in|inout)\s", table, re.MULTILINE)
+    theirs = {r.lower() for r in rows} - {"m", "_mfactor"}
+    require(
+        theirs == set(ours),
+        f"instance parameters differ: {sorted(theirs ^ set(ours))}",
+    )
+    print(f"{len(theirs)} instance parameters agree with devhelp", flush=True)
+
+
+def check(run, exe, ngspice, osdi, source, wrapper, library):
+    """Compare one wrapper's arguments and currents; return ours and
+    ngspice's currents."""
+    _, _, inputs, bias = CASES[wrapper]
+    proc = harness(exe, source, wrapper, inputs, bias, library=library)
+    require(proc.returncode == 0, f"{wrapper}: {proc.stderr}")
+    ours = bound(proc.stdout)
+    want = arguments(run, ngspice, osdi, source, library, wrapper, ours)
+    compare_currents(wrapper, ours["current"], want)
+    return ours, want
+
+
+def dropped_is_seen(exe, source, wrapper, ours):
+    """An argument that does not reach the device must fail the comparison."""
+    _, _, inputs, bias = CASES[wrapper]
+    proc = harness(exe, source, wrapper, inputs, bias, drop=DROPPED[1])
+    require(proc.returncode == 0, f"{wrapper}: {proc.stderr}")
+    held = bound(proc.stdout)["held"]
+    try:
+        compare_held(wrapper, held, ours["held"])
+    except ValueError as error:
+        require(DROPPED[1].lower() in str(error), f"{wrapper}: {error}")
+    else:
+        raise ValueError(f"{wrapper}: a dropped argument passed")
+
+
+def measure(work, checkout):
+    require_cases(CASES)
+    # A missing case must be seen.
+    for missing in REQUIRED:
+        try:
+            require_cases({k: v for k, v in CASES.items() if k != missing})
+        except ValueError:
+            pass
+        else:
+            raise ValueError(f"a run without {missing} passed")
+    source, repo, rev = passives().pin(work, checkout, INPUTS)
+    exe = build(work, source, repo, rev)
+    ngspice = output(HERE / "ngspice", "--path")
+    osdi = output(HERE / "osdi", "--path", "psp103")
+    for wrapper, (_, _, inputs, bias) in CASES.items():
+        library = corner_library(source, wrapper)
+        ours, want = check(work, exe, ngspice, osdi, source, wrapper, library)
+        worst = max(
+            abs(ours["current"][p] - want[p])
+            / (CURRENT_TOL[0] + CURRENT_TOL[1] * abs(want[p]))
+            for p in PORTS
+        )
+        print(
+            f"{wrapper}: i(d g s b) = "
+            + " ".join(f"{want[p]:.6e}" for p in PORTS)
+            + f" A, largest share of the tolerance {worst:.2e}",
+            flush=True,
+        )
+        if wrapper == DROPPED[0]:
+            instance_parameters(work, ngspice, osdi, ours["instance_parameter"])
+            dropped_is_seen(exe, source, wrapper, ours)
+        # The comparison must see a change of 100 tolerances in one current.
+        off = dict(ours["current"])
+        off["d"] *= 1 + 100 * CURRENT_TOL[1]
+        try:
+            compare_currents(wrapper, off, want)
+        except ValueError:
+            pass
+        else:
+            raise ValueError(f"{wrapper}: a perturbed current passed")
+        refused(exe, source, wrapper, inputs, "mos_nope", ["no `.lib mos_nope`"])
+        refused(exe, source, wrapper, {**inputs, "rfmode": 1}, "mos_tt",
+                ["rfmode = 1", "pspnqs103va"])  # fmt: skip
+    multipliers(work, exe, ngspice, osdi)
+    selections(work, exe, ngspice, osdi)
+    print(f"{SCALED} under .option scale={SCALE}:", flush=True)
+    run = work / "scaled"
+    run.mkdir()
+    library = scaled_library(run, source, SCALED)
+    _, want = check(run, exe, ngspice, osdi, source, SCALED, library)
+    print(f"{SCALED} under .option scale={SCALE}: i(d) = {want['d']:.6e} A")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--pdk", type=Path, help="a checkout of the IHP PDK at PSP_REF")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="sg13-mos.") as work:
+        work = Path(work).resolve()
+        require(not work.is_relative_to(ROOT), "set TMPDIR outside the repository")
+        measure(work, args.pdk and args.pdk.resolve())
+
+
+if __name__ == "__main__":
+    main()

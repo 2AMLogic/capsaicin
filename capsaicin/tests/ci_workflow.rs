@@ -1794,8 +1794,8 @@ fn bsimcmg_block_is_compared_with_the_pinned_models() {
     let steps = job_steps(field(workflow, &["jobs", MODELS_JOB]).expect("no models job"));
     let models = first_run_match(&steps, &[ORACLE_MODELS, "--version"]).expect("no pinned models");
     let install = first_run_match(&steps, &[INSTALL_TOOLCHAIN]).expect("no Rust toolchain");
-    let block = first_run_match(&steps, &["tools/oracle/bsimcmg-device --check"])
-        .expect("no BSIM-CMG DC comparison");
+    let block = first_run_match(&steps, &["tools/oracle/bsimcmg-device --check", "--asap7"])
+        .expect("no BSIM-CMG comparison on the pinned ASAP7 cards");
     assert!(models < block && install < block);
 }
 
@@ -1807,7 +1807,11 @@ fn sg13_blocks_run_in_the_models_job_with_its_toolchain() {
     let job = field(workflow, &["jobs", MODELS_JOB]).expect("no models job");
     let steps = job_steps(job);
     let install = first_run_match(&steps, &[INSTALL_TOOLCHAIN]).expect("no Rust toolchain");
-    for command in ["tools/oracle/sg13-passives", "tools/oracle/sg13-hbt"] {
+    for command in [
+        "tools/oracle/sg13-passives",
+        "tools/oracle/sg13-hbt",
+        "tools/oracle/sg13-mos",
+    ] {
         let compare = first_run_match(&steps, &[command]).expect("no SG13G2 comparison");
         assert!(
             install < compare,

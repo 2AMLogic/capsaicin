@@ -58,6 +58,21 @@ impl ModelCard {
     }
 }
 
+/// The expression of an `.if` or `.elseif`, and where it was written.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Condition {
+    pub text: Box<str>,
+    pub location: Location,
+}
+
+/// One arm of a conditional block: the arm is read when every condition
+/// before it is false and its own, which `.else` does not have, is true.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub(crate) struct Arm {
+    pub earlier: Vec<Condition>,
+    pub when: Option<Condition>,
+}
+
 /// One element or subcircuit call: `M`, `X`, `R`, ...
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Element {
@@ -68,6 +83,8 @@ pub(crate) struct Element {
     /// expression from a bare model name.
     pub target: Option<Box<str>>,
     pub params: Vec<Param>,
+    /// The arms of the `.if` blocks around the element, outermost first.
+    pub guard: Vec<Arm>,
     pub location: Location,
 }
 
@@ -100,6 +117,11 @@ pub(crate) enum Statement {
     EndLib(Option<Box<str>>, Location),
     Option(Vec<(Box<str>, Option<ParamValue>)>, Location),
     End(Location),
+    /// `.if (condition)`.
+    If(Condition),
+    ElseIf(Condition),
+    Else(Location),
+    EndIf(Location),
     /// Any other dot-statement; kept so the count of statements is honest.
     Other(Box<str>, Location),
 }
@@ -115,11 +137,14 @@ impl Statement {
             | Statement::LibReference(_, _, l)
             | Statement::EndLib(_, l)
             | Statement::Option(_, l)
+            | Statement::Else(l)
+            | Statement::EndIf(l)
             | Statement::End(l)
             | Statement::Other(_, l) => l,
             Statement::Model(m) => &m.location,
             Statement::SubcktStart { location, .. } => location,
             Statement::Element(e) => &e.location,
+            Statement::If(c) | Statement::ElseIf(c) => &c.location,
         }
     }
 }
@@ -137,6 +162,25 @@ pub(crate) fn parse_statement(
     let rest = words.view(1);
     if !keyword.starts_with('.') {
         return element(first, rest, at);
+    }
+    // `.if(a == 0)` is as good as `.if (a == 0)`.
+    let directive = keyword.split('(').next().unwrap_or_default();
+    let condition = || {
+        let expression = text.trim_ascii()[directive.len()..].trim_ascii();
+        if expression.is_empty() {
+            return Err(Error::new(format!("`{directive}` needs a condition")).at(at(first.column)));
+        }
+        Ok(Condition {
+            text: unwrap(expression).into(),
+            location: at(first.column),
+        })
+    };
+    match directive {
+        ".if" => return Ok(Statement::If(condition()?)),
+        ".elseif" => return Ok(Statement::ElseIf(condition()?)),
+        ".else" => return Ok(Statement::Else(at(first.column))),
+        ".endif" => return Ok(Statement::EndIf(at(first.column))),
+        _ => {}
     }
     let mut positionals = rest.positionals();
     match keyword.as_str() {
@@ -262,6 +306,7 @@ fn element(
         nodes,
         target,
         params,
+        guard: Vec::new(),
         location: at(first.column),
     }))
 }

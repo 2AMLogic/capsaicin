@@ -75,7 +75,7 @@ Issues carrying `loom:curated`.
 - **#251**: [Epic #24] Phase 2: ASAP7 BSIM-CMG compiled device coverage *(architect)*
 - **#545**: Skip the full transient matrix reload after step halving *(hermit)*
 - **#557**: Share the sparse solve used by linear transient steps and Newton updates *(hermit)*
-- **#572**: Remove the uncalled Model::mfactor_alias query *(hermit)*
+- **#572**: Remove the unused query for instance multiplier aliases *(hermit)*
 - **#575**: Share the smoke-fixture and matrix helpers across the Verilog-A tests *(hermit)*
 - **#595**: Remove the empty Geometry::UNHELD list and the unheld() query *(hermit)*
 - **#600**: Remove the WASM runner request fields that the workbench never sends *(hermit)*

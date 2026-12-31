@@ -59,6 +59,28 @@ fn edited(file: &str, from: &str, to: &str) -> Library {
 }
 
 #[test]
+fn a_conditional_wrapper_body_cannot_supply_an_unconditional_binding() {
+    for (file, from, to) in [
+        (
+            "hbt_conditional_shunt.lib",
+            "Rloss 0 heat r=10meg",
+            ".if (0)\nRloss 0 heat r=10meg\n.endif",
+        ),
+        (
+            "hbt_conditional_param.lib",
+            "Q1 c b e inner heat test",
+            ".if (0)\n.param selft=0\n.endif\nQ1 c b e inner heat test",
+        ),
+    ] {
+        let library = edited(file, from, to);
+        let error = library
+            .resolve_sg13_hbt(&Instance::subckt("npn13g2"), 27.0)
+            .unwrap_err();
+        assert!(error.message().contains(".if"), "{error}");
+    }
+}
+
+#[test]
 fn rejects_a_card_parameter_in_either_spelling() {
     for (file, spelling, unknown) in [
         ("hbt_spaced.lib", "xikf 4", "`xikf 4`"),
