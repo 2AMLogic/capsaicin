@@ -64,7 +64,8 @@ oracle, no unmeasured performance claims, and measure before optimizing.
   The [sky130 RF comparisons](docs/bsim4.md#the-rf-wrappers-at-their-ports)
   cover 30 single-MOSFET cores and 171 directly wired cells at their ports.
   Of 22 cells with internal nodes, 19 have intrinsic charges and capacitances
-  checked at biases supplied by ngspice. The oracle refuses the other three.
+  and port matrices checked at biases supplied by ngspice. The oracle refuses
+  the other three.
 - **Sweeps (#20).** The [job model](docs/sweeps.md), the
   [counter-based Monte Carlo sampler](docs/monte-carlo.md) in
   `capsaicin::monte_carlo`, and the [reference benchmark baseline](docs/benchmarks.md#reference-baseline-of-the-sweep-benchmark)
@@ -124,8 +125,6 @@ oracle, no unmeasured performance claims, and measure before optimizing.
 ## Blocked and waiting
 
 - The deck-to-raw command (#437) needs the linear deck analysis in #434.
-- The port capacitances of the 19 sky130 RF cells with a node inside (#694)
-  need an AC analysis around their solved internal circuits.
 - In-process sweeps (#20, phase 2) depend on the linear core and BSIM4
   circuit support.
 - The analog co-simulation adapter (#316) awaits a crates.io release of
