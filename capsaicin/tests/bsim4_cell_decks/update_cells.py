@@ -111,8 +111,11 @@ def nvt_breakdown(section, celsius):
 
 
 def pfet_breakdown():
-    """Points of the default grid at which `dnw2` conducts past breakdown,
-    solved at tighter tolerances than the grid decks' references."""
+    """Points of the default grid solved at tighter tolerances than the grid
+    decks' references. At the first two the wrapper's diodes `dnw1` and `dnw2`
+    both conduct past breakdown (`dnw2` 8.3 mA and 1.3 mA); the third is a
+    control, both at picoamperes; at the fourth only `dnw1` conducts (81 mA,
+    `dnw2` 26 pA)."""
     calls = ["x1 d g 0 b sky130_fd_pr__pfet_20v0"]
     sources = [("vd", "d"), ("vg", "g"), ("vb", "b")]
     includes = [corner("pfet_20v0")]

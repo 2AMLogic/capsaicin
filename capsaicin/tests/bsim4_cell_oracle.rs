@@ -15,7 +15,7 @@
 //! check. All of them need `CAPSAICIN_PDK_SKY130` and are skipped without it,
 //! unless `CAPSAICIN_BSIM4_REQUIRE_PDK` is set.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -564,6 +564,31 @@ struct Worst {
     quantity: f64,
 }
 
+/// The observables a point of a cell deck holds: the nine quantities of every
+/// MOSFET, the voltage of every node no source drives and the current of
+/// every source, sorted.
+fn expected_observables(deck: &Deck, elements: &Elements) -> Vec<String> {
+    let mut names: Vec<String> = elements
+        .fets
+        .iter()
+        .flat_map(|fet| {
+            let instance = fet.oracle.to_ascii_lowercase();
+            QUANTITIES.map(|q| format!("@{instance}[{q}]"))
+        })
+        .collect();
+    let internal: BTreeSet<&String> = elements
+        .fets
+        .iter()
+        .flat_map(|f| &f.nodes)
+        .chain(elements.drifts.iter().flat_map(|d| &d.1))
+        .filter(|node| *node != "0" && !deck.sources.iter().any(|s| s.1 == **node))
+        .collect();
+    names.extend(internal.into_iter().map(|node| format!("v({node})")));
+    names.extend(deck.sources.iter().map(|s| format!("i({})", s.0)));
+    names.sort();
+    names
+}
+
 /// A solved point beside what its observables are read through.
 struct At<'a> {
     what: &'a str,
@@ -747,11 +772,14 @@ fn cells_with_internal_nodes_match_the_oracle() {
             }
         }
         assert_eq!(points.len(), deck.points.len(), "{name}");
+        let required = expected_observables(&deck, &elements);
         for (index, (values, observed)) in deck.points.iter().zip(points).enumerate() {
             let what = format!("{name}, point {index}");
             let solved = solve(&deck, &elements, &cards, values, &what)
                 .unwrap_or_else(|e| panic!("{what}: {e}"));
-            assert!(!observed.is_empty(), "{what}");
+            let mut held: Vec<&str> = observed.iter().map(|(o, _)| o.as_str()).collect();
+            held.sort_unstable();
+            assert_eq!(held, required, "{what}: the observables of the reference");
             for (observable, want) in observed {
                 let at = At {
                     what: &what,
@@ -810,7 +838,7 @@ fn conducting_grid_wrappers_match_the_oracle_from_their_ports() {
     let Some(root) = sky130() else { return };
     let mut loaded = Libraries::new();
     let mut worst = Worst::default();
-    let (mut decks_solved, mut instances) = (0, 0);
+    let (mut decks_solved, mut instances, mut drain_only) = (0, 0, 0);
     for path in decks("bsim4_decks") {
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
         let text = fs::read_to_string(&path).unwrap();
@@ -875,6 +903,7 @@ fn conducting_grid_wrappers_match_the_oracle_from_their_ports() {
                 "{what}: drain node {got:.12e} here, {drain:.12e} in the oracle"
             );
             let prefix = format!("@{oracle}[");
+            let mut held = Vec::new();
             for line in expected.lines().filter(|l| l.starts_with(&prefix)) {
                 let (observable, value) = line.split_once(" = ").unwrap();
                 // The charge decks share these instances; their charges are
@@ -883,6 +912,7 @@ fn conducting_grid_wrappers_match_the_oracle_from_their_ports() {
                 if !QUANTITIES.contains(&parameter) {
                     continue;
                 }
+                held.push(parameter);
                 let at = At {
                     what: &what,
                     elements: &elements,
@@ -891,9 +921,19 @@ fn conducting_grid_wrappers_match_the_oracle_from_their_ports() {
                 };
                 compare(&at, observable, number(value), GRID_NODE, &mut worst);
             }
+            // A charge deck holds none of the nine; every other deck holds
+            // each of them once.
+            if held.is_empty() {
+                drain_only += 1;
+            } else {
+                held.sort_unstable();
+                let mut required = QUANTITIES;
+                required.sort_unstable();
+                assert_eq!(held, required, "{what}: the quantities of the reference");
+            }
         }
     }
-    assert!(decks_solved > 0 && instances > 0);
+    assert_eq!((decks_solved, instances, drain_only), (11, 102, 7));
     println!(
         "{decks_solved} decks, {instances} instances, {} quantities; largest error: drain node {:.3e} of the bound, quantity {:.3e}",
         worst.count, worst.node, worst.quantity

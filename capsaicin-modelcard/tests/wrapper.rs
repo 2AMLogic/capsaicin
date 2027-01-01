@@ -325,3 +325,49 @@ fn refuses_function_definitions_visible_to_the_wrapper() {
         assert!(error.contains("`.func`"), "{name}: {error}");
     }
 }
+
+#[test]
+fn a_calls_multiplier_reaches_the_diodes_as_ngspice_passes_it() {
+    // The `m` ngspice-47 reports for each of these under a call with `m = 4`.
+    let cases = [
+        ("undeclared", "", "", "", 4.0),
+        ("undeclared-written", "", "", "m=2", 4.0),
+        ("declared", "m=1", "", "", 1.0),
+        ("declared-written", "m=1", "", "m=2", 2.0),
+        ("declared-read", "m=1", "", "m={m}", 4.0),
+        ("declared-in-body", "", ".param m=1\n", "", 1.0),
+    ];
+    for (name, header, body, line, want) in cases {
+        let lib = library(
+            &format!("m-{name}"),
+            &format!("*\n.subckt cell a k {header}\n{body}d1 a k md {line}\n.ends\n.model md d\n"),
+        );
+        let call = Instance::subckt("cell").with("m", 4.0);
+        let diodes = lib.resolve_diodes(&call).unwrap();
+        let m = diodes[0].instance_params.get("m").copied().unwrap_or(1.0);
+        assert_eq!(m, want, "{name}");
+    }
+}
+
+#[test]
+fn refuses_a_diode_it_cannot_resolve_faithfully() {
+    let conditional = library(
+        "diode-if",
+        "*\n.subckt cell a k choose=1\n.if (choose)\n.model md d is=1e-8\n.else\n\
+         .model md d is=1e-14\n.endif\nd1 a k md\n.ends\n",
+    );
+    let call = Instance::subckt("cell").with("choose", 0.0);
+    let error = conditional.resolve_diodes(&call).unwrap_err().to_string();
+    assert!(error.contains("inside `.if`"), "{error}");
+
+    let wrong = library(
+        "diode-kind",
+        "*\n.subckt cell a k\nd1 a k md\n.ends\n.model md nmos\n",
+    );
+    let error = wrong.resolve_diodes(&Instance::subckt("cell")).unwrap_err();
+    let error = error.to_string();
+    assert!(
+        error.contains("`d1`") && error.contains("`nmos`"),
+        "{error}"
+    );
+}

@@ -4660,10 +4660,15 @@ iteration reaches its limit on this cell.
 `* drain node:` line in a `pfet_20v0` deck of `bsim4_decks` (11 decks, 102
 instances) is also solved from its ports: the solved drain is held to that
 node within `1e-4` relative and 1 µV, and the nine quantities at `1e-3`.
+That is 102 drain voltages and 855 DC quantities: seven of the instances
+are in charge decks and contribute only a drain comparison here.
 Those references were solved at the oracle's default `reltol = 1e-3`; on
 the two points checked at `1e-9` the oracle gives capsaicin's drain node to
-the digits printed. `pfet_20v0_grid_breakdown.sp` holds four conducting
-points at the tight tolerances. `nfet_20v0_nvt` at `Vds = 20 V`,
+the digits printed. `pfet_20v0_grid_breakdown.sp` holds four points at
+the tight tolerances. At two, the wrapper's diodes `dnw1` and `dnw2` both
+conduct past breakdown (`dnw2` 8.3 mA and 1.3 mA); at
+`(Vd, Vg, Vb) = (−20, −10, 12) V` only `dnw1` does (81 mA, `dnw2` 26 pA);
+and `(−5, −10, 20) V` is a control, both at picoamperes. `nfet_20v0_nvt` at `Vds = 20 V`,
 `Vgs = 0 V`, `Vbs = −20 V`, which every grid deck of the device leaves out
 because `dndrain2` conducts, is held at all five of their corners and
 temperatures by the `nfet_20v0_nvt_grid_breakdown*.sp` decks.
