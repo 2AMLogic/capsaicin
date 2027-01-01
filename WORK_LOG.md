@@ -10,8 +10,70 @@ Entries are grouped by date, newest first. Each entry references the merged PR o
 
 ## Entries
 
+### 2027-01-01
+
+- **Issue #607** (closed): Compare the pinned sky130 cells with internal nodes once a circuit solve covers BSIM4
+- **PR #695**: bsim4: compare the sky130 cells with internal nodes at solved operating points
+
 ### 2026-12-31
 
+- **Issue #124** (closed): [Epic #16] Phase 2: First circuits: inverter, ring oscillator and two-stage op-amp on both PDKs
+- **PR #682**: Run an inverter, a ring oscillator and an op-amp on sky130 and gf180mcu (#124)
+- **Issue #687** (closed): BSIM-CMG on the ASAP7 cards returns NaN at |Vds| = 0 where ngspice returns finite currents
+- **PR #691**: Fix Verilog-A pow(0, 0) on zero-bias ASAP7 devices
+- **Issue #251** (closed): [Epic #24] Phase 2: ASAP7 BSIM-CMG compiled device coverage
+- **PR #689**: docs: record ASAP7 BSIM-CMG coverage as delivered (#251)
+- **Issue #658** (closed): ASAP7: validate a complementary inverter with generated BSIM-CMG blocks in DC and transient
+- **PR #686**: Validate an ASAP7 complementary inverter in DC and transient (#658)
+- **Issue #662** (closed): SG13G2 PSP: verify the RF-selected non-quasi-static path
+- **PR #688**: SG13G2 PSP: verify the RF-selected non-quasi-static path
+- **Issue #667** (closed): SG13G2 VBIC: verify transit-time charge derivatives and dynamics
+- **PR #685**: test: verify SG13G2 HBT forward storage and dynamics
+- **Issue #661** (closed): SG13G2 PSP: verify quasi-static library devices and a CMOS circuit
+- **PR #684**: Verify the SG13G2 PSP library devices and a CMOS inverter against ngspice (#661)
+- **Issue #668** (closed): SG13G2 passives: verify the R3_CMC and MoM library wrappers
+- **PR #674**: sg13g2: verify the R3_CMC and MoM library wrappers against ngspice
+- **Issue #665** (closed): SG13G2 VBIC: bind the PDK HBT wrappers and verify DC
+- **PR #678**: feat: bind SG13G2 HBT wrappers to the five-terminal VBIC block
+- **Issue #656** (closed): ASAP7: compare all 24 FinFET card/corner combinations across geometry, bias and temperature
+- **PR #681**: Compare all 24 ASAP7 card/corner pairs across geometry, bias and temperature
+- **Issue #660** (closed): SG13G2 PSP: bind real quasi-static MOSFET library cards
+- **PR #676**: SG13G2 PSP: bind real quasi-static MOSFET library cards
+- **Issue #630** (closed): Share the common shell helpers between psp-device and mom-device
+- **PR #670**: Share shell helpers for the PSP and MoM oracle checks
+- **Issue #655** (closed): ASAP7: bind pinned TT/FF/SS FinFET model cards to the generated BSIM-CMG block
+- **PR #675**: Bind pinned ASAP7 FinFET cards to the generated BSIM-CMG block
+- **Issue #669** (closed): SG13G2 MOSVAR: verify the complete varactor library wrapper
+- **PR #677**: Verify the complete SG13G2 varactor against ngspice
+- **Issue #572** (closed): Remove the uncalled Model::mfactor_alias query
+- **PR #664**: Remove the unused Verilog-A multiplier alias lookup
+- **Issue #632** (closed): Share the TranResult-to-Plot conversion across the four transient oracle tests
+- **PR #657**: tests: share the TranResult-to-Plot conversion across the transient oracle tests
+- **Issue #545** (closed): Skip the full transient matrix reload after step halving
+- **PR #672**: transient: rebuild only capacitor companions after step halving
+- **Issue #557** (closed): Share the sparse solve used by linear transient steps and Newton updates
+- **PR #663**: refactor: share sparse LU solves across transient steps
+- **Issue #634** (closed): Store the BSIM4 port oracle substrate resistor branches once
+- **PR #671**: Share substrate resistor branches in the BSIM4 port oracle
+- **Issue #644** (closed): Reuse the checkout-aware repository reader in docs_sources
+- **PR #666**: Reuse the checkout-aware reader in documentation source tests
+- **Issue #636** (closed): Derive the left-looking LU dimension from its row permutation
+- **PR #659**: refactor(solver): derive the LU dimension from the row permutation
+- **Issue #575** (closed): Share the smoke-fixture and matrix helpers across the Verilog-A tests
+- **PR #654**: test: share the smoke-fixture and matrix helpers across the Verilog-A tests
+- **Issue #624** (closed): Share fixture-loading helpers between the BJT and diode oracle tests
+- **PR #653**: tests: share fixture-loading helpers between the BJT and diode oracle suites
+- **Issue #595** (closed): Remove the empty Geometry::UNHELD list and the unheld() query
+- **PR #652**: bsim4: remove the empty Geometry::UNHELD list and unheld() query
+- **Issue #123** (closed): [Epic #16] Phase 2: Newton iteration with device limiting, gmin and source stepping
+- **PR #651**: bsim4: solve DC operating points with the batched evaluator in the Newton loop
+- **Issue #122** (closed): [Epic #16] Phase 2: Struct-of-arrays block evaluator with portable SIMD and a scalar fallback
+- **PR #650**: Evaluate BSIM4 body bias and depletion across SIMD lanes
+- **PR #649**: bsim4: struct-of-arrays block evaluator and the pre-SIMD profile (part of #122)
+- **Issue #647** (closed): Bring ROADMAP.md and the architecture What exists table up to date with main
+- **PR #648**: docs: align the roadmap and architecture with shipped analyses and models
+- **Issue #121** (closed): [Epic #16] Phase 2: Charge and capacitance models, gate and junction currents
+- **PR #646**: bsim4: compare the intrinsic charges of the sky130 RF cells with internal nodes
 - **PR #643**: bsim4: compare the remaining sky130 RF cores and directly wired RF cells at their ports
 
 ### 2026-12-30
