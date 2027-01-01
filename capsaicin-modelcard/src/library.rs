@@ -40,7 +40,7 @@ use crate::ast::{self, Arm, Element, ModelCard, Param, ParamValue, Statement};
 use crate::error::{Error, Location};
 use crate::expr::{Expr, Scope as ExprScope, Value};
 use crate::resolve::{self, BinRule, Instance, ResolvedInstance};
-use crate::wrapper::{self, WrapperDevice};
+use crate::wrapper::{self, WrapperDevice, WrapperDiode};
 
 /// Identifies one scope in a loaded [`Library`]: the library itself, or a
 /// subcircuit definition in it.
@@ -523,6 +523,13 @@ impl Library {
             resolved.push((id, diode));
         }
         resolve::resolve_each(self, instance, &resolved)
+    }
+
+    /// The diodes a subcircuit connects itself, in the order it writes
+    /// them, with the call's parameters bound. Diodes of subcircuits it
+    /// calls are not listed.
+    pub fn resolve_diodes(&self, instance: &Instance) -> Result<Vec<WrapperDiode>, Error> {
+        wrapper::resolve_diodes(self, instance)
     }
 
     /// Resolves a call of a subcircuit that wraps one compiled device: the

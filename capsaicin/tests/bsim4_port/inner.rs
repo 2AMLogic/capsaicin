@@ -1,6 +1,6 @@
 //! The intrinsic charges of the sky130 RF cells with a node inside
 //! ([`cells::INTERNAL_NODES`](super::cells)). Their ports need a circuit solve
-//! (#607); their wrappers need none, because the oracle supplies the bias: a
+//! (#694); their wrappers need none, because the oracle supplies the bias: a
 //! DC deck of the cells gives the voltages at each wrapper's terminals, and the
 //! wrapper called on its own at those voltages gives the charges.
 

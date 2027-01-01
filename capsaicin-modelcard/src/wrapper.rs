@@ -193,3 +193,115 @@ pub(crate) fn resolve_wrapper(lib: &Library, instance: &Instance) -> Result<Wrap
         statistical,
     })
 }
+
+/// One diode a subcircuit connects beside its other elements.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WrapperDiode {
+    /// The `D` element's name in its subcircuit.
+    pub element: String,
+    /// Anode and cathode.
+    pub nodes: [WrapperNode; 2],
+    /// The parameters of the element line, `area` and `pj` among them, as
+    /// written: `.option scale` is not applied. `m` is the effective one: a
+    /// call's `m` on a subcircuit that declares none replaces the line's, as
+    /// in ngspice-47.
+    pub instance_params: BTreeMap<String, f64>,
+    /// The parameters of the model card.
+    pub model_params: BTreeMap<String, f64>,
+}
+
+pub(crate) fn resolve_diodes(
+    lib: &Library,
+    instance: &Instance,
+) -> Result<Vec<WrapperDiode>, Error> {
+    let name = instance.name.to_ascii_lowercase();
+    let id = lib
+        .find_subckt(ScopeId::ROOT, &name)
+        .ok_or_else(|| Error::new(format!("`{name}` is not a subcircuit of this library")))?;
+    let scope = lib.scope(id);
+    // Which arm of an `.if` defines a card or a parameter is not followed.
+    if let Some(location) = &scope.conditional_definition {
+        return Err(Error::new(format!(
+            "subcircuit `{name}` defines a parameter, model or subcircuit inside `.if`, which is not supported"
+        ))
+        .at(location.clone()));
+    }
+    let passed = instance.passed();
+    // A subcircuit that declares `m` reads the call's; one that does not
+    // hands it to its elements.
+    let handed_down = passed
+        .iter()
+        .find(|p| &*p.name == "m" && !scope.params.iter().any(|d| d.name == p.name))
+        .map(|p| p.value.0);
+    if handed_down.is_some_and(|m| !m.is_finite()) {
+        return Err(Error::new(format!("`{name}`: `m` is not finite")).at(scope.location.clone()));
+    }
+    let bindings = Bindings::new(lib).enter(scope, &passed, None)?;
+    let global = Bindings::new(lib);
+    let evaluate =
+        |params: &[Param], bindings: &Bindings<'_>| -> Result<BTreeMap<String, f64>, Error> {
+            params
+                .iter()
+                .map(|param| {
+                    let (value, _) = bindings.eval_pair(&param.value, &param.location)?;
+                    Ok((param.name.to_string(), value))
+                })
+                .collect()
+        };
+    let mut diodes = Vec::new();
+    for element in scope.elements.iter().filter(|e| e.kind() == 'd') {
+        let fail = |message: String| Error::new(message).at(element.location.clone());
+        if !element.guard.is_empty() {
+            return Err(fail(format!("`{}` is inside `.if`", element.name)));
+        }
+        let target = element
+            .target
+            .as_deref()
+            .ok_or_else(|| fail(format!("`{}` names no model", element.name)))?;
+        let key = target.to_ascii_lowercase();
+        let local = scope.models.get(key.as_str());
+        let card = local
+            .or_else(|| lib.root().models.get(key.as_str()))
+            .ok_or_else(|| fail(format!("undefined model `{target}`")))?;
+        if !card.kind.eq_ignore_ascii_case("d") {
+            return Err(fail(format!(
+                "`{}`: `.model {target}` is a `{}` card, not a diode's",
+                element.name, card.kind
+            )));
+        }
+        if let Some((_, at)) = &card.unparsed {
+            return Err(Error::new(format!("unparsed text on `.model {target}`")).at(at.clone()));
+        }
+        let [anode, cathode] = &element.nodes[..] else {
+            return Err(fail(format!("`{}` does not have two nodes", element.name)));
+        };
+        let node = |node: &str| {
+            let node = node.to_ascii_lowercase();
+            if node == "0" || node == "gnd" {
+                WrapperNode::Ground
+            } else if lib.is_wrapper_global_node(id, &node) {
+                WrapperNode::Global(node)
+            } else if let Some(port) = scope
+                .ports
+                .iter()
+                .position(|p| p.eq_ignore_ascii_case(&node))
+            {
+                WrapperNode::Port(port)
+            } else {
+                WrapperNode::Internal(node)
+            }
+        };
+        let card_bindings = if local.is_some() { &bindings } else { &global };
+        let mut instance_params = evaluate(&element.params, &bindings)?;
+        if let Some(m) = handed_down {
+            instance_params.insert("m".to_owned(), m);
+        }
+        diodes.push(WrapperDiode {
+            element: element.name.to_string(),
+            nodes: [node(anode), node(cathode)],
+            instance_params,
+            model_params: evaluate(&card.params, card_bindings)?,
+        });
+    }
+    Ok(diodes)
+}

@@ -84,4 +84,4 @@ pub use resolve::{
     BinRule, Binding, Instance, Resistance, ResolveKind, ResolvedInstance, SeriesResistance,
     SeriesResistor, Sg13Hbt, BIN_EDGE_TOLERANCE,
 };
-pub use wrapper::{WrapperDevice, WrapperNode};
+pub use wrapper::{WrapperDevice, WrapperDiode, WrapperNode};

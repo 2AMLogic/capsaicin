@@ -456,12 +456,8 @@ above run the full comparison with both pinned libraries required.
 
 What the comparison does not cover:
 
-- Pinned sky130 cells whose MOSFETs sit between internal nodes, which need
-  a circuit solve around the device: `aM02W5p00L0p25` of
-  `rf_nfet_01v8_lvt`, `mcM04W5p00L0p15` of `rf_pfet_01v8` and the
-  extracted 20 V cells without a subcircuit. The network of a grid wrapper
-  where its own diodes conduct is left out for the same reason. #607 tracks
-  these cases.
+- `aM02W5p00L0p25` of `rf_nfet_01v8_lvt`, which has no unique operating
+  point ("Cells with internal nodes, solved from their ports").
 - The `special_*` FETs that are BSIM3 cards (`level = 49`).
 - The points the core refuses by name, in the "deferred" and "degenerate"
   rows of the table and in "The source and drain junction diodes", and a
@@ -542,7 +538,7 @@ the increment implements; each line is held to the oracle by
 | The pinned sky130 isolated 20 V n-channel devices, `nfet_20v0_iso` and `nfet_20v0_nvt_iso` | — | yes: `nfet_20v0_iso` at the five corners of the base device and at −40, 27 and 125 °C, and `nfet_20v0_nvt_iso` at the three corners of the native device and at the three temperatures, with no change to the DC core or the reader: the wrapper has a fifth port, `sub`, that reaches a substrate diode alone, and a call names its nodes up to its model | `pinned_sky130_nfet_20v0_iso.sp` and `pinned_sky130_nfet_20v0_nvt_iso.sp` hold the nine quantities of 23 instances each at `1e-3`, with the `docs/models.md` floors, and their `_<corner>`, `_tt_cold` and `_tt_hot` copies repeat them: 12 decks, 2,484 values, 2,213 above the floors within `9e-6`, each family at its largest on a `gmbs` at 125 °C. They need `CAPSAICIN_PDK_SKY130` and are skipped without it (below) |
 | The pinned sky130 cell `rf_nfet_20v0_nvt_withptap` | — | yes at the three corners of the native device and at −40, 27 and 125 °C, with no change to the DC core or the reader: two calls of `nfet_20v0_nvt`, `x0` and `x1`, with every terminal at a port of the cell, each behind its own drift resistor | `pinned_sky130_rf_nfet_20v0_nvt_withptap.sp` holds the nine quantities of both MOSFETs of 23 instances at `1e-3`, with the `docs/models.md` floors, and its `_fs`, `_sf`, `_tt_cold` and `_tt_hot` copies repeat them: 5 decks, 2,070 values, 1,860 above the floors within `1.5e-5`, at 125 °C on a `gmbs` in reverse operation. It needs `CAPSAICIN_PDK_SKY130` and is skipped without it (below) |
 | The pinned sky130 reverse-isolated 20 V n-channel device `nfet_20v0_reverse_iso` | — | yes at the `tt`, `fs`, `sf`, `leak` and `wafer` corners and at −40, 27 and 125 °C: the isolated wrapper with the card of an earlier device, whose negative `prwg` the check sets to zero at the geometry of every call, whose `rdswmin` the temperature takes below zero away from its `tnom`, and whose impact ionisation lifts the intrinsic body by volts; the comparison confirms the parameter check for a library deck, the core clamps the resistance where the check is confirmed, brackets the root of the body equation and steps back from the trial biases its guards refuse | `pinned_sky130_nfet_20v0_reverse_iso.sp` holds the nine quantities of the 23 instances of the isolated device at `1e-3`, with the `docs/models.md` floors; its `_fs`, `_sf`, `_leak` and `_wafer` copies hold them at the other corners and its `_tt_cold` and `_tt_hot` copies at −40 °C and 125 °C: 1,449 values, 1,308 above the floors within `2.0e-5`, at 125 °C in reverse operation, where the wrapper's diodes conduct. They need `CAPSAICIN_PDK_SKY130` and are skipped without it (below) |
-| The other pinned sky130 devices | — | not held: `aM02W5p00L0p25` of `rf_nfet_01v8_lvt`, which declares no port but the gate and connects its pair between two internal nodes; `mcM04W5p00L0p15` of `rf_pfet_01v8`, which connects the bulk of its wrappers to a node of its own; and the extracted 20 V cells without a subcircuit, whose MOSFETs sit between internal nodes ("The pinned sky130 20 V devices"). The four other special devices the entry point loads (`special_nfet_pass`, `special_nfet_latch`, `special_pfet_pass` and `special_nfet_pass_flash`) are BSIM3 cards, `level = 49` and `version = 3.2`, outside this model | — |
+| The other pinned sky130 devices | — | `mcM04W5p00L0p15` of `rf_pfet_01v8` and the extracted 20 V cells without a subcircuit are held at operating points solved from their nets ("Cells with internal nodes, solved from their ports"). Out of scope: `aM02W5p00L0p25` of `rf_nfet_01v8_lvt`, which has no unique operating point (same section). The four other special devices the entry point loads (`special_nfet_pass`, `special_nfet_latch`, `special_pfet_pass` and `special_nfet_pass_flash`) are BSIM3 cards, `level = 49` and `version = 3.2`, outside this model | — |
 | Gate-induced drain and source leakage (GIDL/GISL): `agidl` to `egidl` and `agisl` to `egisl` with their `l`, `w` and `p` terms, on both releases and polarities, with terminal resistances and the substrate networks | 6 | yes, as the oracle forms it ("Gate-induced drain and source leakage" below) | `gate_leakage.sp` and its −40 °C and 125 °C copies (180 instances each) at `2e-4`; `leakage/gate_induced_leakage.sp` (40 instances) at `2e-4`; `pinned_leakage_sky130.sp` and `pinned_leakage_gf180mcu.sp` and their 125 °C copies at `1e-3` |
 | Source and drain junction currents and conductances: `diomod` 0, 1 and 2, the bottom, isolation-sidewall and gate-edge diodes, `permod` 0 and 1, breakdown, current limiting and trap-assisted tunnelling, solved with the terminal resistances and the substrate network | 10.1, 11, 12.5 | yes, as the oracle forms them (below, "The source and drain junction diodes") | `junction_diodes`, `junction_geometry`, `junction_tunneling` and `junction_resistances`, each on the 4.5 and `_46` lines at 27, 125 (`_temperature`) and −40 °C (`_cold`), at `2e-4`; the `junction_probes/` decks at `2e-4`; the `pinned_*_junctions` decks at `1e-3`. Floors `1e-13 A` and `1e-13 S`. Reproduce: `CAPSAICIN_BSIM4_DECK=junction cargo test -p capsaicin --test bsim4_oracle` |
 | Gate resistance of `rgatemod = 3` | 8.1 | yes, small signal only (`Dc::gate_network`); it carries no direct current, so the DC evaluation leaves the intrinsic gate at the terminal. The circuit block of #122 has to stamp it | "The RF wrappers at their ports" |
@@ -946,7 +942,7 @@ The catalogue tables below give the intrinsic and port inventories. Not
 covered:
 
 - The port matrices of the sky130 RF cells with a node inside, which need a
-  circuit solve ([#607](https://github.com/2AMLogic/capsaicin/issues/607)),
+  circuit solve ([#694](https://github.com/2AMLogic/capsaicin/issues/694)),
   and the three of those cells the oracle refuses.
   [RF coverage inventory](#the-rf-wrappers-at-their-ports)
 - `capmod` 0 and 1 are refused. Values outside 0 to 2 reset to 2 on both
@@ -1023,9 +1019,10 @@ the fixed-geometry sky130 20 V wrappers. Their MOSFETs
 take the dimensions set inside the wrappers, including the 4.62
 `pfet_20v0`. It includes the `nfet_20v0_nvt` at drain 20 V, gate 0 V,
 body −20 V, and the `pfet_20v0` points whose internal drain diode conducts.
-A circuit solve from the ports alone for these wrappers is tracked in
-[#607](https://github.com/2AMLogic/capsaicin/issues/607); the 16 V and 20 V
-port comparisons below start from the oracle's voltages instead. The intrinsic
+The DC solve of the 20 V wrappers from their ports where their diodes
+conduct is in "Cells with internal nodes, solved from their ports"; the 16 V
+and 20 V port-capacitance comparisons below start from the oracle's
+voltages. The intrinsic
 results use the internal biases ngspice obtained at those same points.
 The following section counts the catalogue port comparisons separately.
 The conducting, geometry and resistive suites also exercise selected
@@ -1070,7 +1067,7 @@ source exchange places.
 | Total | 137 | 80,145 | 1,266,497 | 15,823 |
 
 Every requested tuple has a comparison. None is an oracle refusal, and none
-takes the #607 deferral: the 16 V and 20 V wrappers are solved from the
+is deferred: the 16 V and 20 V wrappers are solved from the
 oracle's voltages, as their sections below describe. The sky130 RF FETs are
 not catalogue devices; "The RF wrappers at their ports", below, covers their
 cores, with the `rgatemod = 3` gate network, and the cells built of them.
@@ -1417,9 +1414,8 @@ the test `a_pinned_sky130_rf_cell`.
 oracle refuses three of them, so they have no comparison of any kind. The
 other nineteen have their intrinsic charges and capacitances compared, and
 their port comparison is deferred to
-[#607](https://github.com/2AMLogic/capsaicin/issues/607)
-([handoff](https://github.com/2AMLogic/capsaicin/issues/607#issuecomment-8236014065)):
-it needs the cell's internal circuit solved.
+[#694](https://github.com/2AMLogic/capsaicin/issues/694): it needs
+an AC analysis around the cell's solved internal circuit.
 
 | Refused by ngspice-47 | Message | Why |
 |---|---|---|
@@ -1428,7 +1424,7 @@ it needs the cell's internal circuit solved.
 `update_rf_cells.py` instantiates each alone, requires the message and writes
 [`rf_sky130_inner.refused`](../capsaicin/tests/bsim4_decks/charge_ac/rf_sky130_inner.refused).
 
-| Compared intrinsically, port comparison deferred (#607) | Cells | Node inside | Deck pair |
+| Compared intrinsically, port comparison deferred (#694) | Cells | Node inside | Deck pair |
 |---|---:|---|---|
 | the `aF` cells the library loads: 7 of `rf_nfet_01v8_lvt`, 5 of `rf_pfet_01v8`, 3 of `rf_pfet_01v8_mvt` | 15 | resistors and capacitors around one wrapper | `rf_sky130_inner_af*` |
 | `rf_nfet_01v8_lvt_aM02W5p00L0p25` | 1 | only the gate is a port | `rf_sky130_inner*` |
@@ -4618,23 +4614,88 @@ the two instances in reverse operation, where the wrapper's diodes
 conduct; the other six decks agree within `3.1e-7`. They need
 `CAPSAICIN_PDK_SKY130` and are skipped without it.
 
-Not held:
+### Cells with internal nodes, solved from their ports (ngspice-47, 2027-01-01)
 
-- The extracted cells without a subcircuit (`rf_nfet_20v0_withptap`,
-  `esd_rf_nfet_20v0_hbm` and the like), whose MOSFETs sit between
-  internal nodes.
-- On the default grid ("The default grid at the catalogue's geometry"):
-  the network of the wrapper of `pfet_20v0` beyond a body bias of half
-  the supply, where the internal drain diode `dnw2` conducts past its
-  breakdown of 31 V and lowers the drain of the MOSFET by up to 8.8 V
-  at `Vbs = +20 V`, and of `nfet_20v0_nvt` at `Vds = 20 V`, `Vgs = 0 V`,
-  `Vbs = -20 V`, where `dndrain2` does the same at the 40 V from the
-  drain port to the body port, which lowers the drain of the MOSFET by
-  0.13 V. Both are located and neither is a DC equation. The MOSFET of
-  the p-channel device is held there at the oracle's own drain node
-  (`pinned_sky130_pfet_20v0_grid_body.sp`), the deck of the native
-  device holds 155 instances at the full body bias and leaves the one
-  out.
+`capsaicin/tests/bsim4_cell_oracle.rs` writes each wrapper call as the
+circuit the PDK writes and lets the Newton iteration solve it: the MOSFET
+(`MosfetBlock`), the wrapper's diodes (`DiodeBlock`, with their cards and
+areas from `Library::resolve_diodes`) and its drift resistor, whose value
+reads the node voltages and is a block of the test's own. No voltage or
+current of the oracle goes into the solve. The decks and references are in
+`capsaicin/tests/bsim4_cell_decks/`, written by `update_cells.py` there,
+all at the `tt` corner and 27 °C unless said otherwise.
+
+**The extracted cells.** These are all the files of the pinned library that
+hold a MOSFET and declare no `.subckt`, as the test re-enumerates them.
+Each has two calls of one wrapper on nets of the layout, which the decks
+drive with sources:
+
+| Cell | Wrapper | Nets driven |
+|---|---|---|
+| `esd_rf_nfet_20v0_hbm_21vW60p00`, `…_32vW60p00` | `nfet_20v0` | drain; gate, source and bulk are one net |
+| `esd_rf_nfet_20v0_iec_21vW60p00`, `…_32vW60p00` | `nfet_20v0` | as above |
+| `rf_nfet_20v0_aup`, `rf_nfet_20v0_withptap`, `rf_nfet_20v0_withptap_iso`, `rf_nfet_20v0_noptap_iso` | `nfet_20v0` | drain, gate, two sources, bulk |
+| `rf_nfet_20v0_nvt_withptap_iso`, `rf_nfet_20v0_nvt_noptap_iso` | `nfet_20v0_nvt` | drain, gate, two sources, bulk |
+| `rf_pfet_20v0_withptap` | `pfet_20v0` | drain, gate, two sources, bulk |
+
+The points cover the linear and saturated regions, a drain of 20 V, the off
+state, a reverse body bias, unequal sources, reverse operation and a drain
+below the bulk, where the drain diodes conduct forward. The clamps of the
+`esd_` cells have their gate tied to the source and take six drain and bulk
+points.
+
+**`mcM04W5p00L0p15` of `rf_pfet_01v8`.** Its bulk node `w_n10_0#` is set by
+the leakage of the junctions and of the devices on it, and solved at six
+points. In the off state those currents are picoamperes, and the oracle at
+`reltol = 1e-9` reports convergence with the node as far as 70 mV from
+where they balance: pinning the node with a source, its answer at
+`Vd = −1.8 V` and the gate at 0 V needs 53 pA, and the answer at
+`reltol = 1e-6`, `−0.189884 V`, needs `5e-18 A`. Capsaicin gives the
+latter, and the deck's reference is taken at `reltol = 1e-6`. The test
+solves every deck at `reltol = 1e-6`, `vntol = 1e-9 V` and
+`abstol = 1e-14 A`; at `reltol = 1e-9` and `vntol = 1e-12 V` capsaicin's
+iteration reaches its limit on this cell.
+
+**The wrappers whose diodes conduct.** Every instance that carries a
+`* drain node:` line in a `pfet_20v0` deck of `bsim4_decks` (11 decks, 102
+instances) is also solved from its ports: the solved drain is held to that
+node within `1e-4` relative and 1 µV, and the nine quantities at `1e-3`.
+That is 102 drain voltages and 855 DC quantities: seven of the instances
+are in charge decks and contribute only a drain comparison here.
+Those references were solved at the oracle's default `reltol = 1e-3`; on
+the two points checked at `1e-9` the oracle gives capsaicin's drain node to
+the digits printed. `pfet_20v0_grid_breakdown.sp` holds four points at
+the tight tolerances. At two, the wrapper's diodes `dnw1` and `dnw2` both
+conduct past breakdown (`dnw2` 8.3 mA and 1.3 mA); at
+`(Vd, Vg, Vb) = (−20, −10, 12) V` only `dnw1` does (81 mA, `dnw2` 26 pA);
+and `(−5, −10, 20) V` is a control, both at picoamperes. `nfet_20v0_nvt` at `Vds = 20 V`,
+`Vgs = 0 V`, `Vbs = −20 V`, which every grid deck of the device leaves out
+because `dndrain2` conducts, is held at all five of their corners and
+temperatures by the `nfet_20v0_nvt_grid_breakdown*.sp` decks.
+
+**The tolerances and the result.** Node voltages pass at `1e-6` relative
+and 1 µV, source currents at `1e-5` and 10 pA, and the nine quantities of
+each MOSFET at `1e-3` with the `docs/models.md` floors. Over the 2,291
+observables of the cell decks the quantities agree within `1.8e-6`, and the
+nodes and currents use at most 23% and 11% of their bounds. On the grid
+instances the quantities agree within `7.0e-4`.
+
+**Out of scope: `aM02W5p00L0p25` of `rf_nfet_01v8_lvt`.** Its only port is
+the gate. The two other nodes and the bulk have junctions to one another
+and no direct-current way to ground or to a source, so any common potential
+of the three balances the circuit: there is no operating point to compare,
+in either simulator. The oracle leaves them at its starting point, near
+zero. The test holds the bulk at −0.3, 0 and 0.3 V and finds each solves
+with no current from the source that holds it. The intrinsic charges and
+capacitances of its wrappers are compared at the oracle's own biases ("The
+RF wrappers at their ports").
+
+To run the comparison:
+
+```sh
+eval "$(cargo run -q -p capsaicin-corpus -- env)"
+CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test --release -p capsaicin --test bsim4_cell_oracle
+```
 
 ### Other pinned sky130 devices (ngspice-47, 2026-12-17)
 
@@ -5437,12 +5498,13 @@ What the oracle settled, recorded here and held by the decks:
   the one with the resistors. Those twelve names (seven of
   `rf_nfet_01v8_lvt`, five of `rf_pfet_01v8`) and the one of
   `rf_pfet_01v8_mvt` are held by the decks above.
-- **What stays out.** `aM02W5p00L0p25` of `rf_nfet_01v8_lvt` declares
-  `GATE` as its only port and connects its pair between two internal
-  nodes, and `mcM04W5p00L0p15` of `rf_pfet_01v8` connects the bulk of its
-  four wrappers to a node of its own, `w_n10_0#`, under a fourth port,
-  `Bulk`, that nothing meets. The `cM` cores and the other `mcM04` cell
-  are held below.
+- **The two cells with a node inside.** `aM02W5p00L0p25` of
+  `rf_nfet_01v8_lvt` declares `GATE` as its only port and has no unique
+  operating point. `mcM04W5p00L0p15` of `rf_pfet_01v8` connects the bulk of
+  its four wrappers to a node of its own, `w_n10_0#`, under a fourth port,
+  `Bulk`, that nothing meets, and is held with the node solved ("Cells with
+  internal nodes, solved from their ports"). The `cM` cores and the other
+  `mcM04` cell are held below.
 
 The model-card reader gained `Library::resolve_each`, which returns every
 MOSFET below an instance in the order the subcircuits write them

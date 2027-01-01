@@ -8,6 +8,10 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- `capsaicin-modelcard`'s `Library::resolve_diodes` returns the diodes a
+  wrapper subcircuit connects, with their nodes, cards and geometry. With it,
+  the sky130 cells with internal nodes and the 20 V wrappers whose diodes
+  conduct are solved from their ports and match ngspice-47 (#607).
 - `capsaicin::bsim4::MosfetBlock` carries the intrinsic, overlap and
   junction charges of BSIM4, so AC and transient analyses run on circuits
   with MOSFETs. An inverter, a ring oscillator and a two-stage op-amp on

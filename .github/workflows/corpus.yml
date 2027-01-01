@@ -41,6 +41,8 @@ on:
       - device-oracle/**
       - capsaicin/src/bsim4/**
       - capsaicin/tests/bsim4_oracle.rs
+      - capsaicin/tests/bsim4_cell_oracle.rs
+      - capsaicin/tests/bsim4_cell_decks/**
       - capsaicin/tests/bsim4_port/**
       - capsaicin/tests/bsim4_decks/**
       - capsaicin/src/diode/**
@@ -74,6 +76,8 @@ on:
       - device-oracle/**
       - capsaicin/src/bsim4/**
       - capsaicin/tests/bsim4_oracle.rs
+      - capsaicin/tests/bsim4_cell_oracle.rs
+      - capsaicin/tests/bsim4_cell_decks/**
       - capsaicin/tests/bsim4_port/**
       - capsaicin/tests/bsim4_decks/**
       - capsaicin/src/diode/**
@@ -173,6 +177,7 @@ jobs:
         run: |
           eval "$(cargo run -q -p capsaicin-corpus -- env --home "$CAPSAICIN_CORPUS_HOME")"
           CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test -p capsaicin --test bsim4_oracle
+          CAPSAICIN_BSIM4_REQUIRE_PDK=1 cargo test -p capsaicin --test bsim4_cell_oracle
 
       # The pdk_* decks of the diode harness read one card of each of
       # sky130, gf180mcu and SG13G2 through the same variables.

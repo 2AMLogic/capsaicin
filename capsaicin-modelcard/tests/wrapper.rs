@@ -57,6 +57,35 @@ fn binds_the_nodes_and_the_parameters_of_the_line_and_the_card() {
 }
 
 #[test]
+fn lists_the_diodes_of_a_subcircuit_with_the_calls_parameters() {
+    let lib = library(
+        "diodes",
+        "* a wrapper with diodes
+.subckt cell d s b area=8
+rdrift d d1 10
+D1 b d1 dcard area='area/2' m=2
+d2 b 0 dcard
+.model dcard d level=3 js='1e-3*2'
+.ends
+",
+    );
+    let diodes = lib
+        .resolve_diodes(&Instance::subckt("cell").with("area", 10.0))
+        .unwrap();
+    assert_eq!(diodes.len(), 2);
+    assert_eq!(diodes[0].element, "d1");
+    assert_eq!(
+        diodes[0].nodes,
+        [WrapperNode::Port(2), WrapperNode::Internal("d1".into())]
+    );
+    assert_eq!(diodes[0].instance_params["area"], 5.0);
+    assert_eq!(diodes[0].instance_params["m"], 2.0);
+    assert_eq!(diodes[0].model_params["js"], 2e-3);
+    assert_eq!(diodes[1].nodes, [WrapperNode::Port(2), WrapperNode::Ground]);
+    assert!(lib.resolve_diodes(&Instance::subckt("none")).is_err());
+}
+
+#[test]
 fn ground_and_global_nodes_take_precedence_over_formal_ports() {
     let lib = library(
         "global-ports",
@@ -295,4 +324,50 @@ fn refuses_function_definitions_visible_to_the_wrapper() {
         let error = resolve(&lib, Instance::subckt("d"));
         assert!(error.contains("`.func`"), "{name}: {error}");
     }
+}
+
+#[test]
+fn a_calls_multiplier_reaches_the_diodes_as_ngspice_passes_it() {
+    // The `m` ngspice-47 reports for each of these under a call with `m = 4`.
+    let cases = [
+        ("undeclared", "", "", "", 4.0),
+        ("undeclared-written", "", "", "m=2", 4.0),
+        ("declared", "m=1", "", "", 1.0),
+        ("declared-written", "m=1", "", "m=2", 2.0),
+        ("declared-read", "m=1", "", "m={m}", 4.0),
+        ("declared-in-body", "", ".param m=1\n", "", 1.0),
+    ];
+    for (name, header, body, line, want) in cases {
+        let lib = library(
+            &format!("m-{name}"),
+            &format!("*\n.subckt cell a k {header}\n{body}d1 a k md {line}\n.ends\n.model md d\n"),
+        );
+        let call = Instance::subckt("cell").with("m", 4.0);
+        let diodes = lib.resolve_diodes(&call).unwrap();
+        let m = diodes[0].instance_params.get("m").copied().unwrap_or(1.0);
+        assert_eq!(m, want, "{name}");
+    }
+}
+
+#[test]
+fn refuses_a_diode_it_cannot_resolve_faithfully() {
+    let conditional = library(
+        "diode-if",
+        "*\n.subckt cell a k choose=1\n.if (choose)\n.model md d is=1e-8\n.else\n\
+         .model md d is=1e-14\n.endif\nd1 a k md\n.ends\n",
+    );
+    let call = Instance::subckt("cell").with("choose", 0.0);
+    let error = conditional.resolve_diodes(&call).unwrap_err().to_string();
+    assert!(error.contains("inside `.if`"), "{error}");
+
+    let wrong = library(
+        "diode-kind",
+        "*\n.subckt cell a k\nd1 a k md\n.ends\n.model md nmos\n",
+    );
+    let error = wrong.resolve_diodes(&Instance::subckt("cell")).unwrap_err();
+    let error = error.to_string();
+    assert!(
+        error.contains("`d1`") && error.contains("`nmos`"),
+        "{error}"
+    );
 }
