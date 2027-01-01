@@ -1485,6 +1485,22 @@ deck. That is the **stated bias** of the comparison, chosen by the oracle's
 node stays free. The matrices of the three cells with more than one port
 depend on that bias, and the check is of the capacitances at it.
 
+*The bias each comparison uses.* The AC decks also print the operating point
+of every copy: the four terminal voltages of each wrapper and the intrinsic
+`vds`, `vgs` and `vbs` of its MOSFET, the same seven observables as the DC
+deck. The comparison is built from the DC deck's, so the test holds the seven
+the calculation reads to the copy's own saved point within `1e-6 V`, and the
+intrinsic bias each wrapper's network solves for to that copy's saved `vds`,
+`vgs` and `vbs` within `1e-5 V` — a band that allows the `1e-6` relative one
+the standalone comparison already leaves between the solved and the printed
+bias. Every copy is held, the undriven one included, so a cell with a single
+port is covered too. On the cells whose ports carry current the two runs agree
+to `3.4e-11 V` at the terminals and to `1.8e-7 V` on the `vbs` of a pinned
+node. Comparing the copies of a point with each other instead would see
+nothing of an error shared by all of them, and the test therefore requires
+that a 1 mV drift added to the recorded `vb`, and to the recorded `vbs`, of
+*every* copy fails for every cell with more than one port.
+
 *The gate-only cell.* The one port of `aM02W5p00L0p25` is its gate. With the
 other nodes free, current entering the gate has no way back out, so the port
 matrix is zero whatever voltage those nodes rest at: the DC bias does not
@@ -1492,7 +1508,11 @@ affect the port response, although it does set the wrappers' own
 capacitances. The oracle gives `C` below `1e-25 F` at both points. The test
 moves the other three terminals by −0.3, 0 and 0.3 V, which moves the
 wrapper's `cgg` by more than 1 %, and finds the port below `1e-18 F` each
-time.
+time. It also builds the cell at the operating point the AC run saved, which
+is 4.2 mV and 5.6 mV from `op`'s in `vgs` because nothing biases the nodes
+below the gate, and finds the port below that floor there as well. This cell
+is the one the bias check above leaves out: its port result is
+bias-independent, and that is what is held here.
 
 *Results.* 1,607 of the 1,650 entries match raw AC. The other 43 pass the
 checks of "The reference of an excepted entry" on the reduced matrices, with

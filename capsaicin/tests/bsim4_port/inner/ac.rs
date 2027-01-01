@@ -60,6 +60,24 @@ const EXCEPTIONS: [(&str, usize, &str); 43] = [
     ("rf_sky130_inner_af", 29, "gg_b_hf"),
 ];
 
+/// How far a bias a comparison is built from may sit from the operating point
+/// the AC run saved for the copy compared, in volts. The AC decks pin every
+/// node the cell does not bias at the DC deck's voltage, so on the cells whose
+/// ports carry current the two runs agree to `3.4e-11 V` at the terminals and
+/// `1.8e-7 V` on the `vbs` of a pinned node.
+const OPERATING_POINT_TOLERANCE: f64 = 1e-6;
+
+/// The same for the intrinsic bias a wrapper's model is evaluated at, which
+/// its network solves for: `intrinsic_oracle` and the standalone deck hold
+/// that solve to the oracle's printed bias within `1e-6` relative, and this
+/// allows that band on top of the difference above.
+const SOLVED_BIAS_TOLERANCE: f64 = 1e-5;
+
+/// The drift the regression check adds to one recorded bias of every copy: an
+/// error shared by all the excitations of a cell, which a comparison between
+/// its copies cannot see.
+const SHARED_DRIFT: f64 = 1e-3;
+
 /// What `compare_group` has read of a deck pair.
 pub(super) struct Group<'a> {
     pub name: &'a str,
@@ -297,6 +315,24 @@ fn value(text: &str, local: &HashMap<String, f64>, library: &Library, what: &str
         .unwrap_or_else(|e| panic!("{what}: {text}: {e}"))
 }
 
+/// The terminal voltages against the source and the intrinsic biases of one
+/// copy of the AC run, in the physical frame: the observables of
+/// [`Group::biases`], read from the deck that is compared instead of the DC
+/// deck, with `drift` added to the recorded value it names.
+fn saved_biases(
+    reference: &dyn Fn(&str, &str) -> f64,
+    copy: &str,
+    sign: f64,
+    drift: (&str, f64),
+) -> [[f64; 3]; 2] {
+    let at = |kind: &str| reference(copy, kind) + if kind == drift.0 { drift.1 } else { 0.0 };
+    let source = at("vs");
+    [
+        ["vd", "vg", "vb"].map(|k| ten_digits(at(k) - source)),
+        ["vds", "vgs", "vbs"].map(|k| sign * at(k)),
+    ]
+}
+
 impl Group<'_> {
     /// The AC deck: the DC deck's cells, one copy for each driven port.
     fn deck(&self, af: bool) -> Vec<String> {
@@ -437,52 +473,156 @@ impl Group<'_> {
         ]
     }
 
+    /// A copy of every wrapper of the group, each at the terminal voltages
+    /// and intrinsic bias `at` gives it, keeping the oracle's values in
+    /// `parts`.
+    fn parts_at(&self, parts: &[Part], at: &dyn Fn(usize, &Inside) -> [[f64; 3]; 2]) -> Vec<Part> {
+        self.uses
+            .iter()
+            .zip(parts)
+            .enumerate()
+            .map(|(w, (&(wrapper, number), part))| {
+                let [bias, internal] = at(w, wrapper);
+                let fet = self.resolved(number);
+                let network = self.network(&fet, &wrapper.subckt, bias, internal);
+                let [vds, vgs, vbs] = network.biases();
+                let candidate = network
+                    .intrinsic
+                    .terminal_charges(&network.inst, vds, vgs, vbs)
+                    .unwrap()
+                    .capacitance;
+                let fet = FetOracle {
+                    candidate,
+                    ..part.fet
+                };
+                Part { network, fet }
+            })
+            .collect()
+    }
+
+    /// Every bias a comparison of this group is built from, against the
+    /// operating point the AC run saved for the copy compared, with `drift`
+    /// added to the recorded value it names. Each disagreement is one line,
+    /// with the point it belongs to.
+    ///
+    /// The bias comes from the DC deck, a different run from the AC one; the
+    /// two agree only because the AC decks pin every node the cell does not
+    /// bias. Holding each copy to its own saved point, rather than the copies
+    /// of a point to each other, is what catches an error shared by all the
+    /// excitations of a cell, and what holds a cell with a single port.
+    fn operating_point_misses(
+        &self,
+        assemblies: &[(String, Assembly)],
+        parts: &[Part],
+        reference: &dyn Fn(&str, &str) -> f64,
+        drift: (&str, f64),
+    ) -> Vec<(usize, String)> {
+        let mut misses = Vec::new();
+        for (n, (cell, assembly)) in assemblies.iter().enumerate() {
+            let n = n + 1;
+            // The gate-only cell's port response does not depend on its bias,
+            // and the AC run rests its free nodes elsewhere than `op` does:
+            // `hold_gate_only_cell` holds that cell instead.
+            if assembly.ports == 1 {
+                continue;
+            }
+            for j in 0..assembly.ports {
+                for (k, &(_, w)) in assembly.wrappers.iter().enumerate() {
+                    let wrapper = self.uses[w].0;
+                    let copy = format!("x{n}_{j}_{k}");
+                    let device = format!("x{}", wrapper.label);
+                    assert_eq!(device, format!("x{n}_{k}"), "{}: {copy}", self.name);
+                    let at = |kind: &str| {
+                        reference(&copy, kind) + if kind == drift.0 { drift.1 } else { 0.0 }
+                    };
+                    let mut miss = |what: String, used: f64, want: f64, tolerance: f64| {
+                        if (used - want).abs() > tolerance {
+                            misses.push((
+                                n,
+                                format!(
+                                    "{copy} {what} ({cell}): {want:.9e} in the AC run, \
+                                     {used:.9e} used, over {tolerance:.0e} V"
+                                ),
+                            ));
+                        }
+                    };
+                    // The operating point the wrapper's network is built
+                    // from: `Group::biases` reads these seven and no other.
+                    for kind in ["vd", "vg", "vs", "vb", "vds", "vgs", "vbs"] {
+                        let used = (self.dc)(&device, kind);
+                        miss(kind.to_string(), used, at(kind), OPERATING_POINT_TOLERANCE);
+                    }
+                    // The intrinsic bias its model is evaluated at, which the
+                    // network solves for from those voltages.
+                    let solved = parts[w].network.biases();
+                    for (kind, used) in ["vds", "vgs", "vbs"].into_iter().zip(solved) {
+                        let what = format!("{kind} the network solves for");
+                        miss(what, used, wrapper.sign * at(kind), SOLVED_BIAS_TOLERANCE);
+                    }
+                }
+            }
+        }
+        misses
+    }
+
     /// A cell whose only port is a gate: with the other nodes free, no
     /// current can enter the port and return, so the port shows nothing
     /// wherever those nodes rest, although each wrapper's own capacitance
-    /// moves with them.
-    fn hold_gate_only_cell(&self, assemblies: &[(String, Assembly)], parts: &[Part]) {
-        for (cell, assembly) in assemblies.iter().filter(|(_, a)| a.ports == 1) {
+    /// moves with them. Its port result is therefore bias-independent, and
+    /// `operating_point_misses` leaves it out: the AC run rests its free
+    /// nodes elsewhere than `op` does. It is held here at `op`'s bias, at the
+    /// one the AC run saved and 0.3 V to each side of `op`'s.
+    fn hold_gate_only_cell(
+        &self,
+        assemblies: &[(String, Assembly)],
+        parts: &[Part],
+        reference: &dyn Fn(&str, &str) -> f64,
+    ) {
+        for (n, (cell, assembly)) in assemblies.iter().enumerate() {
+            if assembly.ports != 1 {
+                continue;
+            }
+            let n = n + 1;
             let (_, first) = assembly.wrappers[0];
             let mut gate = Vec::new();
             for shift in [-0.3, 0.0, 0.3] {
                 // The other three terminals of every wrapper `shift` higher.
-                let shifted: Vec<Part> = self
-                    .uses
-                    .iter()
-                    .zip(parts)
-                    .map(|(&(wrapper, number), part)| {
-                        let [mut bias, mut internal] = self.biases(wrapper);
-                        bias[1] -= wrapper.sign * shift;
-                        internal[1] -= wrapper.sign * shift;
-                        let fet = self.resolved(number);
-                        let network = self.network(&fet, &wrapper.subckt, bias, internal);
-                        let [vds, vgs, vbs] = network.biases();
-                        let candidate = network
-                            .intrinsic
-                            .terminal_charges(&network.inst, vds, vgs, vbs)
-                            .unwrap()
-                            .capacitance;
-                        let fet = FetOracle {
-                            candidate,
-                            ..part.fet
-                        };
-                        Part { network, fet }
-                    })
-                    .collect();
+                let shifted = self.parts_at(parts, &|_: usize, wrapper: &Inside| {
+                    let [mut bias, mut internal] = self.biases(wrapper);
+                    bias[1] -= wrapper.sign * shift;
+                    internal[1] -= wrapper.sign * shift;
+                    [bias, internal]
+                });
                 gate.push(shifted[first].fet.candidate[G][G]);
-                let port = assembly.responses(&shifted, &|p| p.fet.candidate, true);
-                for which in [1, 3] {
-                    assert!(
-                        port[which][0][0].abs() <= CAPACITANCE_FLOOR,
-                        "{cell} shifted {shift}: {:e} F",
-                        port[which][0][0]
-                    );
-                }
+                self.hold_no_port_response(cell, assembly, &shifted, &format!("shifted {shift}"));
             }
             assert!(
                 error(gate[0], gate[2], CAPACITANCE_FLOOR) > 0.01,
                 "{cell}: the shift leaves the wrapper's Cgg at {gate:?}"
+            );
+            // The operating point the AC run itself rests the cell at, which
+            // is not `op`'s: nothing in the cell biases the nodes below the
+            // gate.
+            let saved = self.parts_at(parts, &|w: usize, wrapper: &Inside| match assembly
+                .wrappers
+                .iter()
+                .position(|&(_, used)| used == w)
+            {
+                Some(k) => saved_biases(reference, &format!("x{n}_0_{k}"), wrapper.sign, ("", 0.0)),
+                None => self.biases(wrapper),
+            });
+            self.hold_no_port_response(cell, assembly, &saved, "at the AC run's operating point");
+        }
+    }
+
+    /// The one port of a cell shows no capacitance at either frequency.
+    fn hold_no_port_response(&self, cell: &str, assembly: &Assembly, parts: &[Part], what: &str) {
+        let port = assembly.responses(parts, &|p| p.fet.candidate, true);
+        for which in [1, 3] {
+            assert!(
+                port[which][0][0].abs() <= CAPACITANCE_FLOOR,
+                "{cell} {what}: {:e} F",
+                port[which][0][0]
             );
         }
     }
@@ -537,21 +677,37 @@ impl Group<'_> {
         }
         assert_keys(&name, &rows, keys);
 
-        // The copies of a point differ only in their excitation.
-        for (n, (_, assembly)) in assemblies.iter().enumerate() {
-            let n = n + 1;
-            for j in 1..assembly.ports {
-                for k in 0..assembly.wrappers.len() {
-                    for kind in ["vd", "vg", "vs", "vb", "vds", "vgs", "vbs"] {
-                        let got = reference(&format!("x{n}_{j}_{k}"), kind);
-                        let want = reference(&format!("x{n}_0_{k}"), kind);
-                        assert!(
-                            (got - want).abs() <= 1e-6,
-                            "{name}: x{n}_{j}_{k} {kind}: {got:e}, driven on port 0 {want:e}"
-                        );
-                    }
-                }
-            }
+        // Every bias the comparison is built from is the one the AC run
+        // itself rests that copy at, excitation zero included.
+        let missed = self.operating_point_misses(&assemblies, &parts, &reference, ("", 0.0));
+        assert!(
+            missed.is_empty(),
+            "{name}: {} biases are not the AC run's operating point:\n{}",
+            missed.len(),
+            missed
+                .iter()
+                .map(|(_, line)| line.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        // A drift shared by every excitation of a cell, which a comparison
+        // between its copies cannot see, fails for every multiport cell.
+        let multiport: BTreeSet<usize> = assemblies
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, assembly))| assembly.ports > 1)
+            .map(|(n, _)| n + 1)
+            .collect();
+        for kind in ["vb", "vbs"] {
+            let caught: BTreeSet<usize> = self
+                .operating_point_misses(&assemblies, &parts, &reference, (kind, SHARED_DRIFT))
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect();
+            assert_eq!(
+                caught, multiport,
+                "{name}: a {SHARED_DRIFT} V {kind} drift of every copy of a cell is not caught"
+            );
         }
 
         let mut exceptions = Vec::new();
@@ -618,7 +774,7 @@ impl Group<'_> {
             exceptions.len()
         );
         assert!(tied > 0, "{name}: no entry needs the nodes free");
-        self.hold_gate_only_cell(&assemblies, &parts);
+        self.hold_gate_only_cell(&assemblies, &parts, &reference);
         assert!(
             failures.is_empty(),
             "{} entries miss:\n{}",
