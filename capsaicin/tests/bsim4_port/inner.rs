@@ -1,13 +1,15 @@
-//! The intrinsic charges of the sky130 RF cells with a node inside
-//! ([`cells::INTERNAL_NODES`](super::cells)). Their ports need a circuit solve
-//! (#694); their wrappers need none, because the oracle supplies the bias: a
+//! The sky130 RF cells with a node inside
+//! ([`cells::INTERNAL_NODES`](super::cells)). The oracle supplies the bias: a
 //! DC deck of the cells gives the voltages at each wrapper's terminals, and the
-//! wrapper called on its own at those voltages gives the charges.
+//! wrapper called on its own at those voltages gives the charges. The port
+//! capacitances, with the internal nodes free, are in [`ac`].
 
 use super::cells::{charge_copies, subcircuits, ten_digits, INTERNAL_NODES, POINTS};
 use super::rf::{charge_keys, intrinsic_oracle};
 use super::*;
 use std::collections::BTreeMap;
+
+mod ac;
 
 /// The subcircuits of `INTERNAL_NODES` the oracle refuses, each with its
 /// message, in the order of `REFUSED` of `update_rf_cells.py`, which holds
@@ -40,7 +42,7 @@ fn compared() -> Vec<String> {
 
 /// One compared cell of the PDK: its ports and element lines, and its own
 /// file where the library does not load it.
-struct Cell {
+pub(super) struct Cell {
     name: String,
     ports: Vec<String>,
     body: Vec<Vec<String>>,
@@ -123,7 +125,7 @@ fn head(title: &str, hsa: bool, extra: &[String]) -> Vec<String> {
 }
 
 /// One wrapper call inside a cell at a point.
-struct Inside {
+pub(super) struct Inside {
     /// `<point>_<index in the cell>`.
     label: String,
     subckt: String,
@@ -223,7 +225,7 @@ fn dc_deck(cells: &[Cell], hsa: bool) -> (Vec<String>, Vec<Inside>) {
 }
 
 #[test]
-fn a_pinned_sky130_rf_cell_with_a_node_inside_matches_the_oracle_charges() {
+fn a_pinned_sky130_rf_cell_with_a_node_inside_matches_the_oracle() {
     // The refusals need no PDK.
     let path = decks_dir().join("charge_ac/rf_sky130_inner.refused");
     let refused: Vec<String> = expected_text(&path)
@@ -302,7 +304,21 @@ fn compare_group(name: &str, af: bool, wrappers: usize) {
     let charge = oracle_values(&charge_rows, charge_name);
     let checked = checked_geometries(&circuit, &resolve_deck(&circuit, library, charge_name));
 
-    for (wrapper, number) in uses {
+    let group = ac::Group {
+        name,
+        cells: &cells,
+        uses: &uses,
+        circuit: &circuit,
+        library,
+        checked: &checked,
+        dc: &at,
+        charge: &charge,
+        charge_name,
+        rtol,
+    };
+    group.compare_ports();
+
+    for &(wrapper, number) in &uses {
         let device = format!("x{number}");
         let what = format!("{name} @x{}", wrapper.label);
         let line = circuit

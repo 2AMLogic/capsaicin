@@ -321,6 +321,102 @@ def inner(deck, cells, hsa):
                   "* Charges of the FETs of the pinned sky130 RF cells with a node inside.",
                   inner_includes([]), hsa)
 
+def pinned_nodes(name):
+    """The nodes of a cell that only gates, or only bodies, of its wrappers
+    reach, each with that terminal: no current or only leakage sets their
+    voltage."""
+    ports, body = subs[name]
+    ports = [p.lower() for p in ports]
+    uses = {}
+    for words in body:
+        if words[0][0].lower() == "x":
+            nodes = [(n, "dgsb"[t]) for t, n in enumerate(words[1:5])]
+        else:
+            nodes = [(n, "") for n in words[1:3]]
+        for node, terminal in nodes:
+            uses.setdefault(node.lower(), set()).add(terminal)
+    return [(n, "v" + min(t)) for n, t in uses.items()
+            if n not in ports and t in ({"g"}, {"b"})]
+
+
+def dc_voltage(n, node, kind):
+    """The voltage at point `n` of `rf_sky130_inner` of the terminal `kind` of
+    the first wrapper."""
+    key = f"@x{n}_0[{kind}] = "
+    return next(float(l[len(key):]) for l in open(D + "rf_sky130_inner.expected") if l.startswith(key))
+
+
+def inner_ac(deck, cells, hsa):
+    """The port admittance of each cell with its internal nodes free: one copy
+    of the cell for each excited port, at the DC deck's voltages and settings.
+    The reference also holds the operating point of every copy."""
+    lines, copies, found = LIBRARY + inner_includes(cells) + [".temp 27"], [], []
+    n = 0
+    for name in cells:
+        ports, sign = subs[name][0], -1 if "pfet" in name else 1
+        ports = [p.lower() for p in ports]
+        for vd, vg, vb in BIASES:
+            n += 1
+            lines.append(f"* device x{n} {name}")
+            for j, driven in enumerate(ports):
+                tops = [f"n{n}_{j}_{p}" for p in ports]
+                lines.append(f"x{n}_{j} " + " ".join(tops) + f" {name}")
+                for i, (port, top) in enumerate(zip(ports, tops)):
+                    volts = sign * port_voltage(port, vd, vg, vb)
+                    lines.append(f"v{top} {top} 0 {volts:g} ac {int(i == j)}")
+                # A DC path that is open at both frequencies.
+                for node, kind in pinned_nodes(name):
+                    lines.append(f"l{n}_{j} x{n}_{j}.{node} p{n}_{j} 1e12")
+                    lines.append(f"vp{n}_{j} p{n}_{j} 0 {dc_voltage(n, node, kind):.10g}")
+                for k, (path, nodes, sub, _) in enumerate(wrappers(name, tops, f"x{n}_{j}")):
+                    found.append((f"{n}_{j}_{k}", path, nodes, sub))
+            copies.append((n, ports))
+    operating = []
+    for label, path, nodes, sub in found:
+        operating += [(label, f"v{i}", node) for i, node in zip("dgsb", nodes)]
+        mosfet = f"@m.{path}.{mosfets[sub.lower()]}"
+        operating += [(label, kind, f"{mosfet}[{kind}]") for kind in ("vds", "vgs", "vbs")]
+    # `ac` solves its own operating point, and `keepopinfo` keeps it. A node
+    # with no way to a port need not rest where `op` puts it, so both
+    # frequencies are one analysis and the point is read from it.
+    control = ["set numdgt=15", "option reltol=1e-7", "option keepopinfo",
+               # Points 0 and 3 are the two frequencies.
+               "ac dec 1 1e6 1e9"]
+    keys, scale = [], []
+    for k, (suffix, f) in zip((0, 3), FREQUENCIES):
+        for n, ports in copies:
+            for i in ports:
+                for j, driven in enumerate(ports):
+                    current = f"i(vn{n}_{j}_{i})"
+                    control.append(f"print imag({current}[{k}])")
+                    keys.append((n, f"c{i}_{driven}{suffix}"))
+                    scale.append(-1 / (2 * math.pi * f))
+                    if suffix:
+                        control.append(f"print real({current}[{k}])")
+                        keys.append((n, f"g{i}_{driven}{suffix}"))
+                        scale.append(-1.0)
+    control += ["echo the operating point", "setplot op1", "print all"]
+    control += [f"print {what}" for _, _, what in operating if what.startswith("@")]
+    _, r = ngspice(deck, ["inner"] + lines, control, hsa)
+    parts = r.stdout.split("the operating point\n")
+    assert len(parts) == 2, r.stdout[-3000:] + r.stderr[-3000:]
+    ac, op = parts
+    values = [float(l.split("=")[1]) for l in ac.splitlines() if l.startswith(("real(", "imag("))]
+    assert len(values) == len(keys), r.stdout[-3000:] + r.stderr[-3000:]
+    printed = dict(l.split(" = ") for l in op.splitlines() if l.count(" = ") == 1)
+    missing = [w for _, _, w in operating if w not in printed]
+    assert not missing, (missing[:5], r.stdout[-3000:], r.stderr[-3000:])
+    title = ["* The admittance of the pinned sky130 RF cells with a node inside, by AC",
+             "* analysis at 1 MHz and 1 GHz, and the operating point of each copy.",
+             "* reltol: 1e-3",
+             "* C[i][j] = -imag(i(v<i>)) / (2 pi f), G[i][j] = -real(i(v<i>)), port j driven."
+             ] + ["* ngbehavior: hsa"] * hsa
+    write(deck, title, lines,
+          [(label, kind) for label, kind, _ in operating] + keys,
+          [float(printed[what]) for _, _, what in operating]
+          + [v * s for v, s in zip(values, scale)])
+
+
 print(len(CELLS), "cells", len(standalone()), "wrapper points")
 ports_deck()
 charges()
@@ -329,3 +425,5 @@ refused()
 # the extracted cells and their 20 V devices load without it.
 inner("rf_sky130_inner", [n for n in INNER if "_aF" not in n], False)
 inner("rf_sky130_inner_af", [n for n in INNER if "_aF" in n], True)
+inner_ac("rf_sky130_inner_ac", [n for n in INNER if "_aF" not in n], False)
+inner_ac("rf_sky130_inner_af_ac", [n for n in INNER if "_aF" in n], True)

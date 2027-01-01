@@ -479,8 +479,8 @@ const CELLS: [(&str, &str, &str); 171] = [
     ("rf_pfet_01v8_mcM04W3p00L0p15", "rf_pfet_01v8", "dgsb"),
 ];
 
-/// The RF subcircuits with a node inside, whose ports need a circuit solve
-/// (#694; `inner.rs` compares their intrinsic charges):
+/// The RF subcircuits with a node inside (`inner.rs` compares their intrinsic
+/// charges and `inner/ac.rs` their ports):
 /// the fifteen `aF` cells the library loads, two cells on internal nodes, two
 /// cells of the 20 V native and zero-threshold devices and three layout
 /// check cells built of `aF` cells.
@@ -551,7 +551,7 @@ struct Wired {
 
 /// The lines of a SPICE file with continuations joined, comments dropped and
 /// no space around `=`, as `update_rf_cells.py` reads them.
-fn logical_lines(path: &Path) -> Vec<String> {
+pub(super) fn logical_lines(path: &Path) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for line in expected_text(path).lines() {
         match line.strip_prefix('+') {

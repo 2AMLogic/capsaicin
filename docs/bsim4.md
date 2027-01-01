@@ -941,9 +941,8 @@ The decks:
 The catalogue tables below give the intrinsic and port inventories. Not
 covered:
 
-- The port matrices of the sky130 RF cells with a node inside, which need a
-  circuit solve ([#694](https://github.com/2AMLogic/capsaicin/issues/694)),
-  and the three of those cells the oracle refuses.
+- The three sky130 RF cells with a node inside that the oracle refuses. The
+  port matrices of the other nineteen are compared.
   [RF coverage inventory](#the-rf-wrappers-at-their-ports)
 - `capmod` 0 and 1 are refused. Values outside 0 to 2 reset to 2 on both
   release lines, through either `Params::set` or the public field.
@@ -1413,9 +1412,8 @@ the test `a_pinned_sky130_rf_cell`.
 **RF cells with internal nodes.** 22 subcircuits have a node inside. The
 oracle refuses three of them, so they have no comparison of any kind. The
 other nineteen have their intrinsic charges and capacitances compared, and
-their port comparison is deferred to
-[#694](https://github.com/2AMLogic/capsaicin/issues/694): it needs
-an AC analysis around the cell's solved internal circuit.
+their port matrices compared by AC analysis ("Their ports" below). None is
+excluded.
 
 | Refused by ngspice-47 | Message | Why |
 |---|---|---|
@@ -1424,14 +1422,15 @@ an AC analysis around the cell's solved internal circuit.
 `update_rf_cells.py` instantiates each alone, requires the message and writes
 [`rf_sky130_inner.refused`](../capsaicin/tests/bsim4_decks/charge_ac/rf_sky130_inner.refused).
 
-| Compared intrinsically, port comparison deferred (#694) | Cells | Node inside | Deck pair |
+| Compared, intrinsically and at the ports | Cells | Node inside | Deck pair |
 |---|---:|---|---|
 | the `aF` cells the library loads: 7 of `rf_nfet_01v8_lvt`, 5 of `rf_pfet_01v8`, 3 of `rf_pfet_01v8_mvt` | 15 | resistors and capacitors around one wrapper | `rf_sky130_inner_af*` |
 | `rf_nfet_01v8_lvt_aM02W5p00L0p25` | 1 | only the gate is a port | `rf_sky130_inner*` |
 | `rf_pfet_01v8_mcM04W5p00L0p15` | 1 | the four wrappers share a bulk node; the bulk port is disconnected | `rf_sky130_inner*` |
 | `rf_nfet_20v0_nvt_aup`, `rf_nfet_20v0_zvt_withptap` | 2 | two gates share a node no port reaches | `rf_sky130_inner*` |
 
-The oracle supplies the bias, so no circuit is solved here. A DC deck drives
+For the intrinsic comparison the oracle supplies the bias, so no circuit is
+solved. A DC deck drives
 each cell at the forward and reverse port voltages above, `tt` and 27 °C, and
 reads at each of the 50 wrapper instances the voltages of its four terminals
 and the intrinsic `vds`, `vgs` and `vbs` of its MOSFET. A node no port reaches
@@ -1450,6 +1449,72 @@ The `aF` cells bin on the width per finger, so their decks carry
 compatibility. Without it, ngspice refuses four of them. The
 extracted cells' decks do not: under that option the 20 V devices find no
 model.
+
+**Their ports.** `rf_sky130_inner_ac.sp` (4 cells) and
+`rf_sky130_inner_af_ac.sp` (15 cells), written by `inner_ac` of
+`update_rf_cells.py` with their references, take each cell at the same two
+points, once for each declared port driven by 1 V with the others at AC
+ground. Each deck prints the full matrix between the declared ports, `C` at
+1 MHz and `C` and `G` at 1 GHz: 210 and 1,440 entries. The cell's other
+nodes are free. The test (`tests/bsim4_port/inner/ac.rs`) stamps each
+wrapper's network and the cell's own resistors and capacitors, whose values
+it evaluates from the PDK's expressions, on the cell's nodes, and solves for
+the nodes that are not ports. The DC bias is still the oracle's: this is no
+test of a DC solve. An entry passes at `1e-3`, with the floors `1e-18 F` and
+`1e-14 S`.
+
+*Nodes the circuit does not bias.* Four cells have a node that only gates or
+only bodies reach, so no current, or only junction leakage, sets its
+voltage:
+
+| Cell | Node | Reached by |
+|---|---|---|
+| `rf_nfet_20v0_nvt_aup`, `rf_nfet_20v0_zvt_withptap` | `a_n900_n1000#`, `a_n1600_n800#` | gates |
+| `rf_pfet_01v8_mcM04W5p00L0p15` | `w_n10_0#` | bodies |
+| `rf_nfet_01v8_lvt_aM02W5p00L0p25` | `SUBS` | bodies |
+
+ngspice's `ac` solves its own operating point, and on a deck that leaves
+these nodes free it need not be the one `op` prints: the bulk node of
+`mcM04` came out 0.13 V from it, and the floating gates drew
+`singular matrix` warnings, after which the AC response of the cell did not
+equal the reduction of the AC matrices of its own wrappers. Such a point is
+not reproducible from the deck. The AC decks therefore give each of these
+nodes a DC path, a `1e12 H` inductor to a source at the voltage of the DC
+deck. That is the **stated bias** of the comparison, chosen by the oracle's
+`op` and not set by the cell; at 1 MHz and above the inductor is open, so the
+node stays free. The matrices of the three cells with more than one port
+depend on that bias, and the check is of the capacitances at it.
+
+*The gate-only cell.* The one port of `aM02W5p00L0p25` is its gate. With the
+other nodes free, current entering the gate has no way back out, so the port
+matrix is zero whatever voltage those nodes rest at: the DC bias does not
+affect the port response, although it does set the wrappers' own
+capacitances. The oracle gives `C` below `1e-25 F` at both points. The test
+moves the other three terminals by −0.3, 0 and 0.3 V, which moves the
+wrapper's `cgg` by more than 1 %, and finds the port below `1e-18 F` each
+time.
+
+*Results.* 1,607 of the 1,650 entries match raw AC. The other 43 pass the
+checks of "The reference of an excepted entry" on the reduced matrices, with
+the code within `2.1e-7` of the adjusted reference. The test pins their keys.
+
+| Deck, point | Cell | Entries | Raw residual, relative |
+|---|---|---|---|
+| `inner` `x4`, `x6` | `nvt_aup`, `zvt_withptap`, reverse | `gs_s_hf` | 1.4e-3 |
+| `inner` `x7` | `mcM04`, forward | `ggate_source_hf` | 3.6e-3 |
+| `inner` `x8` | `mcM04`, reverse | 18, in the drain, gate and source rows | 1.1e-3 to 1.6e-1 |
+| `inner_af` `x1`, `x3`, `x7`, `x11` | `nfet_01v8_lvt` `aF`, forward | `gg_b_hf` | 1.2e-3 to 3.9e-3 |
+| `inner_af` `x5`, `x9`, `x13` | `nfet_01v8_lvt` `aF`, forward | `cd_b`, `cd_b_hf`, `gg_b_hf` | 1.1e-3 to 1.6e-3 |
+| `inner_af` `x25`, `x27`, `x29` | `pfet_01v8_mvt` `aF`, forward | `cg_b`, `cg_b_hf`, `gg_b_hf` | 1.8e-3 to 1.0e-2 |
+
+With the internal nodes at AC ground instead of free, 168 and 1,390 entries
+miss. To regenerate and run:
+
+```sh
+eval "$(cargo run -q -p capsaicin-corpus -- env)"
+python3 -I capsaicin/tests/bsim4_decks/charge_ac/update_rf_cells.py
+CAPSAICIN_BSIM4_REQUIRE_PDK=1 CAPSAICIN_BSIM4_REPORT=1 cargo test --release -p capsaicin --test bsim4_oracle node_inside -- --nocapture
+```
 
 #### Conducting wrappers at their ports
 
@@ -4684,11 +4749,13 @@ instances the quantities agree within `7.0e-4`.
 the gate. The two other nodes and the bulk have junctions to one another
 and no direct-current way to ground or to a source, so any common potential
 of the three balances the circuit: there is no operating point to compare,
-in either simulator. The oracle leaves them at its starting point, near
-zero. The test holds the bulk at −0.3, 0 and 0.3 V and finds each solves
+in either simulator, and where the oracle leaves them depends on the deck
+(about 0.89 V and 1.19 V in the DC deck of "The RF wrappers at their
+ports"). The test holds the bulk at −0.3, 0 and 0.3 V and finds each solves
 with no current from the source that holds it. The intrinsic charges and
 capacitances of its wrappers are compared at the oracle's own biases ("The
-RF wrappers at their ports").
+RF wrappers at their ports"), which also holds the cell's port response,
+zero at any common potential.
 
 To run the comparison:
 

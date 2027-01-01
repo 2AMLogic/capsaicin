@@ -855,6 +855,7 @@ impl Network {
 /// over: as it prints it, and with the body column replaced by the derivative
 /// of its own charges. The source column closes each row of either. Both are
 /// made of the charge reference alone.
+#[derive(Clone, Copy)]
 pub(super) struct Intrinsic {
     printed: Matrix,
     pub(super) derivative: Matrix,
