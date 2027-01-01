@@ -254,6 +254,11 @@ and
 [`bsim4.md`](bsim4.md#the-pinned-gf180mcu-5-v-wrappers-and-the-_dss-fets-ngspice-47-2026-12-21)
 hold them to the oracle through this field.
 
+`Library::resolve_diodes` lists the `D` elements a subcircuit writes itself,
+each with its two nodes (a port, ground or an internal node), its line's
+parameters and its card's, for a caller that puts them in a circuit. Values
+are as written: `.option scale` is not applied.
+
 `resolve` stops at the first MOSFET the subcircuits hold. A cell that puts
 wrappers back to back, as 57 per-cell files of the sky130 RF devices do,
 holds more than one: [`Library::resolve_each`] returns every MOSFET below

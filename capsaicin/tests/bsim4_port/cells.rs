@@ -480,7 +480,7 @@ const CELLS: [(&str, &str, &str); 171] = [
 ];
 
 /// The RF subcircuits with a node inside, whose ports need a circuit solve
-/// (#607; `inner.rs` compares their intrinsic charges):
+/// (#694; `inner.rs` compares their intrinsic charges):
 /// the fifteen `aF` cells the library loads, two cells on internal nodes, two
 /// cells of the 20 V native and zero-threshold devices and three layout
 /// check cells built of `aF` cells.

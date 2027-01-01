@@ -57,6 +57,35 @@ fn binds_the_nodes_and_the_parameters_of_the_line_and_the_card() {
 }
 
 #[test]
+fn lists_the_diodes_of_a_subcircuit_with_the_calls_parameters() {
+    let lib = library(
+        "diodes",
+        "* a wrapper with diodes
+.subckt cell d s b area=8
+rdrift d d1 10
+D1 b d1 dcard area='area/2' m=2
+d2 b 0 dcard
+.model dcard d level=3 js='1e-3*2'
+.ends
+",
+    );
+    let diodes = lib
+        .resolve_diodes(&Instance::subckt("cell").with("area", 10.0))
+        .unwrap();
+    assert_eq!(diodes.len(), 2);
+    assert_eq!(diodes[0].element, "d1");
+    assert_eq!(
+        diodes[0].nodes,
+        [WrapperNode::Port(2), WrapperNode::Internal("d1".into())]
+    );
+    assert_eq!(diodes[0].instance_params["area"], 5.0);
+    assert_eq!(diodes[0].instance_params["m"], 2.0);
+    assert_eq!(diodes[0].model_params["js"], 2e-3);
+    assert_eq!(diodes[1].nodes, [WrapperNode::Port(2), WrapperNode::Ground]);
+    assert!(lib.resolve_diodes(&Instance::subckt("none")).is_err());
+}
+
+#[test]
 fn ground_and_global_nodes_take_precedence_over_formal_ports() {
     let lib = library(
         "global-ports",

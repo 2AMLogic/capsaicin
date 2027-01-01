@@ -124,9 +124,8 @@ oracle, no unmeasured performance claims, and measure before optimizing.
 ## Blocked and waiting
 
 - The deck-to-raw command (#437) needs the linear deck analysis in #434.
-- The remaining sky130 port and circuit comparisons (#607), including the
-  19 RF cells with measured intrinsic charges, need the internal node
-  voltages solved in a circuit.
+- The port capacitances of the 19 sky130 RF cells with a node inside (#694)
+  need an AC analysis around their solved internal circuits.
 - In-process sweeps (#20, phase 2) depend on the linear core and BSIM4
   circuit support.
 - The analog co-simulation adapter (#316) awaits a crates.io release of
