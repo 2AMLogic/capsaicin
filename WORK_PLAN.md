@@ -7,7 +7,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-31T01:21:36Z (snapshot; compare against live labels)_
+_Generated: 2027-01-01T04:06:40Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -18,13 +18,12 @@ _None._
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#121**: [Epic #16] Phase 2: Charge and capacitance models, gate and junction currents
+_None._
 
 ## Important
 
 `loom:important`; taken before unlabelled work.
 
-- **#122**: [Epic #16] Phase 2: Struct-of-arrays block evaluator with portable SIMD and a scalar fallback *(held)*
 - **#434**: Solve .op and .dc of a linear deck with the sparse solver and check them against ngspice
 - **#437**: Add the capsaicin command: run a deck and write an ngspice-readable raw file *(held)*
 
@@ -44,8 +43,8 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#121**: [Epic #16] Phase 2: Charge and capacitance models, gate and junction currents
 - **#434**: Solve .op and .dc of a linear deck with the sparse solver and check them against ngspice
+- **#694**: Compare the port capacitances of the sky130 RF cells with internal nodes
 
 ## PRs Awaiting Review
 
@@ -63,30 +62,23 @@ _None._
 
 Issues carrying `loom:curated`.
 
-- **#121**: [Epic #16] Phase 2: Charge and capacitance models, gate and junction currents *(curated)*
-- **#123**: [Epic #16] Phase 2: Newton iteration with device limiting, gmin and source stepping *(curated)* *(held)*
 - **#434**: Solve .op and .dc of a linear deck with the sparse solver and check them against ngspice *(curated)*
 - **#437**: Add the capsaicin command: run a deck and write an ngspice-readable raw file *(curated)* *(held)*
-- **#607**: Compare the pinned sky130 cells with internal nodes once a circuit solve covers BSIM4 *(curated)* *(held)*
+- **#694**: Compare the port capacitances of the sky130 RF cells with internal nodes *(curated)*
 
 ## Proposed (Architect / Hermit)
 
 - **#250**: [Epic #24] Phase 2: SG13G2 compiled device coverage *(architect)*
-- **#251**: [Epic #24] Phase 2: ASAP7 BSIM-CMG compiled device coverage *(architect)*
-- **#545**: Skip the full transient matrix reload after step halving *(hermit)*
-- **#557**: Share the sparse solve used by linear transient steps and Newton updates *(hermit)*
-- **#572**: Remove the unused query for instance multiplier aliases *(hermit)*
-- **#575**: Share the smoke-fixture and matrix helpers across the Verilog-A tests *(hermit)*
-- **#595**: Remove the empty Geometry::UNHELD list and the unheld() query *(hermit)*
-- **#600**: Remove the WASM runner request fields that the workbench never sends *(hermit)*
-- **#624**: Share fixture-loading helpers between the BJT and diode oracle tests *(hermit)*
-- **#626**: Build profiler phase timings directly in PhasesReport *(hermit)*
-- **#628**: Remove the write-only Deck.volts vector from the BJT oracle test reader *(hermit)*
-- **#630**: Share the common shell helpers between psp-device and mom-device *(hermit)*
-- **#632**: Share the TranResult-to-Plot conversion across the four transient oracle tests *(hermit)*
-- **#634**: Store the BSIM4 port oracle substrate resistor branches once *(hermit)*
-- **#636**: Derive the left-looking LU dimension from its row permutation *(hermit)*
-- **#644**: Reuse the checkout-aware repository reader in docs_sources *(hermit)*
+- **#600**: Remove the WASM runner request fields that the workbench never sends *(hermit)* *(held)*
+- **#626**: Build profiler phase timings directly in PhasesReport *(hermit)* *(held)*
+- **#628**: Remove the write-only Deck.volts vector from the BJT oracle test reader *(hermit)* *(held)*
+- **#673**: Share the corpus runner’s deck membership check with the profiler *(hermit)*
+- **#679**: Share the install lock used by ngspice and OSDI *(hermit)*
+- **#680**: Share the operating-point fixture regeneration loop *(hermit)*
+- **#683**: Share the scratch-run guard between bsimcmg-device and the SG13G2 commands *(hermit)*
+- **#690**: Borrow one global parameter map throughout netlist expansion *(hermit)*
+- **#692**: Share the SG13G2 PSP instance-argument oracle checks *(hermit)*
+- **#693**: Share the assertion and retry helpers in the oracle regression suites *(hermit)*
 
 ## Epics
 
@@ -100,14 +92,14 @@ Issues carrying `loom:curated`.
 | Bucket | Count |
 |------|-------|
 | Operator merge-risk holds | 0 |
-| Very important | 1 |
-| Important | 3 |
+| Very important | 0 |
+| Important | 2 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
 | In Progress (`loom:building`) | 2 |
-| Held, no other bucket | 4 |
+| Held, no other bucket | 3 |
 | PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 0 |
-| Curated | 5 |
-| Architect / Hermit proposals | 16 |
+| Curated | 3 |
+| Architect / Hermit proposals | 11 |
 | Active epics | 4 |
 <!-- guide:plan-body:end -->
