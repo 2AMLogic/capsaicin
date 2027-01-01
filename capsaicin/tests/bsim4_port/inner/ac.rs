@@ -315,22 +315,70 @@ fn value(text: &str, local: &HashMap<String, f64>, library: &Library, what: &str
         .unwrap_or_else(|e| panic!("{what}: {text}: {e}"))
 }
 
-/// The terminal voltages against the source and the intrinsic biases of one
-/// copy of the AC run, in the physical frame: the observables of
-/// [`Group::biases`], read from the deck that is compared instead of the DC
-/// deck, with `drift` added to the recorded value it names.
-fn saved_biases(
-    reference: &dyn Fn(&str, &str) -> f64,
-    copy: &str,
-    sign: f64,
-    drift: (&str, f64),
-) -> [[f64; 3]; 2] {
-    let at = |kind: &str| reference(copy, kind) + if kind == drift.0 { drift.1 } else { 0.0 };
+/// Terminal voltages relative to the source and intrinsic biases in the
+/// physical frame, from either the DC or the AC operating point.
+fn saved_biases(reference: &dyn Fn(&str, &str) -> f64, copy: &str, sign: f64) -> [[f64; 3]; 2] {
+    let at = |kind: &str| {
+        let value = reference(copy, kind);
+        assert!(value.is_finite(), "@{copy}[{kind}]: nonfinite bias {value}");
+        value
+    };
     let source = at("vs");
     [
         ["vd", "vg", "vb"].map(|k| ten_digits(at(k) - source)),
         ["vds", "vgs", "vbs"].map(|k| sign * at(k)),
     ]
+}
+
+/// Compare one wrapper's DC inputs and solved intrinsic bias with the
+/// operating point saved for this excitation of the cell.
+fn wrapper_bias_misses(
+    cell: &str,
+    copy: &str,
+    sign: f64,
+    dc: impl Fn(&str) -> f64,
+    solved: [f64; 3],
+    ac: &dyn Fn(&str, &str) -> f64,
+) -> Vec<String> {
+    let mut misses = Vec::new();
+    let mut check = |what: &str, used: f64, want: f64, tolerance: f64| {
+        if !used.is_finite() || !want.is_finite() || (used - want).abs() > tolerance {
+            misses.push(format!(
+                "{copy} {what} ({cell}): {want:.9e} in the AC run, \
+                 {used:.9e} used, tolerance {tolerance:.0e} V"
+            ));
+        }
+    };
+    for kind in ["vd", "vg", "vs", "vb", "vds", "vgs", "vbs"] {
+        check(kind, dc(kind), ac(copy, kind), OPERATING_POINT_TOLERANCE);
+    }
+    for (kind, used) in ["vds", "vgs", "vbs"].into_iter().zip(solved) {
+        let what = format!("{kind} the network solves for");
+        check(&what, used, sign * ac(copy, kind), SOLVED_BIAS_TOLERANCE);
+    }
+    misses
+}
+
+#[test]
+fn a_nonfinite_bias_identifies_the_copy_and_observable() {
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let ac = |copy: &str, kind: &str| match (copy, kind) {
+            ("x8_0_0", "vbs") => invalid,
+            _ => 0.0,
+        };
+        let misses = wrapper_bias_misses("mcM04", "x8_0_0", -1.0, |_| 0.0, [0.0; 3], &ac);
+        assert_eq!(misses.len(), 2, "{invalid}: {misses:?}");
+        assert!(misses[0].starts_with("x8_0_0 vbs (mcM04)"));
+        assert!(misses[1].starts_with("x8_0_0 vbs the network solves for (mcM04)"));
+
+        // The inputs and the network's solution must also be finite.
+        let dc = |kind: &str| if kind == "vb" { invalid } else { 0.0 };
+        let solved = [0.0, invalid, 0.0];
+        let misses = wrapper_bias_misses("mcM04", "x8_1_0", -1.0, dc, solved, &ac);
+        assert_eq!(misses.len(), 2, "{invalid}: {misses:?}");
+        assert!(misses[0].starts_with("x8_1_0 vb (mcM04)"));
+        assert!(misses[1].starts_with("x8_1_0 vgs the network solves for (mcM04)"));
+    }
 }
 
 impl Group<'_> {
@@ -465,12 +513,7 @@ impl Group<'_> {
     /// The terminal voltages against the source and the intrinsic biases of a
     /// wrapper in its cell, in the physical frame.
     fn biases(&self, wrapper: &Inside) -> [[f64; 3]; 2] {
-        let device = format!("x{}", wrapper.label);
-        let at = |k: &str| (self.dc)(&device, k);
-        [
-            ["vd", "vg", "vb"].map(|k| ten_digits(at(k) - at("vs"))),
-            ["vds", "vgs", "vbs"].map(|k| wrapper.sign * at(k)),
-        ]
+        saved_biases(self.dc, &format!("x{}", wrapper.label), wrapper.sign)
     }
 
     /// A copy of every wrapper of the group, each at the terminal voltages
@@ -500,22 +543,13 @@ impl Group<'_> {
             .collect()
     }
 
-    /// Every bias a comparison of this group is built from, against the
-    /// operating point the AC run saved for the copy compared, with `drift`
-    /// added to the recorded value it names. Each disagreement is one line,
-    /// with the point it belongs to.
-    ///
-    /// The bias comes from the DC deck, a different run from the AC one; the
-    /// two agree only because the AC decks pin every node the cell does not
-    /// bias. Holding each copy to its own saved point, rather than the copies
-    /// of a point to each other, is what catches an error shared by all the
-    /// excitations of a cell, and what holds a cell with a single port.
+    /// Check every multiport copy against its own AC operating point so
+    /// that drift shared by all excitations is visible.
     fn operating_point_misses(
         &self,
         assemblies: &[(String, Assembly)],
         parts: &[Part],
         reference: &dyn Fn(&str, &str) -> f64,
-        drift: (&str, f64),
     ) -> Vec<(usize, String)> {
         let mut misses = Vec::new();
         for (n, (cell, assembly)) in assemblies.iter().enumerate() {
@@ -532,33 +566,15 @@ impl Group<'_> {
                     let copy = format!("x{n}_{j}_{k}");
                     let device = format!("x{}", wrapper.label);
                     assert_eq!(device, format!("x{n}_{k}"), "{}: {copy}", self.name);
-                    let at = |kind: &str| {
-                        reference(&copy, kind) + if kind == drift.0 { drift.1 } else { 0.0 }
-                    };
-                    let mut miss = |what: String, used: f64, want: f64, tolerance: f64| {
-                        if (used - want).abs() > tolerance {
-                            misses.push((
-                                n,
-                                format!(
-                                    "{copy} {what} ({cell}): {want:.9e} in the AC run, \
-                                     {used:.9e} used, over {tolerance:.0e} V"
-                                ),
-                            ));
-                        }
-                    };
-                    // The operating point the wrapper's network is built
-                    // from: `Group::biases` reads these seven and no other.
-                    for kind in ["vd", "vg", "vs", "vb", "vds", "vgs", "vbs"] {
-                        let used = (self.dc)(&device, kind);
-                        miss(kind.to_string(), used, at(kind), OPERATING_POINT_TOLERANCE);
-                    }
-                    // The intrinsic bias its model is evaluated at, which the
-                    // network solves for from those voltages.
-                    let solved = parts[w].network.biases();
-                    for (kind, used) in ["vds", "vgs", "vbs"].into_iter().zip(solved) {
-                        let what = format!("{kind} the network solves for");
-                        miss(what, used, wrapper.sign * at(kind), SOLVED_BIAS_TOLERANCE);
-                    }
+                    let lines = wrapper_bias_misses(
+                        cell,
+                        &copy,
+                        wrapper.sign,
+                        |kind| (self.dc)(&device, kind),
+                        parts[w].network.biases(),
+                        reference,
+                    );
+                    misses.extend(lines.into_iter().map(|line| (n, line)));
                 }
             }
         }
@@ -608,7 +624,7 @@ impl Group<'_> {
                 .iter()
                 .position(|&(_, used)| used == w)
             {
-                Some(k) => saved_biases(reference, &format!("x{n}_0_{k}"), wrapper.sign, ("", 0.0)),
+                Some(k) => saved_biases(reference, &format!("x{n}_0_{k}"), wrapper.sign),
                 None => self.biases(wrapper),
             });
             self.hold_no_port_response(cell, assembly, &saved, "at the AC run's operating point");
@@ -677,9 +693,8 @@ impl Group<'_> {
         }
         assert_keys(&name, &rows, keys);
 
-        // Every bias the comparison is built from is the one the AC run
-        // itself rests that copy at, excitation zero included.
-        let missed = self.operating_point_misses(&assemblies, &parts, &reference, ("", 0.0));
+        // Copy zero drives the first port of each multiport cell.
+        let missed = self.operating_point_misses(&assemblies, &parts, &reference);
         assert!(
             missed.is_empty(),
             "{name}: {} biases are not the AC run's operating point:\n{}",
@@ -699,8 +714,11 @@ impl Group<'_> {
             .map(|(n, _)| n + 1)
             .collect();
         for kind in ["vb", "vbs"] {
+            let drifted = |copy: &str, key: &str| {
+                reference(copy, key) + if key == kind { SHARED_DRIFT } else { 0.0 }
+            };
             let caught: BTreeSet<usize> = self
-                .operating_point_misses(&assemblies, &parts, &reference, (kind, SHARED_DRIFT))
+                .operating_point_misses(&assemblies, &parts, &drifted)
                 .into_iter()
                 .map(|(n, _)| n)
                 .collect();
