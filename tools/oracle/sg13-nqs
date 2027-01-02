@@ -328,21 +328,7 @@ def selection(run, ngspice, osdi, source, library, wrapper, celsius, inputs, our
         "expand", ["listing expand > cards.txt", "op"], sg13_psp.ngspice_batch
     )
     listing = (run / "expand/cards.txt").read_text()
-    [line] = re.findall(rf": ({re.escape(mos)} .*)$", listing, re.MULTILINE)
-    fields = re.sub(r"\s*=\s*", "=", line).split()
-    require(fields[1:5] == ours["ports"], f"{wrapper}: nodes {fields[1:5]}")
-    require(fields[5] == model, f"{wrapper}: ngspice selects {fields[5]}, not {model}")
-    expanded = {k: float(v) for k, v in (f.split("=") for f in fields[6:])}
-    mine = {k: v for k, v in ours["line"].items() if k != "m"}
-    require(
-        mine.keys() == expanded.keys(),
-        f"{wrapper}: instance arguments {sorted(mine)} against {sorted(expanded)}",
-    )
-    for name, want in expanded.items():
-        require(
-            sg13_mos.close(mine[name], want, sg13_mos.ARGUMENT_TOL),
-            f"{wrapper}: instance {name} = {mine[name]!r}, ngspice {want!r}",
-        )
+    mine = sg13_mos.line_arguments(wrapper, listing, ours)
 
     card_type, names = sg13_mos.raw_card(source, voltage, card)
     require(card_type == KIND, f"{wrapper}: the card is a {card_type}")
@@ -392,14 +378,8 @@ def instance_parameters(work, ngspice, nqs, ours):
         ".end",
     ]
     text = sg13_psp.ngspice_batch(run, ngspice, "\n".join(deck) + "\n")
-    [_, table] = text.split("Instance Parameters")
-    rows = re.findall(r"^\s*\d+\s+(\S+)\s+(?:in|inout)\s", table, re.MULTILINE)
-    theirs = {r.lower() for r in rows} - {"m", "_mfactor"}
-    require(
-        theirs == set(ours),
-        f"instance parameters differ: {sorted(theirs ^ set(ours))}",
-    )
-    print(f"{len(theirs)} instance parameters of {KIND} agree with devhelp")
+    count = sg13_mos.devhelp_parameters(text, ours)
+    print(f"{count} instance parameters of {KIND} agree with devhelp")
 
 
 def quasi_static_is_seen(label, qs, nqs):
