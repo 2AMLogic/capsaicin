@@ -1,5 +1,5 @@
 * One call's explicit values, formal defaults and body assignments share names.
-* observe: body_vs_explicit default_reads_body explicit_reads_formal explicit_reads_body control self_default self_explicit swap_a swap_b reads_expr keeps_place body_moves depends_first late_level explicit_literal signed superseded nested_outer nested_caller nested_callee body_y header_y number_left name_left inclusive grouped trailing explicit_comparison body_conditional spaced_literal grouped_literal
+* observe: body_vs_explicit default_reads_body explicit_reads_formal explicit_reads_body control self_default self_explicit swap_a swap_b reads_expr keeps_place body_moves depends_first late_level explicit_literal signed superseded nested_outer nested_caller nested_callee body_y header_y number_left name_left inclusive grouped trailing explicit_comparison body_conditional spaced_literal grouped_literal plus_minus plus_minus_explicit plus_minus_less plus spaced_minus continued_minus continued_sign continued_less
 .param g=7 a=1 p=100
 
 * The five cases of issue 711.
@@ -151,4 +151,25 @@ X27 spaced_literal s27 p={g}
 V1 out 0 {p}
 .ends
 X28 grouped_literal s14 p={g} g={(5)}
+
+* A second sign keeps the value in place. One sign does not, even after a
+* space.
+X29 plus_minus s29 p={g}
+.subckt s29 out params: p=0 g={+-5}
+V1 out 0 {p}
+.ends
+X30 plus_minus_explicit s14 p={g} g={+-5}
+X31 plus_minus_less s31 p={g}
+.subckt s31 out params: p=0 g={+-5<4}
+V1 out 0 {p}
+.ends
+X32 plus s14 p={g} g={+5}
+X33 spaced_minus s14 p={g} g={ -5}
+* The + that continues a line is neither a sign nor an operator.
+X34 continued_minus s14 p={g} g={
++-5}
+X35 continued_sign s14 p={g} g={-
++5}
+X36 continued_less s14 p={g} g={4<
++5}
 .op

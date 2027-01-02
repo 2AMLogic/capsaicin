@@ -6,11 +6,12 @@
 //! round-trip property checked by the tests and the fuzz targets. Included
 //! files are printed in place; the `.include` card itself is gone.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use crate::ast::*;
-use crate::expand::{binds_early, parameter_spelling};
-use crate::expr::{parse_at, Expr};
+use crate::expand::{binds_early, parameter_text};
+use crate::expr::Expr;
 use crate::source::SourceMap;
 
 /// Appends `statement` and a newline to `out`.
@@ -181,16 +182,12 @@ fn write_two_terminal(e: &TwoTerminal, out: &mut String) {
 fn write_params(params: &[(String, Expr)], out: &mut String, sources: Option<&SourceMap>) {
     for (name, value) in params {
         // Keep the original spelling only if normalizing it would reorder
-        // the call. Check that it still describes the value in an edited deck.
+        // the call.
         let printed = value.to_string();
         let text = sources
-            .and_then(|s| parameter_spelling(value, s))
+            .map(|s| parameter_text(value, s))
             .filter(|text| binds_early(text) != binds_early(&printed))
-            .filter(|text| {
-                parse_at(text, value.span.file, value.span.start as usize)
-                    .is_ok_and(|original| original == *value)
-            })
-            .unwrap_or(&printed);
+            .unwrap_or(Cow::Borrowed(&printed));
         out.push_str(&format!(" {name}={{{text}}}"));
     }
 }

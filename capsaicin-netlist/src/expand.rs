@@ -20,11 +20,12 @@
 //! A subcircuit that instantiates itself is an error, as is a value that
 //! evaluates to infinity or not-a-number.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::error::{Error, ErrorKind, Result};
-use crate::expr::{scan_number, Expr, ExprKind, ParamScope};
+use crate::expr::{parse_at, scan_number, Expr, ExprKind, ParamScope};
 use crate::source::{SourceMap, Span};
 
 /// Maximum depth of nested subcircuit instances.
@@ -246,25 +247,55 @@ fn param_assignments(statements: &[Statement]) -> impl DoubleEndedIterator<Item 
     })
 }
 
-/// The expression tree loses redundant parentheses and trailing blanks.
-/// Both affect the order of subcircuit parameters in ngspice-47. Include
-/// any blanks before a closing brace, but not those between assignments.
-pub(crate) fn parameter_spelling<'a>(expr: &Expr, sources: &'a SourceMap) -> Option<&'a str> {
-    let span = expr.span;
-    let source = &sources.files().get(span.file as usize)?.text;
-    let mut end = span.end as usize;
-    let after = source.get(end..)?;
-    let next = after.trim_start();
-    if next.starts_with('}') {
-        end += after.len() - next.len();
-    }
-    source.get(span.start as usize..end)
+/// The text that decides when a subcircuit parameter is bound: the value as
+/// written in the source, or as printed if the deck was edited since.
+///
+/// The expression tree loses redundant parentheses, a leading `+` and
+/// blanks inside the braces, and all of them affect the order in ngspice-47.
+/// The expander and the printer share this text so that a printed deck
+/// expands as the original does.
+pub(crate) fn parameter_text<'a>(expr: &Expr, sources: &'a SourceMap) -> Cow<'a, str> {
+    written_value(expr, sources).map_or_else(|| Cow::Owned(expr.to_string()), Cow::Borrowed)
 }
 
-/// ngspice-47 moves values starting with a signed number to the front
-/// even in `{4>g}`, but leaves `{4>=g}`, `{(4>g)}` and `{4>g }` in place.
+/// Everything between the braces around `expr`, or its own text without
+/// braces. `None` if that text does not parse to `expr`.
+fn written_value<'a>(expr: &Expr, sources: &'a SourceMap) -> Option<&'a str> {
+    let span = expr.span;
+    let source = &sources.files().get(span.file as usize)?.text;
+    let (mut start, mut end) = (span.start as usize, span.end as usize);
+    // The span omits a leading `+`, and a `-` after it.
+    let before = source
+        .get(..start)?
+        .trim_end_matches(|c: char| c.is_ascii_whitespace() || matches!(c, '+' | '-'));
+    let after = source.get(end..)?;
+    let close = after.trim_start();
+    if before.ends_with('{') && close.starts_with('}') {
+        start = before.len();
+        end += after.len() - close.len();
+    }
+    let text = source.get(start..end)?;
+    let current = match parse_at(text, span.file, start) {
+        Ok(written) => written == *expr,
+        Err(_) => false,
+    };
+    current.then_some(text)
+}
+
+/// ngspice-47 moves values starting with a number, after at most one sign,
+/// to the front even in `{4>g}`, but leaves `{+-5}`, `{4>=g}`, `{(4>g)}` and
+/// `{4>g }` in place.
 /// See the measured cases in `tests/probes/subckt_parameter_collisions.sp`.
 pub(crate) fn binds_early(text: &str) -> bool {
+    // The `+` of a continuation line is not a sign.
+    let mut lines = text.split('\n');
+    let mut joined = lines.next().unwrap_or_default().to_string();
+    for line in lines {
+        let line = line.trim_start();
+        joined.push(' ');
+        joined.push_str(line.strip_prefix('+').unwrap_or(line));
+    }
+    let text = joined.trim_start();
     let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text).trim_start();
     let Some((_, end)) = scan_number(unsigned, 0) else {
         return false;
@@ -494,9 +525,7 @@ impl<'a> Expander<'a> {
                 let value = explicit.get(name.as_str()).copied();
                 (name, value.unwrap_or(definition))
             })
-            .partition(|(_, value)| {
-                parameter_spelling(value, &self.deck.sources).is_some_and(binds_early)
-            });
+            .partition(|(_, value)| binds_early(&parameter_text(value, &self.deck.sources)));
         let mut values = HashMap::new();
         for (name, expr) in early.into_iter().rev().chain(rest) {
             let scope = Scope {

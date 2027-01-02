@@ -1074,6 +1074,11 @@ fn expansion_errors_name_the_offending_statement() {
             "<string>:2:26: error[undefined_parameter]: undefined parameter 'g'",
         ),
         (
+            // The second sign keeps g={+-5} after p, as in ngspice-47.
+            "t\n.subckt s a params: p=0 g={+-5}\nV1 a 0 {p}\n.ends\nX1 1 s p={g}\n",
+            "<string>:5:11: error[undefined_parameter]: undefined parameter 'g'",
+        ),
+        (
             // `x` is a number and is bound first, but `p` is evaluated before `y`.
             "t\n.subckt s a params: p=0 y=0 x=0\nR1 a 0 {p}\n.ends\nX1 1 s p={y} y={x} x=3\n",
             "<string>:5:11: error[undefined_parameter]: undefined parameter 'y'",

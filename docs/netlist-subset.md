@@ -237,13 +237,16 @@ Even a default can read the caller. With the same global `g=7` and
 `error[undefined_parameter]`. The equivalent test `p={g<4}` stays after
 `g=3` and gives 1.
 
-Step 4 depends on spelling. After the leading signed number, the operators
-`<`, `>`, `%`, `&&`, `||`, `!` and `?:` can occur in an early value.
+Step 4 depends on spelling. An early value starts with a number that has at
+most one sign, so `{-5}` and `{+5}` are early but `{+-5}` is not. After
+that number, the operators `<`, `>`, `%`, `&&`, `||`, `!` and `?:` can occur.
 Parentheses, a trailing space inside the braces, or any of `+`, `-`, `*`,
 `/`, `^` and `=` after the number keep the value in place. For example,
 `{4>=g}`, `{(4>g)}` and `{4>g }` all use the local `g=3` above. Even
 `{(5)}` and `{5 }` stay in place. When printing a deck, the debug printer
-keeps the original spelling if rewriting it would change this order.
+keeps the original spelling if rewriting it would change this order. If a
+program has replaced a parsed value, both expansion and the printer use the
+new value as printed.
 
 Each child sees its parent's resolved parameters, even those written after
 the child's `X` line.

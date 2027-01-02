@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use capsaicin_netlist::{
-    expand, parse_str, Deck, FlatElement, Parser, SaveCard, SaveVector, Statement,
+    expand, parse_str, Deck, ExprKind, FlatElement, Parser, SaveCard, SaveVector, Statement,
 };
 
 fn decks_dir() -> PathBuf {
@@ -171,6 +171,40 @@ fn printing_preserves_subcircuit_parameter_order() {
     let reparsed = parse_str(&printed).unwrap();
     assert_eq!(source_volts(&reparsed), source_volts(&deck));
     assert_eq!(reparsed.to_string(), printed);
+}
+
+/// A caller may replace a parameter's value and leave its span alone. The
+/// new value, not the text it replaced, then sets the order of the call.
+#[test]
+fn an_edited_parameter_expands_as_it_prints() {
+    let number = ExprKind::Num(3.0);
+    let sum = parse_str("t\n.param x={1+2}\n").unwrap();
+    let Statement::Param(card) = &sum.statements[0] else {
+        panic!("a .param card")
+    };
+    let sum = card.assignments[0].1.kind.clone();
+    for (written, edited, before, after) in [
+        // A number is bound before p={g} and a sum after it.
+        ("{2+3}", &number, 7.0, 3.0),
+        ("{+-5}", &number, 7.0, 3.0),
+        ("5", &sum, 5.0, 7.0),
+    ] {
+        let mut deck = parse_str(&format!(
+            "t\n.param g=7\nX1 z s p={{g}}\n.subckt s out params: p=0 g={written}\n\
+             V1 out 0 {{p}}\n.ends\n.end\n"
+        ))
+        .unwrap();
+        assert_eq!(source_volts(&deck), [before], "{written}");
+        let Statement::SubcktDef(def) = &mut deck.statements[2] else {
+            panic!("the definition of s")
+        };
+        def.params[1].1.kind = edited.clone();
+        assert_eq!(source_volts(&deck), [after], "{written} edited");
+        let printed = deck.to_string();
+        let reparsed = parse_str(&printed).unwrap();
+        assert_eq!(source_volts(&reparsed), [after], "{printed}");
+        assert_eq!(reparsed.to_string(), printed);
+    }
 }
 
 /// A negation after an operator negates the next number, so the printer
