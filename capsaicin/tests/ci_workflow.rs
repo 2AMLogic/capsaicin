@@ -51,7 +51,7 @@ const ORACLE: &str = "tools/oracle/ngspice";
 /// Where `oracle.yml` caches the oracle build and the key it saves it under,
 /// which a workflow must share to reuse the build rather than repeat it.
 const ORACLE_CACHE_PATH: &str = "~/.cache/capsaicin/oracle";
-const ORACLE_CACHE_KEY: &str = "oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/oracle/ngspice.lock', 'tools/oracle/ngspice') }}";
+const ORACLE_CACHE_KEY: &str = "oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/oracle/ngspice.lock', 'tools/oracle/ngspice', 'tools/oracle/install-lock.sh') }}";
 /// Where the device-oracle workflow caches its PDK install, and the key it
 /// saves it under: the pdks commit the job was handed.
 const PDK_CACHE_PATH: &str = ".pdks";
@@ -1172,7 +1172,7 @@ const CACHE_RESTORE: &str = concat!(
     "        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9\n",
     "        with:\n",
     "          path: ~/.cache/capsaicin/oracle\n",
-    "          key: oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/oracle/ngspice.lock', 'tools/oracle/ngspice') }}",
+    "          key: oracle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/oracle/ngspice.lock', 'tools/oracle/ngspice', 'tools/oracle/install-lock.sh') }}",
 );
 
 /// The pinned oracle, built on a cache miss and checked against the pin.

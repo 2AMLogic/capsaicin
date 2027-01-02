@@ -101,8 +101,9 @@ Building needs a C toolchain with `make`, `bison` and `flex`, `curl`, and
 
 [`.github/workflows/oracle.yml`](../../.github/workflows/oracle.yml) runs on
 pull requests and on `main`, on Linux x86-64 and arm64. It restores
-`~/.cache/capsaicin/oracle` with `actions/cache`, keyed on `ngspice.lock`
-and the script, so a change to either builds once; then it runs
+`~/.cache/capsaicin/oracle` with `actions/cache`, keyed on `ngspice.lock`,
+the script and `install-lock.sh`, the install lock it shares with
+`tools/oracle/osdi`, so a change to any of them builds once; then it runs
 `tools/oracle/ngspice --version` and the tests.
 
 The workflow's second job runs the PSP and BSIM-CMG decks
@@ -149,9 +150,11 @@ test, independently of the script) and the configure options from
 `ngspice.lock`; `--path` names an executable that reports the same version;
 the pin is enforced (a binary reporting another version, a source with
 another checksum, a branch name as `PDKS_REF` and a foreign install
-directory are each refused); the oracle ignores `.spiceinit`; and only the
-lock file configures the pin. Configuration reads the release from that pin.
-Recorded measurements can include both in their provenance.
+directory are each refused); the install lock serializes its callers,
+recovers from a holder that is gone and is released on failure; the oracle
+ignores `.spiceinit`; and only the lock file configures the pin.
+Configuration reads the release from that pin. Recorded measurements can
+include both in their provenance.
 `capsaicin/tests/ci_workflow.rs` holds the device-oracle workflow to that
 pin: it writes no commit of its own and reads the pdks commit from
 `ngspice.lock`. It also checks that the workflow's `device-oracle/**` path

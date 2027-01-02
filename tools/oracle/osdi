@@ -51,17 +51,15 @@ NGSPICE_PIN=$SELF_DIR/ngspice.lock
 PIN_FILE=$SELF_DIR/osdi.lock
 ORACLE_HOME=${CAPSAICIN_ORACLE_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/capsaicin/oracle}
 LOCK=$ORACLE_HOME/.osdi-lock
-LOCK_WAIT=1800
-# Seconds a lock directory may exist without a pid file before it is treated
-# as abandoned (the holder was killed between creating the directory and
-# writing its pid).
-LOCK_NOPID=3
 
 die() { printf 'osdi: %s\n' "$*" >&2; exit 1; }
 log() { printf 'osdi: %s\n' "$*" >&2; }
 usage() {
   awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
 }
+
+# shellcheck source=tools/oracle/install-lock.sh
+source "$SELF_DIR/install-lock.sh"
 
 # lock_value FILE KEY: the value of the KEY= line.
 lock_value() {
@@ -217,30 +215,6 @@ verified() {
 }
 
 # --- the build -------------------------------------------------------------------
-
-# with_lock CMD...: run CMD holding the install lock, so concurrent callers
-# install once and wait rather than clobber the install.
-with_lock() {
-  local waited=0 nopid=0 owner
-  mkdir -p "$ORACLE_HOME"
-  until mkdir "$LOCK" 2>/dev/null; do
-    owner=$(cat "$LOCK/pid" 2>/dev/null || true)
-    if [[ $owner =~ ^[0-9]+$ ]] && kill -0 "$owner" 2>/dev/null; then
-      [ "$waited" -lt "$LOCK_WAIT" ] || die "pid $owner has held $LOCK for ${LOCK_WAIT}s"
-      sleep 2; waited=$((waited + 2))
-    elif [ -z "$owner" ] && [ "$nopid" -lt "$LOCK_NOPID" ]; then
-      sleep 1; nopid=$((nopid + 1))
-    else
-      log "removing the abandoned lock $LOCK (pid ${owner:-unknown})"
-      rm -rf "$LOCK"
-    fi
-  done
-  echo $$ >"$LOCK/pid"
-  trap 'rm -rf "$LOCK"' EXIT
-  "$@"
-  rm -rf "$LOCK"
-  trap - EXIT
-}
 
 check_prerequisites() {
   local missing=() c
