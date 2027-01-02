@@ -1,6 +1,5 @@
-# Benchmarks: the criterion harness of capsaicin-criterion, with its placeholder
-# benchmark, on every pull request and on every push to main, on Linux x86-64
-# and arm64.
+# Exercise the criterion harness and the BSIM4 block benchmark on Linux
+# x86-64 and arm64 on every pull request and push to main.
 #
 # The run proves that the harness builds and completes and that the record
 # prints, so the samples are cut to what that needs. A time measured on a
@@ -60,5 +59,10 @@ jobs:
       - name: Replay a recorded command
         # Builds and launches a bench target, so it is not in the test job.
         run: cargo test -p capsaicin-criterion --test replay -- --ignored
-      - name: Benchmark
+      - name: Benchmark the placeholder
         run: cargo bench -p capsaicin-criterion --bench placeholder -- --warm-up-time 1 --measurement-time 2 --sample-size 10
+      - name: Compare the BSIM4 block and scalar paths on the pinned cards
+        run: |
+          cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr --source gf180mcu_fd_pr
+          eval "$(cargo run -q -p capsaicin-corpus -- env)"
+          cargo bench -p capsaicin --bench bsim4_block -- --warm-up-time 0.1 --measurement-time 1 --sample-size 10

@@ -8,6 +8,10 @@ changed, and why it matters. The format is set out in
 
 ### Added
 
+- The `bsim4_block` benchmark compares per-instance DC evaluation on the
+  scalar and block paths and checks every output bit. Before running
+  `cargo bench`, [fetch and select the pinned sky130 and gf180mcu
+  libraries](docs/benchmarks.md#in-ci) (#700).
 - `capsaicin-modelcard`'s `Library::resolve_diodes` returns the diodes a
   wrapper subcircuit connects, with their nodes, cards and geometry. With it,
   the sky130 cells with internal nodes and the 20 V wrappers whose diodes

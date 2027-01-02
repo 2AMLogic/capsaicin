@@ -362,6 +362,8 @@ A pair runs scalar if either setup is unavailable or either lower body-bias
 limit is below −30 V, where the scalar continuation uses `hypot`. The last
 unpaired device and targets without these backends also run scalar.
 `Block::evaluate_scalar` evaluates the whole block through that path.
+The [per-instance comparison](profile/bsim4-block.md) times both entry
+points on the same profile biases with blocks of 2 to 4,096 instances.
 
 The block tests compare every field with `Dc::evaluate` by its bits,
 including signed zero. They also check the reason for each refusal and

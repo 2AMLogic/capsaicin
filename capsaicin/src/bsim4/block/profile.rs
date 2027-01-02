@@ -12,14 +12,14 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use capsaicin_modelcard::{Instance as Call, LibraryBuilder};
+#[path = "../../../benches/bsim4_block/workload.rs"]
+mod workload;
 
 use super::{Block, Outputs, CORE_CALLS, DIODE_CALLS};
-use crate::bsim4::{Dc, Instance, Params, Polarity};
+use workload::{device, BIASES, CARDS};
 
 const ROUNDS: usize = 9;
 const ROUND: Duration = Duration::from_millis(100);
-const BIASES: usize = 64;
 
 /// Times `call` over the biases and prints the median, minimum and maximum
 /// nanoseconds per call of the rounds, and the channel cores and junction
@@ -50,54 +50,12 @@ fn time(stage: &str, mut call: impl FnMut(usize)) {
     );
 }
 
-fn root(name: &str) -> String {
-    std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see the module documentation"))
-}
-
-/// The card and instance of one PDK MOSFET, at the typical corner and 27 C.
-fn device(pdk: &str, model: &str, w: f64, l: f64) -> (Dc, Instance) {
-    let builder = if pdk == "gf180mcu" {
-        let dir = root("CAPSAICIN_PDK_GF180MCU");
-        LibraryBuilder::new()
-            .include(format!("{dir}/design.spice"))
-            .lib_section(format!("{dir}/sm141064.spice"), "typical")
-    } else {
-        let dir = root("CAPSAICIN_PDK_SKY130");
-        LibraryBuilder::new().lib_section(format!("{dir}/models/sky130.lib.spice"), "tt")
-    };
-    let fet = builder
-        .load()
-        .expect("the pinned library loads")
-        .resolve(&Call::subckt(model).w(w).l(l))
-        .expect("the device resolves");
-    let mut params = Params::with_polarity(Polarity::Nmos);
-    assert!(params.set("version", fet.param("version").expect("a version")));
-    for (name, value) in &fet.params {
-        params.set(name, *value);
-    }
-    let mut instance = Instance {
-        temp: 27.0,
-        ..Instance::default()
-    };
-    for (name, value) in &fet.instance_params {
-        assert!(instance.set(name, *value), "{name}");
-    }
-    (instance.w, instance.l) = (fet.w, fet.l);
-    (Dc::new(params, Polarity::Nmos, 27.0), instance)
-}
-
 #[test]
 #[ignore = "a timing profile that reads the pinned PDK trees"]
 fn stages() {
-    for (pdk, model, w, l, vdd) in [
-        ("gf180mcu", "nfet_03v3", 10.0e-6, 1.0e-6, 3.3),
-        ("sky130", "sky130_fd_pr__nfet_01v8", 1.0, 0.15, 1.8),
-    ] {
+    for (pdk, model, w, l, vdd) in CARDS {
         let (dc, inst) = device(pdk, model, w, l);
-        let bias = |i: usize| {
-            let f = i as f64 / BIASES as f64;
-            (vdd * f, vdd * (1.0 - 0.7 * f), -0.3 * f)
-        };
+        let bias = |i| workload::bias(vdd, i);
         println!(
             "{pdk} {model} w={:e} l={:e} rbodymod={}; ns per call",
             inst.w, inst.l, dc.params.rbodymod
