@@ -227,7 +227,6 @@ pub fn expand(deck: &Deck) -> Result<FlatCircuit> {
         deck,
         subckts: HashMap::new(),
         globals: Vec::new(),
-        global_params: HashMap::new(),
         elements: Vec::new(),
         names: HashSet::new(),
         sensing: Vec::new(),
@@ -253,11 +252,10 @@ pub fn expand(deck: &Deck) -> Result<FlatCircuit> {
         .flatten()
         .collect();
     let empty = HashMap::new();
-    expander.global_params = expander.resolve_assignments(&assignments, &empty, &empty)?;
-    let globals = expander.global_params.clone();
+    let global_params = expander.resolve_assignments(&assignments, &empty, &empty)?;
     let scope = Scope {
         locals: &empty,
-        globals: &globals,
+        globals: &global_params,
     };
     for statement in &deck.statements {
         if let Statement::Element(element) = statement {
@@ -307,7 +305,6 @@ struct Expander<'a> {
     /// Every subcircuit definition by qualified name: `s`, `s.inner`.
     subckts: HashMap<String, &'a SubcktDef>,
     globals: Vec<String>,
-    global_params: HashMap<String, f64>,
     elements: Vec<FlatElement>,
     names: HashSet<String>,
     /// Elements whose referenced source or inductor is resolved after the
@@ -789,7 +786,7 @@ impl<'a> Expander<'a> {
             .filter(|(k, _)| !bound.contains_key(k))
             .cloned()
             .collect();
-        let locals = self.resolve_assignments(&defaults, &bound, &self.global_params)?;
+        let locals = self.resolve_assignments(&defaults, &bound, caller.globals)?;
         let body_params: Vec<(String, Expr)> = def
             .body
             .iter()
@@ -799,11 +796,10 @@ impl<'a> Expander<'a> {
             })
             .flatten()
             .collect();
-        let locals = self.resolve_assignments(&body_params, &locals, &self.global_params)?;
-        let globals = self.global_params.clone();
+        let locals = self.resolve_assignments(&body_params, &locals, caller.globals)?;
         let scope = Scope {
             locals: &locals,
-            globals: &globals,
+            globals: caller.globals,
         };
         let child_path = format!("{path}{}.", inst.name);
         let nested_context = format!("{qualified}.");
