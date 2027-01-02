@@ -831,6 +831,16 @@ fn selection_narrows_to_a_pdk_and_honours_only_and_ci() {
         run::selection(&m, Some("fix"), &["slow".to_string()], true),
         Selection::Ids(vec![])
     );
+    // --only takes an unverified deck, and keeps the manifest's order.
+    let named = ["fix-unverified".to_string(), "one".to_string()];
+    assert_eq!(
+        run::selection(&m, None, &named, false),
+        Selection::Ids(vec!["one".into(), "fix-unverified".into()])
+    );
+    assert_eq!(
+        run::selection(&m, None, &named, true),
+        Selection::Ids(vec!["one".into()])
+    );
     let oracle = fake_oracle("echo raw > \"$raw\"");
     let report = run_with(
         oracle,

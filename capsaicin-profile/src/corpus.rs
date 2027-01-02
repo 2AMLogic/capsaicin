@@ -201,12 +201,10 @@ fn selected<'a>(m: &'a Manifest, options: &CorpusOptions) -> Result<Vec<&'a Deck
         return Err(Error::Usage(format!("{} in the manifest", bad.join(", "))));
     }
     let selection = run::selection(m, options.pdk.as_deref(), &options.only, options.ci);
-    let includes = |deck: &Deck| match &selection {
-        run::Selection::Verified => deck.verified,
-        run::Selection::Ci => deck.ci,
-        run::Selection::Ids(ids) => ids.iter().any(|id| id == &deck.id),
-    };
-    Ok(m.deck.iter().filter(|deck| includes(deck)).collect())
+    Ok(m.deck
+        .iter()
+        .filter(|deck| selection.includes(deck))
+        .collect())
 }
 
 fn deck_info(m: &Manifest, deck: &Deck) -> DeckInfo {
