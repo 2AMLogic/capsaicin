@@ -170,6 +170,11 @@ No capsaicin-against-reference number has been published. The reference side
 of the sweep benchmark has its baseline; it is below, under "Reference
 baseline of the sweep benchmark".
 
+The [BSIM4 block benchmark](profile/bsim4-block.md) compares the per-instance
+cost of `Block::evaluate` with `Block::evaluate_scalar` on two pinned
+cards. It records both paths and both run orders separately. Like the
+other in-engine measurements below, it has no reference simulator timing.
+
 The nine timings in the Record of [`docs/verilog-a.md`](verilog-a.md) are
 out of scope for this table: they time three in-engine forms of a toy
 model, with no circuit and no reference run, so the `Reference` and `Ratio`
