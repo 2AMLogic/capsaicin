@@ -6,10 +6,10 @@
 //!
 //! * top-level `.param` cards are evaluated first, using the last
 //!   assignment to each name. A parameter may refer to one defined later;
-//! * an `X` instance's `name=value` arguments are evaluated in the caller's
-//!   scope and bound to the subcircuit's parameters; defaults not overridden
-//!   are evaluated in the new scope, in any order that works;
-//! * `.param` cards inside the body are then evaluated in that scope;
+//! * the parameters of an `X` instance are the subcircuit's formal
+//!   parameters and the `.param` cards of its body, resolved together. An
+//!   explicit `name=value` replaces either definition of its name, and a
+//!   body assignment replaces a formal default;
 //! * node `0` and the nodes of `.global` keep their names; every other node
 //!   of an instance is prefixed with the instance path, `x1.n`, `x1.x2.n`;
 //! * element names get the same prefix, so `x1.r1` is unique.
@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::error::{Error, ErrorKind, Result};
-use crate::expr::{Expr, NoParams, ParamScope};
+use crate::expr::{Expr, ExprKind, NoParams, ParamScope, UnaryOp};
 use crate::source::Span;
 
 /// Maximum depth of nested subcircuit instances.
@@ -224,6 +224,60 @@ impl FlatCircuit {
     }
 }
 
+/// The last assignment to each name, in the order those assignments appear,
+/// and the set of their names.
+fn last_assignments<'e>(
+    assignments: impl DoubleEndedIterator<Item = &'e (String, Expr)>,
+) -> (Vec<&'e (String, Expr)>, HashSet<&'e str>) {
+    let mut names = HashSet::new();
+    let mut last: Vec<_> = assignments
+        .rev()
+        .filter(|(name, _)| names.insert(name.as_str()))
+        .collect();
+    last.reverse();
+    (last, names)
+}
+
+/// The `name=value` assignments of the `.param` cards among `statements`.
+fn param_assignments(statements: &[Statement]) -> impl DoubleEndedIterator<Item = &(String, Expr)> {
+    statements.iter().flat_map(|s| match s {
+        Statement::Param(card) => card.assignments.as_slice(),
+        _ => &[],
+    })
+}
+
+/// Whether `expr` is a number with at most one sign.
+fn is_literal(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Num(_) => true,
+        ExprKind::Unary(UnaryOp::Neg, operand) => matches!(operand.kind, ExprKind::Num(_)),
+        _ => false,
+    }
+}
+
+/// The dependency level of the definition of `name`: 0 when it reads no
+/// other name in `names`, otherwise one more than the highest level it
+/// reads. The error is the first name it reads that has no level yet.
+fn level<'e>(
+    name: &str,
+    definition: &'e Expr,
+    names: &HashSet<&str>,
+    levels: &HashMap<&str, usize>,
+) -> std::result::Result<usize, &'e str> {
+    let mut level = Ok(0);
+    definition.walk(&mut |e| {
+        if let ExprKind::Ident(read) = &e.kind {
+            if read != name && names.contains(read.as_str()) {
+                level = level.and_then(|highest: usize| match levels.get(read.as_str()) {
+                    Some(below) => Ok(highest.max(below + 1)),
+                    None => Err(read.as_str()),
+                });
+            }
+        }
+    });
+    level
+}
+
 /// Expands `deck`.
 pub fn expand(deck: &Deck) -> Result<FlatCircuit> {
     let mut expander = Expander {
@@ -245,16 +299,7 @@ pub fn expand(deck: &Deck) -> Result<FlatCircuit> {
             }
         }
     }
-    let assignments: Vec<(String, Expr)> = deck
-        .statements
-        .iter()
-        .filter_map(|s| match s {
-            Statement::Param(card) => Some(card.assignments.iter().cloned()),
-            _ => None,
-        })
-        .flatten()
-        .collect();
-    let scope = expander.resolve_assignments(&assignments, HashMap::new(), &NoParams)?;
+    let scope = expander.resolve_globals()?;
     for statement in &deck.statements {
         if let Statement::Element(element) = statement {
             expander.flatten_element(element, "", &scope, "", &mut Vec::new(), &HashMap::new())?;
@@ -344,23 +389,13 @@ impl<'a> Expander<'a> {
             .transpose()
     }
 
-    /// Evaluates the last assignment to each name, in order, on top of
-    /// `values`. A pending assignment shadows any earlier binding of its name
-    /// for other assignments in this pass. Assignments with unresolved
-    /// dependencies are retried until no assignment succeeds.
-    fn resolve_assignments(
-        &self,
-        assignments: &[(String, Expr)],
-        mut values: HashMap<String, f64>,
-        parent: &dyn ParamScope,
-    ) -> Result<HashMap<String, f64>> {
-        let mut unresolved = HashSet::new();
-        let mut pending: Vec<_> = assignments
-            .iter()
-            .rev()
-            .filter(|(name, _)| unresolved.insert(name.as_str()))
-            .collect();
-        pending.reverse();
+    /// Evaluates the last top-level assignment to each name, in order. A
+    /// reference to a pending name waits for its value. Assignments with
+    /// unresolved dependencies are retried until no assignment succeeds.
+    fn resolve_globals(&self) -> Result<HashMap<String, f64>> {
+        let mut values = HashMap::new();
+        let (mut pending, mut unresolved) =
+            last_assignments(param_assignments(&self.deck.statements));
         while !pending.is_empty() {
             let remaining = pending.len();
             let mut first_error = None;
@@ -368,7 +403,7 @@ impl<'a> Expander<'a> {
                 let scope = AssignmentScope {
                     scope: Scope {
                         locals: &values,
-                        parent,
+                        parent: &NoParams,
                     },
                     unresolved: &unresolved,
                     current: name,
@@ -388,6 +423,89 @@ impl<'a> Expander<'a> {
             if pending.len() == remaining {
                 return Err(first_error.expect("each pending assignment failed"));
             }
+        }
+        Ok(values)
+    }
+
+    /// Resolves the parameters of one call of `def`, as ngspice-47 does
+    /// (measured; `tests/probes/subckt_parameter_collisions.sp`).
+    ///
+    /// The definition of a name is its last assignment among the formal
+    /// defaults and then the body's `.param` cards. Definitions are taken by
+    /// dependency level, and in textual order within a level. An explicit
+    /// value on the call replaces the definition's expression and keeps its
+    /// place. Parameters whose value is a plain number are bound before all
+    /// others.
+    ///
+    /// Every expression sees the names bound so far and then the caller's
+    /// scope. So an explicit expression reads the callee's binding of a
+    /// name when there already is one, and the caller's otherwise.
+    fn resolve_instance(
+        &self,
+        def: &SubcktDef,
+        inst: &SubcktInstance,
+        caller: &dyn ParamScope,
+    ) -> Result<HashMap<String, f64>> {
+        let mut explicit = HashMap::new();
+        for (key, expr) in &inst.params {
+            if !def.params.iter().any(|(k, _)| k == key) {
+                return Err(self.error(
+                    ErrorKind::UnknownParameter,
+                    expr.span,
+                    format!("'{key}' is not a parameter of subcircuit '{}'", def.name),
+                ));
+            }
+            explicit.insert(key.as_str(), expr);
+        }
+        let (mut definitions, names) =
+            last_assignments(def.params.iter().chain(param_assignments(&def.body)));
+        let mut levels = HashMap::new();
+        while levels.len() < definitions.len() {
+            let known = levels.len();
+            let mut first_wait = None;
+            for (name, definition) in &definitions {
+                if levels.contains_key(name.as_str()) {
+                    continue;
+                }
+                match level(name, definition, &names, &levels) {
+                    Ok(level) => {
+                        levels.insert(name.as_str(), level);
+                    }
+                    Err(read) => {
+                        first_wait.get_or_insert((name, definition, read));
+                    }
+                }
+            }
+            if let (true, Some((name, definition, read))) = (levels.len() == known, first_wait) {
+                // ngspice refuses a cycle even when an explicit value on the
+                // call would break it.
+                return Err(self.error(
+                    ErrorKind::UndefinedParameter,
+                    definition.span,
+                    format!(
+                        "parameter '{name}' reads '{read}', \
+                         which a circular definition leaves undefined"
+                    ),
+                ));
+            }
+        }
+        definitions.sort_by_key(|(name, _)| levels[name.as_str()]);
+
+        let (literals, expressions): (Vec<_>, Vec<_>) = definitions
+            .into_iter()
+            .map(|(name, definition)| {
+                let value = explicit.get(name.as_str()).copied();
+                (name, value.unwrap_or(definition))
+            })
+            .partition(|(_, value)| is_literal(value));
+        let mut values = HashMap::new();
+        for (name, expr) in literals.into_iter().chain(expressions) {
+            let scope = Scope {
+                locals: &values,
+                parent: caller,
+            };
+            let value = self.eval(expr, &scope)?;
+            values.insert(name.clone(), value);
         }
         Ok(values)
     }
@@ -767,34 +885,7 @@ impl<'a> Expander<'a> {
                 ),
             ));
         }
-        let mut bound = HashMap::new();
-        for (key, expr) in &inst.params {
-            if !def.params.iter().any(|(k, _)| k == key) {
-                return Err(self.error(
-                    ErrorKind::UnknownParameter,
-                    expr.span,
-                    format!("'{key}' is not a parameter of subcircuit '{}'", def.name),
-                ));
-            }
-            bound.insert(key.clone(), self.eval(expr, caller)?);
-        }
-        let defaults: Vec<(String, Expr)> = def
-            .params
-            .iter()
-            .filter(|(k, _)| !bound.contains_key(k))
-            .cloned()
-            .collect();
-        let locals = self.resolve_assignments(&defaults, bound, caller)?;
-        let body_params: Vec<(String, Expr)> = def
-            .body
-            .iter()
-            .filter_map(|s| match s {
-                Statement::Param(card) => Some(card.assignments.iter().cloned()),
-                _ => None,
-            })
-            .flatten()
-            .collect();
-        let locals = self.resolve_assignments(&body_params, locals, caller)?;
+        let locals = self.resolve_instance(def, inst, caller)?;
         let scope = Scope {
             locals: &locals,
             parent: caller,

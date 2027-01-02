@@ -1049,6 +1049,17 @@ fn expansion_errors_name_the_offending_statement() {
             "<string>:4:12: error[unknown_parameter]: 'q' is not a parameter of subcircuit 's'",
         ),
         (
+            // As in ngspice-47, neither the global `g` nor the value on the
+            // call breaks the cycle.
+            "t\n.param g=7\n.subckt s a params: p={g} g={p}\nR1 a 0 {p}\n.ends\nX1 1 s p=20\n",
+            "<string>:3:24: error[undefined_parameter]: parameter 'p' reads 'g', which a circular definition leaves undefined",
+        ),
+        (
+            // `x` is a number and is bound first, but `p` is evaluated before `y`.
+            "t\n.subckt s a params: p=0 y=0 x=0\nR1 a 0 {p}\n.ends\nX1 1 s p={y} y={x} x=3\n",
+            "<string>:5:11: error[undefined_parameter]: undefined parameter 'y'",
+        ),
+        (
             "t\n.subckt s a\n.ends\n.subckt s a\n.ends\n",
             "<string>:4:1: error[duplicate_name]: subcircuit 's' is defined twice",
         ),

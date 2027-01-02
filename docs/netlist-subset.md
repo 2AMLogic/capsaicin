@@ -178,15 +178,11 @@ into a flat circuit:
 1. Top-level `.param` cards are evaluated (see above); the values are the
    global parameters.
 2. Every top-level element is emitted with its values evaluated.
-3. An `X` instance evaluates its `name=value` arguments in the caller's
-   scope and binds them to the subcircuit's parameters. A name that is
-   not a parameter of the subcircuit is `error[unknown_parameter]`.
-4. Defaults that were not overridden are evaluated in the new scope.
-   The body then evaluates its `.param` cards in that scope, using the
-   last assignment from those cards for each name. Other assignments
-   in the same pass wait for that value even if an outer scope defines
-   the name. A direct self-reference can use the value available before
-   the pass, as in `tests/probes/subckt_parameter_shadowing.sp`.
+3. An `X` instance may set the subcircuit's parameters with `name=value`.
+   A name that is not a parameter of the subcircuit is
+   `error[unknown_parameter]`.
+4. The instance's formal parameters and the `.param` cards of its body
+   are resolved together, as [described below](#parameters-of-a-call).
 5. The instance's formal nodes map to the nodes it connects to. Node `0`
    and `.global` nodes keep their names; every other node of the body is
    prefixed with the instance path, as is every element name: `x1.r1`,
@@ -195,13 +191,62 @@ into a flat circuit:
    the instance's own scope first, then in each enclosing instance, then
    at the top level.
 
-Defaults, body `.param` expressions and element values look up a name in
-the current instance first, then in each enclosing instance from nearest
-to outermost, then among the global parameters. An explicit `X` argument
-starts the same search in the caller. Each child sees its parent's
-resolved formal parameters and final body assignments, even those written
-after the child's `X` line. The deck `tests/probes/subckt_enclosing_params.sp`
-checks these rules across multiple calls and nesting levels.
+### Parameters of a call
+
+Each name gets one value per call. An explicit value on the `X` line wins
+over a `.param` card in the body, which wins over the formal default. With
+several assignments of one kind, the last wins.
+
+The order of evaluation decides which value an expression reads. It comes
+from the definitions in the subcircuit, where the definition of a name is
+its last assignment, body cards after formal defaults:
+
+- Definitions that read no other parameter of the subcircuit are at the
+  lowest level. Any other is one level above the highest it reads. Lower
+  levels go first, and textual order decides within a level.
+- An explicit value is evaluated in place of the definition it replaces.
+  The order of the arguments on the `X` line does not matter.
+- A parameter whose value is a plain number, such as `5`, `2k` or `{-5}`,
+  is bound before all the others.
+
+An expression looks up a name among the parameters of the call bound so
+far, then in each enclosing instance from nearest to outermost, then among
+the global parameters. A default or a body assignment therefore always reads
+the final value of another parameter of the same call. A direct
+self-reference, such as `.param g={g+1}` or `X1 a s g={g}`, reads `g` from
+the caller.
+
+An explicit expression can read a parameter of the callee, where many
+languages would read the caller's. With `.param g=7` at the top level and
+`X1 2 s p={g}`:
+
+| Parameters of `s` | `p` | Why |
+|---|---|---|
+| `p=0 g=5` | 5 | `g` is a plain number |
+| `g={2+3} p=0` | 5 | `g` is evaluated before `p` |
+| `p=0 g={2+3}` | 7 | `g` is not bound yet, so the caller's is read |
+
+Each child sees its parent's resolved parameters, even those written after
+the child's `X` line.
+
+These rules were measured on ngspice-47 (2027-01-02). The decks
+`subckt_parameter_collisions.sp`, `subckt_parameter_shadowing.sp`,
+`subckt_enclosing_params.sp` and `subckt_params.sp` in
+[`tests/probes`](../capsaicin-netlist/tests/probes) check them. ngspice
+also refuses a circular definition when the `X` line gives one of its
+parameters a value, and so does `expand`, with `error[undefined_parameter]`.
+
+Two differences remain:
+
+- A number in braces with a space or parentheses around it, such as `{5 }`
+  or `{(5)}`, is a plain number here and an expression in ngspice. With
+  `.param g=7`, `X1 2 s p={g}` and the formal list `p=0 g={5 }`, `p` is 5
+  here and 7 in ngspice. The parser does not keep that spelling, and a
+  value that depends on it is not worth reproducing.
+- ngspice refuses a cycle that passes through an assignment replaced by a
+  later one in the subcircuit, as with the formal list `p={g} g={p}` and
+  `.param g=3` in the body. The replaced assignment is ignored here, so `p`
+  and `g` are 3.
 
 A subcircuit that instantiates itself is `error[recursive_subcircuit]`.
 Nesting is limited to 100 levels of instances and 100 levels of
