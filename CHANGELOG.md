@@ -274,8 +274,9 @@ changed, and why it matters. The format is set out in
 - `capsaicin-netlist` resolves a subcircuit call as ngspice 47 does when its
   explicit values, formal defaults and body `.param` cards share names. An
   explicit value now wins over a body assignment, and an explicit expression
-  can read the callee's parameters. Such decks expanded to other values
-  before (#712).
+  can read the callee's parameters. A default or body assignment that reads
+  `temper` is evaluated last and wins even over an explicit value. Such decks
+  expanded to other values before (#712).
 - Nested subcircuits in `capsaicin-netlist` now find parameters in the
   nearest enclosing instance that defines them. Previously expansion
   could use a global value or report an undefined parameter (#709).

@@ -195,7 +195,8 @@ into a flat circuit:
 
 Each name gets one value per call. An explicit value on the `X` line wins
 over the last `.param` assignment to that name in the body, which wins over
-the formal default. Repeating a name in the formal list or in the arguments
+the formal default, except for [definitions that read
+`temper`](#definitions-that-read-temper). Repeating a name in the formal list or in the arguments
 of one `X` line is `error[duplicate_name]`.
 
 The order of evaluation decides which value an expression reads.
@@ -237,7 +238,8 @@ Even a default can read the caller. With the same global `g=7` and
 `error[undefined_parameter]`. The equivalent test `p={g<4}` stays after
 `g=3` and gives 1.
 
-Step 4 depends on spelling. An early value starts with a number that has at
+Step 4 depends on spelling. It never moves a definition that reads
+`temper`. An early value starts with a number that has at
 most one sign, so `{-5}` and `{+5}` are early but `{+-5}` is not. After
 that number, the operators `<`, `>`, `%`, `&&`, `||`, `!` and `?:` can occur.
 Parentheses, a trailing space inside the braces, or any of `+`, `-`, `*`,
@@ -248,12 +250,36 @@ keeps the original spelling if rewriting it would change this order. If a
 program has replaced a parsed value, both expansion and the printer use the
 new value as printed.
 
+#### Definitions that read `temper`
+
+`temper` is ngspice's circuit temperature, but a parameter may have that
+name. A header default or body assignment that reads `temper`, directly or
+through another such definition of the same subcircuit, takes no part in
+steps 1 to 4, apart from the check for header cycles. It is evaluated after
+them from the final values of the call. The last such definition of a name
+wins over every other value, even one on the `X` line. A definition of this
+kind that reads its own name is `error[undefined_parameter]`.
+
+These values hold with or without a global `temper`.
+
+| Call | Parameters of `s` | `p` | Why |
+|---|---|---|---|
+| `X1 2 s` | `p={4>temper} temper=3` | 1 | the local `temper` is read, unlike `g` in `{4>g}` |
+| `X1 2 s temper=9` | `p={4>temper} temper=3` | 0 | `temper` itself can be set on the call |
+| `X1 2 s p=9` | `p={temper} temper=3` | 3 | the explicit value is ignored |
+| `X1 2 s q=5` | `p={q+1} q={temper} temper=3` | 4 | `p` reads `temper` through `q` |
+
+An explicit value that reads `temper` follows steps 3 and 4 as usual.
+
+#### Nested instances and measurements
+
 Each child sees its parent's resolved parameters, even those written after
 the child's `X` line.
 
 These rules were measured on ngspice-47 (2027-01-02). The decks
 `subckt_parameter_collisions.sp`, `subckt_parameter_shadowing.sp`,
-`subckt_enclosing_params.sp` and `subckt_params.sp` in
+`subckt_enclosing_params.sp`, `subckt_params.sp` and
+`subckt_temper_parameters.sp` in
 [`tests/probes`](../capsaicin-netlist/tests/probes) check them.
 
 A subcircuit that instantiates itself is `error[recursive_subcircuit]`.
@@ -509,6 +535,11 @@ where the oracle is inconsistent.
 * A call can set only parameters declared in the `.subckt` header. With
   `.subckt s out params: p=1` and `.param q=3` in the body, `X1 z s q=2`
   sets `q` to 2 in ngspice and is `error[unknown_parameter]` here.
+* ngspice stops with an error in three cases that expand here: a subcircuit
+  that reads a global parameter defined from `temper`, a nested instance
+  that reads such a parameter of an enclosing one, and an explicit value
+  such as `p={temper+1}` that computes with `temper`, unless the call
+  ignores it.
 * `R1 1 2 1k 2k` is an error here; ngspice reads `1k` as a model name.
 * Unknown dot cards are errors here; ngspice warns on them.
 * Include cycles and deep nesting are errors here; ngspice would loop.

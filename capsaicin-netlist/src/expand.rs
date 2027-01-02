@@ -305,6 +305,47 @@ pub(crate) fn binds_early(text: &str) -> bool {
         && !unsigned[end..].contains(['+', '-', '*', '/', '^', '=', '(', '{'])
 }
 
+/// Whether `expr` reads a parameter for which `wanted` holds.
+fn reads(expr: &Expr, wanted: impl Fn(&str) -> bool) -> bool {
+    let mut found = false;
+    expr.walk(&mut |e| {
+        if let ExprKind::Ident(read) = &e.kind {
+            found |= wanted(read);
+        }
+    });
+    found
+}
+
+/// The definitions of `def`, in its header or body, that read `temper` or
+/// the name of another such definition.
+///
+/// ngspice-47 takes these out of the call and substitutes their expressions
+/// wherever the name is used, so they see the final values and win over
+/// every other value of the name.
+fn temper_definitions(def: &SubcktDef) -> Vec<&Expr> {
+    let mut names = HashSet::from(["temper"]);
+    let mut pending: Vec<_> = def
+        .params
+        .iter()
+        .chain(param_assignments(&def.body))
+        .collect();
+    let mut found = Vec::new();
+    loop {
+        let known = found.len();
+        pending.retain(|(name, value)| {
+            let deferred = reads(value, |read| names.contains(read));
+            if deferred {
+                names.insert(name);
+                found.push(value);
+            }
+            !deferred
+        });
+        if found.len() == known {
+            return found;
+        }
+    }
+}
+
 /// The dependency level of the definition of `name`: 0 when it reads no
 /// other name in `names`, otherwise one more than the highest level it
 /// reads. The error is the first name it reads that has no level yet.
@@ -334,6 +375,7 @@ pub fn expand(deck: &Deck) -> Result<FlatCircuit> {
         deck,
         subckts: HashMap::new(),
         early: HashSet::new(),
+        deferred: HashSet::new(),
         globals: Vec::new(),
         elements: Vec::new(),
         names: HashSet::new(),
@@ -386,6 +428,9 @@ struct Expander<'a> {
     /// The parameter values of `deck` that a call binds first, by address:
     /// see [`binds_early`].
     early: HashSet<*const Expr>,
+    /// The definitions a call evaluates last, by address: see
+    /// [`temper_definitions`].
+    deferred: HashSet<*const Expr>,
     globals: Vec<String>,
     elements: Vec<FlatElement>,
     names: HashSet<String>,
@@ -515,10 +560,25 @@ impl<'a> Expander<'a> {
         // Order the header on its own first. A body assignment cannot
         // repair a header cycle, and ties in the second pass inherit the
         // order established by the first.
-        let mut definitions = self.ordered_definitions(def.params.iter())?;
-        let mut body = param_assignments(&def.body).peekable();
-        if body.peek().is_some() {
+        let header = self.ordered_definitions(def.params.iter())?;
+        let (mut deferred, mut definitions): (Vec<_>, Vec<_>) =
+            header.into_iter().partition(|d| self.is_deferred(d));
+        let (deferred_body, body): (Vec<_>, Vec<_>) =
+            param_assignments(&def.body).partition(|d| self.is_deferred(d));
+        if !body.is_empty() {
             definitions = self.ordered_definitions(definitions.into_iter().chain(body))?;
+        }
+        if !deferred_body.is_empty() {
+            deferred = self.ordered_definitions(deferred.into_iter().chain(deferred_body))?;
+        }
+        for (name, value) in &deferred {
+            if reads(value, |read| read == name) {
+                return Err(self.error(
+                    ErrorKind::UndefinedParameter,
+                    value.span,
+                    format!("parameter '{name}' depends on 'temper' and cannot read itself"),
+                ));
+            }
         }
 
         // Substitute in place before moving early values to the front,
@@ -531,8 +591,10 @@ impl<'a> Expander<'a> {
                 (name, value.unwrap_or(definition))
             })
             .partition(|(_, value)| self.early.contains(&std::ptr::from_ref(*value)));
+        // An explicit value does not replace a deferred definition.
+        let deferred = deferred.into_iter().map(|(name, value)| (name, value));
         let mut values = HashMap::new();
-        for (name, expr) in early.into_iter().rev().chain(rest) {
+        for (name, expr) in early.into_iter().rev().chain(rest).chain(deferred) {
             let scope = Scope {
                 locals: &values,
                 parent: caller,
@@ -541,6 +603,10 @@ impl<'a> Expander<'a> {
             values.insert(name.clone(), value);
         }
         Ok(values)
+    }
+
+    fn is_deferred(&self, (_, value): &(String, Expr)) -> bool {
+        self.deferred.contains(&std::ptr::from_ref(value))
     }
 
     fn collect_subckts(&mut self, statements: &'a [Statement], prefix: &str) -> Result<()> {
@@ -561,9 +627,10 @@ impl<'a> Expander<'a> {
         Ok(())
     }
 
-    /// Finds the values that calls bind first. [`parameter_text`] runs the
-    /// recursive expression parser, so this visits each value once, before
-    /// expansion descends into nested instances.
+    /// Finds the values that calls bind first and the definitions they
+    /// evaluate last. [`parameter_text`] runs the recursive expression
+    /// parser, so this visits each value once, before expansion descends
+    /// into nested instances.
     fn classify_parameters(&mut self) {
         let deck = self.deck;
         let bodies = self.subckts.values().map(|def| def.body.as_slice());
@@ -575,6 +642,12 @@ impl<'a> Expander<'a> {
                 Statement::Element(Element::SubcktInstance(inst)) => Some(&inst.params),
                 _ => None,
             });
+        self.deferred = self
+            .subckts
+            .values()
+            .flat_map(|def| temper_definitions(def))
+            .map(std::ptr::from_ref)
+            .collect();
         self.early = self
             .subckts
             .values()

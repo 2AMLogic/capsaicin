@@ -1079,6 +1079,12 @@ fn expansion_errors_name_the_offending_statement() {
             "<string>:5:11: error[undefined_parameter]: undefined parameter 'g'",
         ),
         (
+            // ngspice-47 substitutes a definition reading `temper` into
+            // itself and fails, whatever the global p or the call says.
+            "t\n.param p=7\n.subckt s a params: p={p+temper} temper=3\nV1 a 0 {p}\n.ends\nX1 1 s p=1\n",
+            "<string>:3:24: error[undefined_parameter]: parameter 'p' depends on 'temper' and cannot read itself",
+        ),
+        (
             // `x` is a number and is bound first, but `p` is evaluated before `y`.
             "t\n.subckt s a params: p=0 y=0 x=0\nR1 a 0 {p}\n.ends\nX1 1 s p={y} y={x} x=3\n",
             "<string>:5:11: error[undefined_parameter]: undefined parameter 'y'",

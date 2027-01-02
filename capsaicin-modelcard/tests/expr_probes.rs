@@ -13,9 +13,9 @@
 //! - `unscaled_c.sp` drives `obare` with a bare literal and `oparam` with the
 //!   parameter `cval`, so neither node is `v(o<id>)` for a parameter `id`.
 //! - `subckt_enclosing_params.sp`, `subckt_parameter_collisions.sp`,
-//!   `subckt_parameter_shadowing.sp` and `subckt_params.sp` probe parameters
-//!   that the expander resolves per subcircuit call. This test reads only
-//!   global parameters.
+//!   `subckt_parameter_shadowing.sp`, `subckt_params.sp` and
+//!   `subckt_temper_parameters.sp` probe parameters that the expander
+//!   resolves per subcircuit call. This test reads only global parameters.
 //! - `endl_other_name.sp` reads `vslow`, `vfast`, `vtyp` and `vleak` out of
 //!   `.lib` sections into nodes of other names.
 //!
@@ -48,12 +48,13 @@ const CONVENTION: &str = "every value is v(o<id>) at the operating point";
 
 /// The decks of that directory deliberately not compared here; the module
 /// comment says why. Any other deck outside the convention fails the test.
-const NOT_COMPARED: [&str; 6] = [
+const NOT_COMPARED: [&str; 7] = [
     "endl_other_name.sp",
     "subckt_enclosing_params.sp",
     "subckt_parameter_collisions.sp",
     "subckt_parameter_shadowing.sp",
     "subckt_params.sp",
+    "subckt_temper_parameters.sp",
     "unscaled_c.sp",
 ];
 

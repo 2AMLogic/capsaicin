@@ -166,11 +166,16 @@ fn source_volts(deck: &Deck) -> Vec<f64> {
 
 #[test]
 fn printing_preserves_subcircuit_parameter_order() {
-    let deck = parse_str(include_str!("probes/subckt_parameter_collisions.sp")).unwrap();
-    let printed = deck.to_string();
-    let reparsed = parse_str(&printed).unwrap();
-    assert_eq!(source_volts(&reparsed), source_volts(&deck));
-    assert_eq!(reparsed.to_string(), printed);
+    for text in [
+        include_str!("probes/subckt_parameter_collisions.sp"),
+        include_str!("probes/subckt_temper_parameters.sp"),
+    ] {
+        let deck = parse_str(text).unwrap();
+        let printed = deck.to_string();
+        let reparsed = parse_str(&printed).unwrap();
+        assert_eq!(source_volts(&reparsed), source_volts(&deck));
+        assert_eq!(reparsed.to_string(), printed);
+    }
 }
 
 /// Finding the order of a call reparses its values. That must not happen at

@@ -38,3 +38,6 @@ v(spaced_minus) = -5.00000000000000e+00
 v(continued_minus) = -5.00000000000000e+00
 v(continued_sign) = -5.00000000000000e+00
 v(continued_less) = 1.000000000000000e+00
+v(local_temper) = 1.000000000000000e+00
+v(local_temper_name) = 1.000000000000000e+00
+v(local_temper_false) = 0.000000000000000e+00

@@ -1,6 +1,6 @@
 * One call's explicit values, formal defaults and body assignments share names.
-* observe: body_vs_explicit default_reads_body explicit_reads_formal explicit_reads_body control self_default self_explicit swap_a swap_b reads_expr keeps_place body_moves depends_first late_level explicit_literal signed superseded nested_outer nested_caller nested_callee body_y header_y number_left name_left inclusive grouped trailing explicit_comparison body_conditional spaced_literal grouped_literal plus_minus plus_minus_explicit plus_minus_less plus spaced_minus continued_minus continued_sign continued_less
-.param g=7 a=1 p=100
+* observe: body_vs_explicit default_reads_body explicit_reads_formal explicit_reads_body control self_default self_explicit swap_a swap_b reads_expr keeps_place body_moves depends_first late_level explicit_literal signed superseded nested_outer nested_caller nested_callee body_y header_y number_left name_left inclusive grouped trailing explicit_comparison body_conditional spaced_literal grouped_literal plus_minus plus_minus_explicit plus_minus_less plus spaced_minus continued_minus continued_sign continued_less local_temper local_temper_name local_temper_false
+.param g=7 a=1 p=100 temper=7
 
 * The five cases of issue 711.
 X1 body_vs_explicit s1 p=20
@@ -172,4 +172,16 @@ X35 continued_sign s14 p={g} g={-
 +5}
 X36 continued_less s14 p={g} g={4<
 +5}
+
+* Unlike number_left, {4>temper} uses the local temper and not the global.
+* subckt_temper_parameters.sp has the rest of that rule.
+X37 local_temper s37
+.subckt s37 out params: p={4>temper} temper=3
+V1 out 0 {p}
+.ends
+X38 local_temper_name s38
+.subckt s38 out params: p={temper<4} temper=3
+V1 out 0 {p}
+.ends
+X39 local_temper_false s37 temper=9
 .op
