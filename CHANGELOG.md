@@ -271,6 +271,9 @@ changed, and why it matters. The format is set out in
 
 ### Fixed
 
+- Nested subcircuits in `capsaicin-netlist` now find parameters in the
+  nearest enclosing instance that defines them. Previously expansion
+  could use a global value or report an undefined parameter (#709).
 - Verilog-A `pow(0, 0)` returns 1, with zero slope for a fixed exponent.
   Generated BSIM-CMG blocks now solve the pinned ASAP7 TT RVT cards at zero
   drain-source bias (#691).
