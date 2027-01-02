@@ -2028,6 +2028,14 @@ fn the_benchmark_workflow_runs_the_documented_command() {
         !commands.is_empty(),
         "no `cargo bench` step in {BENCH_WORKFLOW}"
     );
+    for target in ["placeholder", "bsim4_block"] {
+        assert!(
+            commands
+                .iter()
+                .any(|cmd| cmd.contains(&format!("--bench {target} "))),
+            "{BENCH_WORKFLOW} does not run the {target} benchmark"
+        );
+    }
     for command in commands {
         assert!(
             documented.contains(&command),

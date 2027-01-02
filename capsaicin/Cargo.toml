@@ -11,6 +11,10 @@ keywords = ["spice", "circuit", "simulation", "eda", "analog"]
 categories = ["science", "simulation"]
 
 [[bench]]
+name = "bsim4_block"
+harness = false
+
+[[bench]]
 name = "scalar_call"
 harness = false
 
@@ -27,6 +31,7 @@ faer = { package = "faier", version = "0.25", default-features = false, features
 dyn-stack = { version = "=0.13.2", optional = true }
 
 [dev-dependencies]
+capsaicin-criterion = { path = "../capsaicin-criterion" }
 capsaicin-device-oracle = { path = "../device-oracle" }
 capsaicin-diff = { path = "../capsaicin-diff" }
 capsaicin-modelcard = { path = "../capsaicin-modelcard" }
@@ -34,3 +39,7 @@ capsaicin-netlist = { path = "../capsaicin-netlist" }
 # Parses the workflows for tests/ci_workflow.rs. The default `encoding` feature
 # stays off: it would add encoding_rs, and the workflows are read as UTF-8.
 saphyr = { version = "0.4", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Thread CPU time for the BSIM4 block benchmark.
+libc = "0.2"

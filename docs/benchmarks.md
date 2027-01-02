@@ -109,8 +109,9 @@ The reference line asks `tools/oracle/ngspice --version`, which builds the
 oracle on first use. `CRITERION_HOME` moves where criterion keeps its
 samples.
 
-`cargo bench` with no arguments runs every bench target of the workspace. The
-`scalar_call` target predates the harness and keeps the record of its own in
+`cargo bench` with no arguments also runs `bsim4_block`. Set the two PDK
+directories as in [the CI commands](#in-ci) first. The `scalar_call` target
+predates the harness and keeps the record of its own in
 [`docs/verilog-a.md`](verilog-a.md).
 
 ### In CI
@@ -123,8 +124,17 @@ pull request and on every push to `main`, on the two architectures of
 cargo bench -p capsaicin-criterion --bench placeholder -- --warm-up-time 1 --measurement-time 2 --sample-size 10
 ```
 
-Before it, the job runs the one test that launches a bench target, which
-replays a recorded command and is ignored under a plain `cargo test`:
+The BSIM4 smoke run fetches and selects the two corpus pins on each host.
+It runs all eight workloads and checks every lane of both paths.
+
+```sh
+cargo run -q -p capsaicin-corpus -- fetch --source sky130_fd_pr --source gf180mcu_fd_pr
+eval "$(cargo run -q -p capsaicin-corpus -- env)"
+cargo bench -p capsaicin --bench bsim4_block -- --warm-up-time 0.1 --measurement-time 1 --sample-size 10
+```
+
+Before the benchmarks, the job replays a recorded command. This test
+launches a bench target and a plain `cargo test` skips it.
 
 ```sh
 cargo test -p capsaicin-criterion --test replay -- --ignored
@@ -137,8 +147,8 @@ so no number from CI is published. On a pull request the run builds the
 merge of the pull request into `main`, and the record names that merge
 commit. The `cargo test` job of `ci.yml` runs no benchmark:
 `cargo test --workspace` builds and runs no bench target, and
-`capsaicin/tests/ci_workflow.rs` holds both that job and the command above to
-this section.
+`capsaicin/tests/ci_workflow.rs` holds that job and the two benchmark
+commands to this section.
 
 ### Adding a benchmark
 
