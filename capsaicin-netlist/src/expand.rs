@@ -14,6 +14,9 @@
 //!   of an instance is prefixed with the instance path, `x1.n`, `x1.x2.n`;
 //! * element names get the same prefix, so `x1.r1` is unique.
 //!
+//! Parameter lookup starts in the current instance, then searches each
+//! enclosing instance, nearest first, and finally the top level.
+//!
 //! A subcircuit that instantiates itself is an error, as is a value that
 //! evaluates to infinity or not-a-number.
 
@@ -21,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::error::{Error, ErrorKind, Result};
-use crate::expr::{Expr, ParamScope};
+use crate::expr::{Expr, NoParams, ParamScope};
 use crate::source::Span;
 
 /// Maximum depth of nested subcircuit instances.
@@ -227,7 +230,6 @@ pub fn expand(deck: &Deck) -> Result<FlatCircuit> {
         deck,
         subckts: HashMap::new(),
         globals: Vec::new(),
-        global_params: HashMap::new(),
         elements: Vec::new(),
         names: HashSet::new(),
         sensing: Vec::new(),
@@ -252,13 +254,7 @@ pub fn expand(deck: &Deck) -> Result<FlatCircuit> {
         })
         .flatten()
         .collect();
-    let empty = HashMap::new();
-    expander.global_params = expander.resolve_assignments(&assignments, &empty, &empty)?;
-    let globals = expander.global_params.clone();
-    let scope = Scope {
-        locals: &empty,
-        globals: &globals,
-    };
+    let scope = expander.resolve_assignments(&assignments, HashMap::new(), &NoParams)?;
     for statement in &deck.statements {
         if let Statement::Element(element) = statement {
             expander.flatten_element(element, "", &scope, "", &mut Vec::new(), &HashMap::new())?;
@@ -271,17 +267,18 @@ pub fn expand(deck: &Deck) -> Result<FlatCircuit> {
     })
 }
 
+/// An instance borrows its caller's resolved bindings. The top-level
+/// parameter map is the last scope in the chain.
 struct Scope<'a> {
     locals: &'a HashMap<String, f64>,
-    globals: &'a HashMap<String, f64>,
+    parent: &'a dyn ParamScope,
 }
 
 impl ParamScope for Scope<'_> {
     fn lookup(&self, name: &str) -> Option<f64> {
         self.locals
-            .get(name)
-            .or_else(|| self.globals.get(name))
-            .copied()
+            .lookup(name)
+            .or_else(|| self.parent.lookup(name))
     }
 }
 
@@ -307,7 +304,6 @@ struct Expander<'a> {
     /// Every subcircuit definition by qualified name: `s`, `s.inner`.
     subckts: HashMap<String, &'a SubcktDef>,
     globals: Vec<String>,
-    global_params: HashMap<String, f64>,
     elements: Vec<FlatElement>,
     names: HashSet<String>,
     /// Elements whose referenced source or inductor is resolved after the
@@ -349,16 +345,15 @@ impl<'a> Expander<'a> {
     }
 
     /// Evaluates the last assignment to each name, in order, on top of
-    /// `base`. A pending assignment shadows any earlier binding of its name
+    /// `values`. A pending assignment shadows any earlier binding of its name
     /// for other assignments in this pass. Assignments with unresolved
     /// dependencies are retried until no assignment succeeds.
     fn resolve_assignments(
         &self,
         assignments: &[(String, Expr)],
-        base: &HashMap<String, f64>,
-        globals: &HashMap<String, f64>,
+        mut values: HashMap<String, f64>,
+        parent: &dyn ParamScope,
     ) -> Result<HashMap<String, f64>> {
-        let mut values = base.clone();
         let mut unresolved = HashSet::new();
         let mut pending: Vec<_> = assignments
             .iter()
@@ -373,7 +368,7 @@ impl<'a> Expander<'a> {
                 let scope = AssignmentScope {
                     scope: Scope {
                         locals: &values,
-                        globals,
+                        parent,
                     },
                     unresolved: &unresolved,
                     current: name,
@@ -464,7 +459,7 @@ impl<'a> Expander<'a> {
         &mut self,
         element: &'a Element,
         path: &str,
-        scope: &Scope<'_>,
+        scope: &dyn ParamScope,
         context: &str,
         stack: &mut Vec<String>,
         ports: &HashMap<String, String>,
@@ -658,7 +653,7 @@ impl<'a> Expander<'a> {
     fn flatten_waveform(
         &self,
         waveform: Option<&Waveform>,
-        scope: &Scope<'_>,
+        scope: &dyn ParamScope,
     ) -> Result<Option<FlatWaveform>> {
         let Some(waveform) = waveform else {
             return Ok(None);
@@ -730,7 +725,7 @@ impl<'a> Expander<'a> {
         &mut self,
         inst: &'a SubcktInstance,
         path: &str,
-        caller: &Scope<'_>,
+        caller: &dyn ParamScope,
         context: &str,
         stack: &mut Vec<String>,
         ports: &HashMap<String, String>,
@@ -789,7 +784,7 @@ impl<'a> Expander<'a> {
             .filter(|(k, _)| !bound.contains_key(k))
             .cloned()
             .collect();
-        let locals = self.resolve_assignments(&defaults, &bound, &self.global_params)?;
+        let locals = self.resolve_assignments(&defaults, bound, caller)?;
         let body_params: Vec<(String, Expr)> = def
             .body
             .iter()
@@ -799,11 +794,10 @@ impl<'a> Expander<'a> {
             })
             .flatten()
             .collect();
-        let locals = self.resolve_assignments(&body_params, &locals, &self.global_params)?;
-        let globals = self.global_params.clone();
+        let locals = self.resolve_assignments(&body_params, locals, caller)?;
         let scope = Scope {
             locals: &locals,
-            globals: &globals,
+            parent: caller,
         };
         let child_path = format!("{path}{}.", inst.name);
         let nested_context = format!("{qualified}.");

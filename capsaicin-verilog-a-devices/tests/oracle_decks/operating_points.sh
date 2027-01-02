@@ -1,0 +1,1 @@
+../../../capsaicin/tests/rederive/operating_points.sh

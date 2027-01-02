@@ -11,12 +11,14 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from collections import defaultdict
 from pathlib import Path
 
 import asap7
+import oracle_run
+
+output = oracle_run.output
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -35,10 +37,6 @@ ASAP7_ACCESS_FLOOR = 5e-13
 # Bulk current of the grid (A). With IGBMOD=0 it can be below 1e-88 A.
 ASAP7_BULK_FLOOR = 1e-100
 COMMAND = "tools/oracle/bsimcmg-device"
-
-
-def output(*args, **kwargs):
-    return subprocess.check_output(args, text=True, **kwargs).strip()
 
 
 def check_tracking():
@@ -773,35 +771,14 @@ def main():
     args = parser.parse_args()
     if args.check:
         check_tracking()
-    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-    home = Path(
-        os.environ.get("CAPSAICIN_ORACLE_HOME", cache / "capsaicin/oracle")
-    ).resolve()
-    common = Path(
-        output(
-            "git", "-C", ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir"
-        )
-    )
-    if home.is_relative_to(ROOT) or (
-        common.name == ".git" and home.is_relative_to(common.parent)
-    ):
-        parser.error("set CAPSAICIN_ORACLE_HOME outside the checkout")
-    os.environ["CAPSAICIN_ORACLE_HOME"] = str(home)
-    os.environ["CARGO_TARGET_DIR"] = str(
-        Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
-    )
-    home.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix="bsimcmg-device.", dir=home))
-    try:
-        exe = generate(work)
-        measure(work, exe)
-        if args.asap7:
-            compare_asap7(work, exe, args.keep)
-    finally:
-        if args.keep:
-            print(f"Kept {work}")
-        else:
-            shutil.rmtree(work)
+    oracle_run.run(parser, args, "bsimcmg-device", compare)
+
+
+def compare(work, args):
+    exe = generate(work)
+    measure(work, exe)
+    if args.asap7:
+        compare_asap7(work, exe, args.keep)
 
 
 if __name__ == "__main__":

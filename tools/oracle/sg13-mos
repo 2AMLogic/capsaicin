@@ -348,6 +348,42 @@ def raw_card(source, kind, model):
     return card[0], {n.lower() for n in re.findall(r"(\w+)\s*=", card[1])}
 
 
+def line_arguments(wrapper, listing, ours):
+    """Hold the `N` line capsaicin bound to the one in ngspice's
+    `listing expand`: nodes, model and arguments. Returns capsaicin's
+    arguments without the multiplier, which ngspice does not list there."""
+    mos, model = ours["mos"], ours["model"]
+    [line] = re.findall(rf": ({re.escape(mos)} .*)$", listing, re.MULTILINE)
+    fields = re.sub(r"\s*=\s*", "=", line).split()
+    require(fields[1:5] == ours["ports"], f"{wrapper}: nodes {fields[1:5]}")
+    require(fields[5] == model, f"{wrapper}: ngspice selects {fields[5]}, not {model}")
+    expanded = {k: float(v) for k, v in (f.split("=") for f in fields[6:])}
+    mine = {k: v for k, v in ours["line"].items() if k != "m"}
+    require(
+        mine.keys() == expanded.keys(),
+        f"{wrapper}: instance arguments {sorted(mine)} against {sorted(expanded)}",
+    )
+    for name, want in expanded.items():
+        require(
+            close(mine[name], want, ARGUMENT_TOL),
+            f"{wrapper}: instance {name} = {mine[name]!r}, ngspice {want!r}",
+        )
+    return mine
+
+
+def devhelp_parameters(text, ours):
+    """Hold capsaicin's list of what an `N` line takes to the inputs in
+    ngspice's `devhelp` of the model. Returns how many there are."""
+    [_, table] = text.split("Instance Parameters")
+    rows = re.findall(r"^\s*\d+\s+(\S+)\s+(?:in|inout)\s", table, re.MULTILINE)
+    theirs = {r.lower() for r in rows} - {"m", "_mfactor"}
+    require(
+        theirs == set(ours),
+        f"instance parameters differ: {sorted(theirs ^ set(ours))}",
+    )
+    return len(theirs)
+
+
 def arguments(run, ngspice, osdi, source, library, wrapper, ours):
     """Hold what capsaicin bound to ngspice's expansion and queries."""
     kind, polarity, _, _ = CASES[wrapper]
@@ -372,21 +408,7 @@ def arguments(run, ngspice, osdi, source, library, wrapper, ours):
 
     # The expanded N line: nodes, model and arguments, as ngspice wrote them.
     listing = (run / f"{wrapper}-expand/cards.txt").read_text()
-    [line] = re.findall(rf": ({re.escape(mos)} .*)$", listing, re.MULTILINE)
-    fields = re.sub(r"\s*=\s*", "=", line).split()
-    require(fields[1:5] == ours["ports"], f"{wrapper}: nodes {fields[1:5]}")
-    require(fields[5] == model, f"{wrapper}: ngspice selects {fields[5]}, not {model}")
-    expanded = {k: float(v) for k, v in (f.split("=") for f in fields[6:])}
-    mine = {k: v for k, v in ours["line"].items() if k != "m"}
-    require(
-        mine.keys() == expanded.keys(),
-        f"{wrapper}: instance arguments {sorted(mine)} against {sorted(expanded)}",
-    )
-    for name, want in expanded.items():
-        require(
-            close(mine[name], want, ARGUMENT_TOL),
-            f"{wrapper}: instance {name} = {mine[name]!r}, ngspice {want!r}",
-        )
+    mine = line_arguments(wrapper, listing, ours)
 
     card_name = model.split(":")[-1]
     card_type, names = raw_card(source, kind, card_name)
@@ -647,14 +669,8 @@ def instance_parameters(work, ngspice, osdi, ours):
     ]
     (run / "deck.sp").write_text("\n".join(deck) + "\n")
     text = output(ngspice, "-n", "-b", "deck.sp", cwd=run)
-    [_, table] = text.split("Instance Parameters")
-    rows = re.findall(r"^\s*\d+\s+(\S+)\s+(?:in|inout)\s", table, re.MULTILINE)
-    theirs = {r.lower() for r in rows} - {"m", "_mfactor"}
-    require(
-        theirs == set(ours),
-        f"instance parameters differ: {sorted(theirs ^ set(ours))}",
-    )
-    print(f"{len(theirs)} instance parameters agree with devhelp", flush=True)
+    count = devhelp_parameters(text, ours)
+    print(f"{count} instance parameters agree with devhelp", flush=True)
 
 
 def check(run, exe, ngspice, osdi, source, wrapper, library):
