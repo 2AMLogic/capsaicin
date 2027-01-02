@@ -141,7 +141,7 @@ holds 'nothing was installed for the refused source' test ! -e "$WORK/badsum/ngs
 
 # A branch name is not a pin: it would move.
 mkdir -p "$WORK/mutable"
-cp "$ORACLE" "$WORK/mutable/"
+cp "$ORACLE" "$HERE/install-lock.sh" "$WORK/mutable/"
 sed 's/^PDKS_REF=.*/PDKS_REF=main/' "$PIN" >"$WORK/mutable/ngspice.lock"
 fail 'a branch name as PDKS_REF is refused' env CAPSAICIN_ORACLE_HOME="$WORK/mutable-home" "$WORK/mutable/ngspice" --version
 has 'the refusal names PDKS_REF' 'PDKS_REF'
@@ -152,6 +152,53 @@ mkdir -p "$WORK/foreign/locks" "$WORK/foreign/ngspice-$ver"
 cp "$ORACLE_HOME/locks/pdks-$pin_ref.lock" "$WORK/foreign/locks/"
 fail 'an install directory not built by the script is refused' oracle "$WORK/foreign" --version
 has 'the refusal names the directory' "$WORK/foreign/ngspice-$ver"
+
+# --- the install lock -----------------------------------------------------------
+
+# locked LOCK-NAME CMD...: a process of its own that runs CMD under the lock
+# ngspice and osdi share, as they do, in a home that holds nothing else.
+LOCK_HOME=$WORK/lock-home
+# shellcheck disable=SC2016 # expanded by the process started here
+locked() {
+  env ORACLE_HOME="$LOCK_HOME" LOCK="$LOCK_HOME/$1" bash -c '
+    set -euo pipefail
+    die() { printf "lock: %s\n" "$*" >&2; exit 1; }
+    log() { printf "lock: %s\n" "$*" >&2; }
+    hold() { echo "start $1" >>"$ORACLE_HOME/trace"; sleep 1; echo "end $1" >>"$ORACLE_HOME/trace"; }
+    source "$1"
+    with_lock "${@:2}"
+  ' locked "$HERE/install-lock.sh" "${@:2}"
+}
+
+# Whoever is first, one caller's start and end are adjacent.
+locked .lock hold a & first=$!
+pass 'a second caller of a held lock exits 0' locked .lock hold b
+if wait "$first"; then ok 'the first caller exits 0'; else bad 'the first caller exits 0'; fi
+out=$(cat "$LOCK_HOME/trace")
+holds 'two callers of one lock run one after the other' \
+  test "$(awk '{ print $1 }' <<<"$out" | tr '\n' ' ')" = 'start end start end '
+holds 'the lock is released on success' test ! -e "$LOCK_HOME/.lock"
+
+# The lock of ngspice, held by a live process (this one), does not hold up osdi.
+mkdir "$LOCK_HOME/.lock"
+echo $$ >"$LOCK_HOME/.lock/pid"
+pass 'the lock of osdi is free while that of ngspice is held' locked .osdi-lock true
+holds 'the held lock is left alone' test "$(cat "$LOCK_HOME/.lock/pid")" = $$
+
+# The pid of a process that has ended, then a lock with no pid at all.
+true & gone=$!
+wait "$gone"
+echo "$gone" >"$LOCK_HOME/.lock/pid"
+pass 'the lock of a dead holder is taken over' locked .lock true
+has 'the takeover names the dead holder' "removing the abandoned lock $LOCK_HOME/.lock (pid $gone)"
+mkdir "$LOCK_HOME/.lock"
+pass 'a lock without a pid is taken over' locked .lock true
+has 'the takeover says the holder is unknown' '(pid unknown)'
+
+fail 'a failing command fails its caller' locked .lock false
+holds 'the lock is released on failure' test ! -e "$LOCK_HOME/.lock"
+
+# --- one pin --------------------------------------------------------------------
 
 # Search tracked and untracked configuration. The expected tables, like
 # measured results in docs/, record which pin produced their measurements.

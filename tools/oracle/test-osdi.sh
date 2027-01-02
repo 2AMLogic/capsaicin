@@ -494,7 +494,7 @@ has 'the report counts the current as below the floor' '1 below the floor'
 
 # The script with locks of its own beside it, so that a pin can be changed.
 mkdir -p "$WORK/script"
-cp "$OSDI" "$HERE/ngspice.lock" "$PIN" "$WORK/script/"
+cp "$OSDI" "$HERE/install-lock.sh" "$HERE/ngspice.lock" "$PIN" "$WORK/script/"
 
 # osdi HOME CMD...: the models script with a chosen home.
 osdi() { CAPSAICIN_ORACLE_HOME="$1" "$WORK/script/osdi" "${@:2}"; }
