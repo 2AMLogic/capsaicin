@@ -9,21 +9,25 @@
 use std::fmt;
 
 use crate::ast::*;
-use crate::expr::Expr;
+use crate::expand::{binds_early, parameter_spelling};
+use crate::expr::{parse_at, Expr};
+use crate::source::SourceMap;
 
 /// Appends `statement` and a newline to `out`.
 pub fn write_statement(statement: &Statement, out: &mut String) {
+    write_statement_in(statement, out, None);
+}
+
+fn write_statement_in(statement: &Statement, out: &mut String, sources: Option<&SourceMap>) {
     match statement {
         Statement::Element(element) => {
-            write_element(element, out);
+            write_element_in(element, out, sources);
             out.push('\n');
         }
-        Statement::SubcktDef(def) => write_subckt(def, out),
+        Statement::SubcktDef(def) => write_subckt(def, out, sources),
         Statement::Param(card) => {
             out.push_str(".param");
-            for (name, value) in &card.assignments {
-                out.push_str(&format!(" {name}={{{value}}}"));
-            }
+            write_params(&card.assignments, out, sources);
             out.push('\n');
         }
         Statement::Global(card) => {
@@ -110,7 +114,7 @@ fn write_analysis(analysis: &Analysis, out: &mut String) {
     }
 }
 
-fn write_subckt(def: &SubcktDef, out: &mut String) {
+fn write_subckt(def: &SubcktDef, out: &mut String, sources: Option<&SourceMap>) {
     out.push_str(&format!(".subckt {}", def.name));
     for node in &def.nodes {
         out.push_str(&format!(" {node}"));
@@ -118,18 +122,20 @@ fn write_subckt(def: &SubcktDef, out: &mut String) {
     if !def.params.is_empty() {
         out.push_str(" params:");
     }
-    for (name, value) in &def.params {
-        out.push_str(&format!(" {name}={{{value}}}"));
-    }
+    write_params(&def.params, out, sources);
     out.push('\n');
     for statement in &def.body {
-        write_statement(statement, out);
+        write_statement_in(statement, out, sources);
     }
     out.push_str(&format!(".ends {}\n", def.name));
 }
 
 /// Appends one element line, without a newline.
 pub fn write_element(element: &Element, out: &mut String) {
+    write_element_in(element, out, None);
+}
+
+fn write_element_in(element: &Element, out: &mut String, sources: Option<&SourceMap>) {
     match element {
         Element::Resistor(e) | Element::Inductor(e) | Element::Capacitor(e) => {
             write_two_terminal(e, out)
@@ -159,7 +165,7 @@ pub fn write_element(element: &Element, out: &mut String) {
                 out.push_str(&format!(" {node}"));
             }
             out.push_str(&format!(" {}", x.subckt));
-            write_params(&x.params, out);
+            write_params(&x.params, out, sources);
         }
     }
 }
@@ -169,12 +175,23 @@ fn write_two_terminal(e: &TwoTerminal, out: &mut String) {
         "{} {} {} {{{}}}",
         e.name, e.n_plus, e.n_minus, e.value
     ));
-    write_params(&e.params, out);
+    write_params(&e.params, out, None);
 }
 
-fn write_params(params: &[(String, Expr)], out: &mut String) {
+fn write_params(params: &[(String, Expr)], out: &mut String, sources: Option<&SourceMap>) {
     for (name, value) in params {
-        out.push_str(&format!(" {name}={{{value}}}"));
+        // Keep the original spelling only if normalizing it would reorder
+        // the call. Check that it still describes the value in an edited deck.
+        let printed = value.to_string();
+        let text = sources
+            .and_then(|s| parameter_spelling(value, s))
+            .filter(|text| binds_early(text) != binds_early(&printed))
+            .filter(|text| {
+                parse_at(text, value.span.file, value.span.start as usize)
+                    .is_ok_and(|original| original == *value)
+            })
+            .unwrap_or(&printed);
+        out.push_str(&format!(" {name}={{{text}}}"));
     }
 }
 
@@ -277,8 +294,17 @@ fn write_waveform(waveform: &Waveform, out: &mut String) {
 /// Writes the whole deck: the title line followed by every statement.
 pub fn write_deck(deck: &Deck, out: &mut impl fmt::Write) -> fmt::Result {
     writeln!(out, "{}", deck.title)?;
+    let mut text = String::new();
     for statement in &deck.statements {
-        write!(out, "{statement}")?;
+        let sources = match statement {
+            Statement::SubcktDef(_) | Statement::Element(Element::SubcktInstance(_)) => {
+                Some(&deck.sources)
+            }
+            _ => None,
+        };
+        text.clear();
+        write_statement_in(statement, &mut text, sources);
+        out.write_str(&text)?;
     }
     Ok(())
 }

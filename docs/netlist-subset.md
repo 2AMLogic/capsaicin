@@ -165,7 +165,7 @@ one-argument `gauss` and `unif`. A draw belongs to a Monte Carlo run, and
 [`capsaicin-modelcard`](modelcard.md) is what reports whether a value
 depended on one.
 
-The last `.param` assignment to a name in a scope supplies its value.
+The last top-level `.param` assignment to a name supplies its global value.
 This applies to aliases as well, even when a reference appears between
 the two assignments. Evaluation retries assignments whose dependencies
 are still unresolved, so `f1={f2+1}` before `.param f2=10` gives 11.
@@ -178,9 +178,9 @@ into a flat circuit:
 1. Top-level `.param` cards are evaluated (see above); the values are the
    global parameters.
 2. Every top-level element is emitted with its values evaluated.
-3. An `X` instance may set the subcircuit's parameters with `name=value`.
-   A name that is not a parameter of the subcircuit is
-   `error[unknown_parameter]`.
+3. An `X` instance may set parameters declared in the `.subckt` header
+   with `name=value`. Any other name, including one defined only in the
+   body, is `error[unknown_parameter]`.
 4. The instance's formal parameters and the `.param` cards of its body
    are resolved together, as [described below](#parameters-of-a-call).
 5. The instance's formal nodes map to the nodes it connects to. Node `0`
@@ -194,37 +194,56 @@ into a flat circuit:
 ### Parameters of a call
 
 Each name gets one value per call. An explicit value on the `X` line wins
-over a `.param` card in the body, which wins over the formal default. With
-several assignments of one kind, the last wins.
+over the last `.param` assignment to that name in the body, which wins over
+the formal default. Repeating a name in the formal list or in the arguments
+of one `X` line is `error[duplicate_name]`.
 
-The order of evaluation decides which value an expression reads. It comes
-from the definitions in the subcircuit, where the definition of a name is
-its last assignment, body cards after formal defaults:
+The order of evaluation decides which value an expression reads.
 
-- Definitions that read no other parameter of the subcircuit are at the
-  lowest level. Any other is one level above the highest it reads. Lower
-  levels go first, and textual order decides within a level.
-- An explicit value is evaluated in place of the definition it replaces.
-  The order of the arguments on the `X` line does not matter.
-- A parameter whose value is a plain number, such as `5`, `2k` or `{-5}`,
-  is bound before all the others.
+1. Order the header defaults by dependency level. A definition that reads
+   no other formal is at level zero. Each other definition is one level
+   above the highest it reads. Lower levels come first, with ties kept in
+   header order.
+2. Append the body assignments, keep the last definition of each name and
+   order by level again, now counting dependencies on body parameters too.
+   Ties preserve the order from step 1 followed by body order. A cycle in
+   either step is `error[undefined_parameter]`, even if a body assignment
+   or explicit value would break it later.
+3. Substitute explicit values in place. The order of arguments on the
+   `X` line does not matter.
+4. Move plain numbers such as `5`, `2k` and `{-5}` and certain expressions
+   beginning with a number to the front, in reverse order. Evaluate the
+   remaining expressions in their existing order.
 
 An expression looks up a name among the parameters of the call bound so
 far, then in each enclosing instance from nearest to outermost, then among
-the global parameters. A default or a body assignment therefore always reads
-the final value of another parameter of the same call. A direct
-self-reference, such as `.param g={g+1}` or `X1 a s g={g}`, reads `g` from
-the caller.
+the global parameters. A direct self-reference, such as `.param g={g+1}`
+or `X1 a s g={g}`, reads `g` from the caller.
 
-An explicit expression can read a parameter of the callee, where many
-languages would read the caller's. With `.param g=7` at the top level and
-`X1 2 s p={g}`:
+With `.param g=7` at the top level, the call `X1 2 s p={g}` gives the
+following values.
 
 | Parameters of `s` | `p` | Why |
 |---|---|---|
 | `p=0 g=5` | 5 | `g` is a plain number |
 | `g={2+3} p=0` | 5 | `g` is evaluated before `p` |
 | `p=0 g={2+3}` | 7 | `g` is not bound yet, so the caller's is read |
+| `g={x} p={y} x=5` with `.param y=3` in the body | 7 | `p` precedes `g` in step 1 and they tie in step 2 |
+| `g={x} p={y} x=5 y=3` | 5 | `g` and `p` tie in the header, with `g` first |
+
+Even a default can read the caller. With the same global `g=7` and
+`.param g=3` in the body, the default `p={4>g}` gives 0. Step 2 puts
+`g` before `p`, then step 4 reverses them. Without a caller's `g` this is
+`error[undefined_parameter]`. The equivalent test `p={g<4}` stays after
+`g=3` and gives 1.
+
+Step 4 depends on spelling. After the leading signed number, the operators
+`<`, `>`, `%`, `&&`, `||`, `!` and `?:` can occur in an early value.
+Parentheses, a trailing space inside the braces, or any of `+`, `-`, `*`,
+`/`, `^` and `=` after the number keep the value in place. For example,
+`{4>=g}`, `{(4>g)}` and `{4>g }` all use the local `g=3` above. Even
+`{(5)}` and `{5 }` stay in place. When printing a deck, the debug printer
+keeps the original spelling if rewriting it would change this order.
 
 Each child sees its parent's resolved parameters, even those written after
 the child's `X` line.
@@ -232,21 +251,7 @@ the child's `X` line.
 These rules were measured on ngspice-47 (2027-01-02). The decks
 `subckt_parameter_collisions.sp`, `subckt_parameter_shadowing.sp`,
 `subckt_enclosing_params.sp` and `subckt_params.sp` in
-[`tests/probes`](../capsaicin-netlist/tests/probes) check them. ngspice
-also refuses a circular definition when the `X` line gives one of its
-parameters a value, and so does `expand`, with `error[undefined_parameter]`.
-
-Two differences remain:
-
-- A number in braces with a space or parentheses around it, such as `{5 }`
-  or `{(5)}`, is a plain number here and an expression in ngspice. With
-  `.param g=7`, `X1 2 s p={g}` and the formal list `p=0 g={5 }`, `p` is 5
-  here and 7 in ngspice. The parser does not keep that spelling, and a
-  value that depends on it is not worth reproducing.
-- ngspice refuses a cycle that passes through an assignment replaced by a
-  later one in the subcircuit, as with the formal list `p={g} g={p}` and
-  `.param g=3` in the body. The replaced assignment is ignored here, so `p`
-  and `g` are 3.
+[`tests/probes`](../capsaicin-netlist/tests/probes) check them.
 
 A subcircuit that instantiates itself is `error[recursive_subcircuit]`.
 Nesting is limited to 100 levels of instances and 100 levels of

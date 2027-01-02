@@ -24,8 +24,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::error::{Error, ErrorKind, Result};
-use crate::expr::{Expr, ExprKind, NoParams, ParamScope, UnaryOp};
-use crate::source::Span;
+use crate::expr::{scan_number, Expr, ExprKind, ParamScope};
+use crate::source::{SourceMap, Span};
 
 /// Maximum depth of nested subcircuit instances.
 pub const MAX_EXPANSION_DEPTH: usize = 100;
@@ -246,13 +246,32 @@ fn param_assignments(statements: &[Statement]) -> impl DoubleEndedIterator<Item 
     })
 }
 
-/// Whether `expr` is a number with at most one sign.
-fn is_literal(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Num(_) => true,
-        ExprKind::Unary(UnaryOp::Neg, operand) => matches!(operand.kind, ExprKind::Num(_)),
-        _ => false,
+/// The expression tree loses redundant parentheses and trailing blanks.
+/// Both affect the order of subcircuit parameters in ngspice-47. Include
+/// any blanks before a closing brace, but not those between assignments.
+pub(crate) fn parameter_spelling<'a>(expr: &Expr, sources: &'a SourceMap) -> Option<&'a str> {
+    let span = expr.span;
+    let source = &sources.files().get(span.file as usize)?.text;
+    let mut end = span.end as usize;
+    let after = source.get(end..)?;
+    let next = after.trim_start();
+    if next.starts_with('}') {
+        end += after.len() - next.len();
     }
+    source.get(span.start as usize..end)
+}
+
+/// ngspice-47 moves values starting with a signed number to the front
+/// even in `{4>g}`, but leaves `{4>=g}`, `{(4>g)}` and `{4>g }` in place.
+/// See the measured cases in `tests/probes/subckt_parameter_collisions.sp`.
+pub(crate) fn binds_early(text: &str) -> bool {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text).trim_start();
+    let Some((_, end)) = scan_number(unsigned, 0) else {
+        return false;
+    };
+    // A sign in the leading number's exponent is part of the number.
+    !text.ends_with(char::is_whitespace)
+        && !unsigned[end..].contains(['+', '-', '*', '/', '^', '=', '(', '{'])
 }
 
 /// The dependency level of the definition of `name`: 0 when it reads no
@@ -327,23 +346,6 @@ impl ParamScope for Scope<'_> {
     }
 }
 
-struct AssignmentScope<'a> {
-    scope: Scope<'a>,
-    unresolved: &'a HashSet<&'a str>,
-    current: &'a str,
-}
-
-impl ParamScope for AssignmentScope<'_> {
-    fn lookup(&self, name: &str) -> Option<f64> {
-        // Other assignments wait for this scope's value. A direct
-        // self-reference can still use a binding from outside this pass.
-        if name != self.current && self.unresolved.contains(name) {
-            return None;
-        }
-        self.scope.lookup(name)
-    }
-}
-
 struct Expander<'a> {
     deck: &'a Deck,
     /// Every subcircuit definition by qualified name: `s`, `s.inner`.
@@ -394,30 +396,18 @@ impl<'a> Expander<'a> {
     /// unresolved dependencies are retried until no assignment succeeds.
     fn resolve_globals(&self) -> Result<HashMap<String, f64>> {
         let mut values = HashMap::new();
-        let (mut pending, mut unresolved) =
-            last_assignments(param_assignments(&self.deck.statements));
+        let (mut pending, _) = last_assignments(param_assignments(&self.deck.statements));
         while !pending.is_empty() {
             let remaining = pending.len();
             let mut first_error = None;
-            pending.retain(|(name, expr)| {
-                let scope = AssignmentScope {
-                    scope: Scope {
-                        locals: &values,
-                        parent: &NoParams,
-                    },
-                    unresolved: &unresolved,
-                    current: name,
-                };
-                match self.eval(expr, &scope) {
-                    Ok(value) => {
-                        values.insert(name.clone(), value);
-                        unresolved.remove(name.as_str());
-                        false
-                    }
-                    Err(error) => {
-                        first_error.get_or_insert(error);
-                        true
-                    }
+            pending.retain(|(name, expr)| match self.eval(expr, &values) {
+                Ok(value) => {
+                    values.insert(name.clone(), value);
+                    false
+                }
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                    true
                 }
             });
             if pending.len() == remaining {
@@ -427,38 +417,13 @@ impl<'a> Expander<'a> {
         Ok(values)
     }
 
-    /// Resolves the parameters of one call of `def`, as ngspice-47 does
-    /// (measured; `tests/probes/subckt_parameter_collisions.sp`).
-    ///
-    /// The definition of a name is its last assignment among the formal
-    /// defaults and then the body's `.param` cards. Definitions are taken by
-    /// dependency level, and in textual order within a level. An explicit
-    /// value on the call replaces the definition's expression and keeps its
-    /// place. Parameters whose value is a plain number are bound before all
-    /// others.
-    ///
-    /// Every expression sees the names bound so far and then the caller's
-    /// scope. So an explicit expression reads the callee's binding of a
-    /// name when there already is one, and the caller's otherwise.
-    fn resolve_instance(
+    /// Order the surviving definitions by dependency level, preserving
+    /// their input order within each level. No values are evaluated yet.
+    fn ordered_definitions<'e>(
         &self,
-        def: &SubcktDef,
-        inst: &SubcktInstance,
-        caller: &dyn ParamScope,
-    ) -> Result<HashMap<String, f64>> {
-        let mut explicit = HashMap::new();
-        for (key, expr) in &inst.params {
-            if !def.params.iter().any(|(k, _)| k == key) {
-                return Err(self.error(
-                    ErrorKind::UnknownParameter,
-                    expr.span,
-                    format!("'{key}' is not a parameter of subcircuit '{}'", def.name),
-                ));
-            }
-            explicit.insert(key.as_str(), expr);
-        }
-        let (mut definitions, names) =
-            last_assignments(def.params.iter().chain(param_assignments(&def.body)));
+        assignments: impl DoubleEndedIterator<Item = &'e (String, Expr)>,
+    ) -> Result<Vec<&'e (String, Expr)>> {
+        let (mut definitions, names) = last_assignments(assignments);
         let mut levels = HashMap::new();
         while levels.len() < definitions.len() {
             let known = levels.len();
@@ -477,8 +442,6 @@ impl<'a> Expander<'a> {
                 }
             }
             if let (true, Some((name, definition, read))) = (levels.len() == known, first_wait) {
-                // ngspice refuses a cycle even when an explicit value on the
-                // call would break it.
                 return Err(self.error(
                     ErrorKind::UndefinedParameter,
                     definition.span,
@@ -490,16 +453,52 @@ impl<'a> Expander<'a> {
             }
         }
         definitions.sort_by_key(|(name, _)| levels[name.as_str()]);
+        Ok(definitions)
+    }
 
-        let (literals, expressions): (Vec<_>, Vec<_>) = definitions
+    /// Resolve one call as measured on ngspice-47 in
+    /// `tests/probes/subckt_parameter_collisions.sp`.
+    fn resolve_instance(
+        &self,
+        def: &SubcktDef,
+        inst: &SubcktInstance,
+        caller: &dyn ParamScope,
+    ) -> Result<HashMap<String, f64>> {
+        let mut explicit = HashMap::new();
+        for (key, expr) in &inst.params {
+            if !def.params.iter().any(|(k, _)| k == key) {
+                return Err(self.error(
+                    ErrorKind::UnknownParameter,
+                    expr.span,
+                    format!("'{key}' is not a parameter of subcircuit '{}'", def.name),
+                ));
+            }
+            explicit.insert(key.as_str(), expr);
+        }
+
+        // Order the header on its own first. A body assignment cannot
+        // repair a header cycle, and ties in the second pass inherit the
+        // order established by the first.
+        let mut definitions = self.ordered_definitions(def.params.iter())?;
+        let mut body = param_assignments(&def.body).peekable();
+        if body.peek().is_some() {
+            definitions = self.ordered_definitions(definitions.into_iter().chain(body))?;
+        }
+
+        // Substitute in place before moving early values to the front,
+        // last first. Each expression sees the bindings made so far and
+        // falls back to the caller for the rest.
+        let (early, rest): (Vec<_>, Vec<_>) = definitions
             .into_iter()
             .map(|(name, definition)| {
                 let value = explicit.get(name.as_str()).copied();
                 (name, value.unwrap_or(definition))
             })
-            .partition(|(_, value)| is_literal(value));
+            .partition(|(_, value)| {
+                parameter_spelling(value, &self.deck.sources).is_some_and(binds_early)
+            });
         let mut values = HashMap::new();
-        for (name, expr) in literals.into_iter().chain(expressions) {
+        for (name, expr) in early.into_iter().rev().chain(rest) {
             let scope = Scope {
                 locals: &values,
                 parent: caller,

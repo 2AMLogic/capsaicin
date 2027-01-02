@@ -164,6 +164,15 @@ fn source_volts(deck: &Deck) -> Vec<f64> {
         .collect()
 }
 
+#[test]
+fn printing_preserves_subcircuit_parameter_order() {
+    let deck = parse_str(include_str!("probes/subckt_parameter_collisions.sp")).unwrap();
+    let printed = deck.to_string();
+    let reparsed = parse_str(&printed).unwrap();
+    assert_eq!(source_volts(&reparsed), source_volts(&deck));
+    assert_eq!(reparsed.to_string(), printed);
+}
+
 /// A negation after an operator negates the next number, so the printer
 /// must keep a bracketed negation together: printing, reparsing and
 /// expanding gives the same source voltage.

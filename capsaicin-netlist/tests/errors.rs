@@ -152,6 +152,10 @@ fn errors_report_file_line_and_column() {
             "<string>:2:24: error[duplicate_name]: parameter 'x' is given twice in .subckt s",
         ),
         (
+            "t\nX1 a s x=1 x=2\n",
+            "<string>:2:12: error[duplicate_name]: parameter 'x' is given twice",
+        ),
+        (
             "t\n.include \"missing.sp\"\n",
             "<string>:2:1: error[io]: cannot read 'missing.sp': No such file or directory (os error 2)",
         ),
@@ -1049,10 +1053,25 @@ fn expansion_errors_name_the_offending_statement() {
             "<string>:4:12: error[unknown_parameter]: 'q' is not a parameter of subcircuit 's'",
         ),
         (
+            // A body parameter alone cannot be passed on the call.
+            "t\n.subckt s a b params: p=1\n.param q=3\n.ends\nX1 1 0 s q=2\n",
+            "<string>:5:12: error[unknown_parameter]: 'q' is not a parameter of subcircuit 's'",
+        ),
+        (
             // As in ngspice-47, neither the global `g` nor the value on the
             // call breaks the cycle.
             "t\n.param g=7\n.subckt s a params: p={g} g={p}\nR1 a 0 {p}\n.ends\nX1 1 s p=20\n",
             "<string>:3:24: error[undefined_parameter]: parameter 'p' reads 'g', which a circular definition leaves undefined",
+        ),
+        (
+            // The header must be acyclic even if the body replaces g.
+            "t\n.subckt s a params: p={g} g={p}\n.param g=3\nR1 a 0 {p}\n.ends\nX1 1 s\n",
+            "<string>:2:24: error[undefined_parameter]: parameter 'p' reads 'g', which a circular definition leaves undefined",
+        ),
+        (
+            // ngspice-47 evaluates the comparison before the local g=3.
+            "t\n.subckt s a params: p={4>g}\n.param g=3\nV1 a 0 {p}\n.ends\nX1 1 s\n",
+            "<string>:2:26: error[undefined_parameter]: undefined parameter 'g'",
         ),
         (
             // `x` is a number and is bound first, but `p` is evaluated before `y`.

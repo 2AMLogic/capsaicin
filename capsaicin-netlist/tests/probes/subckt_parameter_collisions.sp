@@ -1,5 +1,5 @@
 * One call's explicit values, formal defaults and body assignments share names.
-* observe: body_vs_explicit default_reads_body explicit_reads_formal explicit_reads_body control self_default self_explicit swap_a swap_b reads_expr keeps_place body_moves depends_first late_level explicit_literal signed superseded nested_outer nested_caller nested_callee
+* observe: body_vs_explicit default_reads_body explicit_reads_formal explicit_reads_body control self_default self_explicit swap_a swap_b reads_expr keeps_place body_moves depends_first late_level explicit_literal signed superseded nested_outer nested_caller nested_callee body_y header_y number_left name_left inclusive grouped trailing explicit_comparison body_conditional spaced_literal grouped_literal
 .param g=7 a=1 p=100
 
 * The five cases of issue 711.
@@ -91,4 +91,64 @@ V1 x 0 {g}
 Xa y s10 p={g}
 Xb z s3 p={g}
 .ends
+
+* With y in the body, p precedes g in the header's dependency order.
+* With y in the header, g and p tie there and g stays first.
+X18 body_y s18 p={g}
+.subckt s18 out params: g={x} p={y} x=5
+.param y=3
+V1 out 0 {p}
+.ends
+X19 header_y s19 p={g}
+.subckt s19 out params: g={x} p={y} x=5 y=3
+V1 out 0 {p}
+.ends
+
+* The comparison starting with 4 runs before g=3. Reversing the operands,
+* using >=, grouping the comparison or leaving a trailing space delays it.
+X20 number_left s20
+.subckt s20 out params: p={4>g}
+.param g=3
+V1 out 0 {p}
+.ends
+X21 name_left s21
+.subckt s21 out params: p={g<4}
+.param g=3
+V1 out 0 {p}
+.ends
+X22 inclusive s22
+.subckt s22 out params: p={4>=g}
+.param g=3
+V1 out 0 {p}
+.ends
+X23 grouped s23
+.subckt s23 out params: p={(4>g)}
+.param g=3
+V1 out 0 {p}
+.ends
+X24 trailing s24
+.subckt s24 out params: p={4>g }
+.param g=3
+V1 out 0 {p}
+.ends
+
+* An explicit comparison in p's original slot before g moves behind g.
+X25 explicit_comparison s25 p={4>g}
+.subckt s25 out params: p=0 g=3
+V1 out 0 {p}
+.ends
+* A conditional in the body can also read the caller's g.
+X26 body_conditional s26
+.subckt s26 out
+.param p={4>g?1:0} g=3
+V1 out 0 {p}
+.ends
+
+* The space in the body and the parentheses on the call keep g after p.
+X27 spaced_literal s27 p={g}
+.subckt s27 out params: p=0
+.param g={5 }
+V1 out 0 {p}
+.ends
+X28 grouped_literal s14 p={g} g={(5)}
 .op
