@@ -6,7 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use capsaicin_netlist::{
-    expand, parse_str, Deck, FlatElement, Parser, SaveCard, SaveVector, Statement,
+    expand, parse_str, Deck, Element, ExprKind, FlatElement, Parser, SaveCard, SaveVector,
+    Statement,
 };
 
 fn decks_dir() -> PathBuf {
@@ -162,6 +163,108 @@ fn source_volts(deck: &Deck) -> Vec<f64> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn printing_preserves_subcircuit_parameter_order() {
+    for text in [
+        include_str!("probes/subckt_parameter_collisions.sp"),
+        include_str!("probes/subckt_temper_parameters.sp"),
+    ] {
+        let deck = parse_str(text).unwrap();
+        let printed = deck.to_string();
+        let reparsed = parse_str(&printed).unwrap();
+        assert_eq!(source_volts(&reparsed), source_volts(&deck));
+        assert_eq!(reparsed.to_string(), printed);
+    }
+}
+
+#[test]
+fn edited_equalities_use_the_current_expression_for_substitution() {
+    let mut deck = parse_str(
+        "t\n.param p=50\nX1 a b s q=8\n.subckt s a b params: q={(p)==3} p={temper} temper=3\n\
+         V1 a 0 {q}\nV2 b 0 {(p)==3}\n.ends\n",
+    )
+    .unwrap();
+    assert_eq!(source_volts(&deck), [1.0, 1.0]);
+    let replacement = parse_str("t\n.param x={p==3}\n").unwrap();
+    let Statement::Param(card) = &replacement.statements[0] else {
+        panic!("a .param card")
+    };
+    let Statement::SubcktDef(def) = &mut deck.statements[2] else {
+        panic!("the definition of s")
+    };
+    let Statement::Element(Element::VoltageSource(source)) = &mut def.body[1] else {
+        panic!("the second source")
+    };
+    // Retain both outer spans. In both places the new spelling is p==3.
+    def.params[0].1.kind = card.assignments[0].1.kind.clone();
+    source.dc.as_mut().unwrap().kind = card.assignments[0].1.kind.clone();
+    assert_eq!(source_volts(&deck), [8.0, 0.0]);
+    assert_eq!(
+        source_volts(&parse_str(&deck.to_string()).unwrap()),
+        [8.0, 0.0]
+    );
+}
+
+/// Finding the order of a call reparses its values. That must not happen at
+/// the bottom of a chain of instances, where the parser's recursion adds to
+/// the expander's and overflows a test thread's default stack.
+#[test]
+fn a_nested_value_expands_at_the_bottom_of_a_deep_instance_chain() {
+    const DEPTH: usize = 80;
+    let nested = |digit: u32| format!("{}{digit}{}", "(".repeat(120), ")".repeat(120));
+    let mut text = String::from("t\nX0 z s0\n");
+    for i in 0..DEPTH - 1 {
+        text += &format!(".subckt s{i} out\nX1 out s{}", i + 1);
+        if i == DEPTH - 2 {
+            text += &format!(" p={{{}}}", nested(1));
+        }
+        // Definitions stay shallow: only the instances nest.
+        text += "\n.ends\n";
+    }
+    text += &format!(
+        ".subckt s{} out params: p=0 q={{{}}}\n.param r={{{}}}\nV1 out 0 {{p+q+r}}\n.ends\n.end\n",
+        DEPTH - 1,
+        nested(2),
+        nested(4),
+    );
+    let deck = parse_str(&text).unwrap();
+    assert_eq!(source_volts(&deck), [7.0]);
+}
+
+/// A caller may replace a parameter's value and leave its span alone. The
+/// new value, not the text it replaced, then sets the order of the call.
+#[test]
+fn an_edited_parameter_expands_as_it_prints() {
+    let number = ExprKind::Num(3.0);
+    let sum = parse_str("t\n.param x={1+2}\n").unwrap();
+    let Statement::Param(card) = &sum.statements[0] else {
+        panic!("a .param card")
+    };
+    let sum = card.assignments[0].1.kind.clone();
+    for (written, edited, before, after) in [
+        // A number is bound before p={g} and a sum after it.
+        ("{2+3}", &number, 7.0, 3.0),
+        ("{+-5}", &number, 7.0, 3.0),
+        ("5", &sum, 5.0, 7.0),
+    ] {
+        let mut deck = parse_str(&format!(
+            "t\n.param g=7\nX1 z s p={{g}}\n.subckt s out params: p=0 g={written}\n\
+             V1 out 0 {{p}}\n.ends\n.end\n"
+        ))
+        .unwrap();
+        assert_eq!(source_volts(&deck), [before], "{written}");
+        let Statement::SubcktDef(def) = &mut deck.statements[2] else {
+            panic!("the definition of s")
+        };
+        def.params[1].1.kind = edited.clone();
+        assert_eq!(source_volts(&deck), [after], "{written} edited");
+        let printed = deck.to_string();
+        let reparsed = parse_str(&printed).unwrap();
+        assert_eq!(source_volts(&reparsed), [after], "{printed}");
+        assert_eq!(reparsed.to_string(), printed);
+    }
 }
 
 /// A negation after an operator negates the next number, so the printer

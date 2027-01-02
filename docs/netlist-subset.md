@@ -165,7 +165,7 @@ one-argument `gauss` and `unif`. A draw belongs to a Monte Carlo run, and
 [`capsaicin-modelcard`](modelcard.md) is what reports whether a value
 depended on one.
 
-The last `.param` assignment to a name in a scope supplies its value.
+The last top-level `.param` assignment to a name supplies its global value.
 This applies to aliases as well, even when a reference appears between
 the two assignments. Evaluation retries assignments whose dependencies
 are still unresolved, so `f1={f2+1}` before `.param f2=10` gives 11.
@@ -178,15 +178,11 @@ into a flat circuit:
 1. Top-level `.param` cards are evaluated (see above); the values are the
    global parameters.
 2. Every top-level element is emitted with its values evaluated.
-3. An `X` instance evaluates its `name=value` arguments in the caller's
-   scope and binds them to the subcircuit's parameters. A name that is
-   not a parameter of the subcircuit is `error[unknown_parameter]`.
-4. Defaults that were not overridden are evaluated in the new scope.
-   The body then evaluates its `.param` cards in that scope, using the
-   last assignment from those cards for each name. Other assignments
-   in the same pass wait for that value even if an outer scope defines
-   the name. A direct self-reference can use the value available before
-   the pass, as in `tests/probes/subckt_parameter_shadowing.sp`.
+3. An `X` instance may set parameters declared in the `.subckt` header
+   with `name=value`. Any other name, including one defined only in the
+   body, is `error[unknown_parameter]`.
+4. The instance's formal parameters and the `.param` cards of its body
+   are resolved together, as [described below](#parameters-of-a-call).
 5. The instance's formal nodes map to the nodes it connects to. Node `0`
    and `.global` nodes keep their names; every other node of the body is
    prefixed with the instance path, as is every element name: `x1.r1`,
@@ -195,13 +191,111 @@ into a flat circuit:
    the instance's own scope first, then in each enclosing instance, then
    at the top level.
 
-Defaults, body `.param` expressions and element values look up a name in
-the current instance first, then in each enclosing instance from nearest
-to outermost, then among the global parameters. An explicit `X` argument
-starts the same search in the caller. Each child sees its parent's
-resolved formal parameters and final body assignments, even those written
-after the child's `X` line. The deck `tests/probes/subckt_enclosing_params.sp`
-checks these rules across multiple calls and nesting levels.
+### Parameters of a call
+
+An explicit value on the `X` line wins over the last `.param` assignment
+to that name in the body, which wins over the formal default. There is an
+exception for [definitions that read `temper`](#definitions-that-read-temper).
+Repeating a name in the formal list or in the arguments of one `X` line is
+`error[duplicate_name]`.
+
+The order of evaluation decides which value an expression reads.
+
+1. Order the header defaults by dependency level. A definition that reads
+   no other formal is at level zero. Each other definition is one level
+   above the highest it reads. Lower levels come first, with ties kept in
+   header order.
+2. Append the body assignments, keep the last definition of each name and
+   order by level again, now counting dependencies on body parameters too.
+   Ties preserve the order from step 1 followed by body order. A cycle in
+   either step is `error[undefined_parameter]`, even if a body assignment
+   or explicit value would break it later.
+3. Substitute explicit values in place. The order of arguments on the
+   `X` line does not matter.
+4. Move plain numbers such as `5`, `2k` and `{-5}` and certain expressions
+   beginning with a number to the front, in reverse order. Evaluate the
+   remaining expressions in their existing order.
+
+An expression looks up a name among the parameters of the call bound so
+far, then in each enclosing instance from nearest to outermost, then among
+the global parameters. A direct self-reference, such as `.param g={g+1}`
+or `X1 a s g={g}`, reads `g` from the caller.
+
+With `.param g=7` at the top level, the call `X1 2 s p={g}` gives the
+following values.
+
+| Parameters of `s` | `p` | Why |
+|---|---|---|
+| `p=0 g=5` | 5 | `g` is a plain number |
+| `g={2+3} p=0` | 5 | `g` is evaluated before `p` |
+| `p=0 g={2+3}` | 7 | `g` is not bound yet, so the caller's is read |
+| `g={x} p={y} x=5` with `.param y=3` in the body | 7 | `p` precedes `g` in step 1 and they tie in step 2 |
+| `g={x} p={y} x=5 y=3` | 5 | `g` and `p` tie in the header, with `g` first |
+
+Even a default can read the caller. With the same global `g=7` and
+`.param g=3` in the body, the default `p={4>g}` gives 0. Step 2 puts
+`g` before `p`, then step 4 reverses them. Without a caller's `g` this is
+`error[undefined_parameter]`. The equivalent test `p={g<4}` stays after
+`g=3` and gives 1.
+
+Step 4 depends on spelling and applies only to ordinary bindings. An
+early value starts with a number that has at
+most one sign, so `{-5}` and `{+5}` are early but `{+-5}` is not. After
+that number, the operators `<`, `>`, `%`, `&&`, `||`, `!` and `?:` can occur.
+Parentheses, a trailing space inside the braces, or any of `+`, `-`, `*`,
+`/`, `^` and `=` after the number keep the value in place. For example,
+`{4>=g}`, `{(4>g)}` and `{4>g }` all use the local `g=3` above. Even
+`{(5)}` and `{5 }` stay in place. When printing a deck, the debug printer
+keeps the original spelling if rewriting it would change this order or
+the substitutions below. If a program has replaced a parsed parameter,
+both expansion and the printer use the new value as printed.
+
+#### Definitions that read `temper`
+
+`temper` is ngspice's circuit temperature, but a parameter may have that
+name. ngspice defers a header default or body assignment that reads
+`temper` directly or through another deferred definition in the same
+subcircuit. After ordering the header, it sets these definitions aside.
+Where an element uses one, the last deferred definition of that name
+takes precedence even over an explicit argument. It reads the final
+values of the call. A deferred definition that substitutes itself is
+`error[undefined_parameter]`.
+
+A bare name immediately before `==` uses ordinary lookup. Spaces between
+the name and `==` make no difference. In `p={temper==3}` this leaves `p`
+open to an explicit argument. In `p={(temper)==3}` or `p={3==temper}`,
+`p` is deferred. The same distinction applies to indirect references
+and to element values. With a global `p=50` and local `p={temper} temper=3`,
+`{p==p}` compares 50 with 3, while `{(p)==p}` compares 3 with 3.
+
+These values hold with or without a global `temper`.
+
+| Call | Parameters of `s` | `p` | Why |
+|---|---|---|---|
+| `X1 2 s` | `p={4>temper} temper=3` | 1 | the local `temper` is read, unlike `g` in `{4>g}` |
+| `X1 2 s temper=9` | `p={4>temper} temper=3` | 0 | `temper` itself can be set on the call |
+| `X1 2 s p=9` | `p={temper} temper=3` | 3 | the explicit value is ignored |
+| `X1 2 s q=5` | `p={q+1} q={temper} temper=3` | 4 | `p` reads `temper` through `q` |
+| `X1 2 s p=9` | `p={temper==3} temper=3` | 9 | the bare name precedes `==` |
+| `X1 2 s p=9` | `p={(temper)==3} temper=3` | 1 | grouping the name defers the test |
+
+Explicit arguments follow steps 3 and 4. They cannot see deferred
+definitions of the call. For example, with a global `p=50`, no global
+`temper` and header `p={temper} q=0`, the call `X1 2 s p=9 q={p}` sets
+`q` to 50. A source reading only `{q}` works because it never needs the
+deferred `p`. Changing the source to `{p}` gives
+`error[undefined_parameter]` at `temper`.
+
+#### Nested instances and measurements
+
+Each child sees its parent's resolved parameters, even those written after
+the child's `X` line.
+
+These rules were measured on ngspice-47 (2027-01-02). The decks
+`subckt_parameter_collisions.sp`, `subckt_parameter_shadowing.sp`,
+`subckt_enclosing_params.sp`, `subckt_params.sp` and
+`subckt_temper_parameters.sp` in
+[`tests/probes`](../capsaicin-netlist/tests/probes) check them.
 
 A subcircuit that instantiates itself is `error[recursive_subcircuit]`.
 Nesting is limited to 100 levels of instances and 100 levels of
@@ -453,6 +547,14 @@ where the oracle is inconsistent.
 * A `+` after an operator (`1++3`, `2^+3`) is accepted here; ngspice
   rejects it with `Misplaced operator`.
 * `param:` (singular) is accepted beside `params:`.
+* A call can set only parameters declared in the `.subckt` header. With
+  `.subckt s out params: p=1` and `.param q=3` in the body, `X1 z s q=2`
+  sets `q` to 2 in ngspice and is `error[unknown_parameter]` here.
+* ngspice stops with an error in three cases that expand here: a subcircuit
+  that reads a global parameter defined from `temper`, a nested instance
+  that reads such a parameter of an enclosing one, and an explicit value
+  such as `p={temper+1}` that computes with `temper`, unless the call
+  ignores it.
 * `R1 1 2 1k 2k` is an error here; ngspice reads `1k` as a model name.
 * Unknown dot cards are errors here; ngspice warns on them.
 * Include cycles and deep nesting are errors here; ngspice would loop.

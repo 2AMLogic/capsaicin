@@ -152,6 +152,10 @@ fn errors_report_file_line_and_column() {
             "<string>:2:24: error[duplicate_name]: parameter 'x' is given twice in .subckt s",
         ),
         (
+            "t\nX1 a s x=1 x=2\n",
+            "<string>:2:12: error[duplicate_name]: parameter 'x' is given twice",
+        ),
+        (
             "t\n.include \"missing.sp\"\n",
             "<string>:2:1: error[io]: cannot read 'missing.sp': No such file or directory (os error 2)",
         ),
@@ -1047,6 +1051,49 @@ fn expansion_errors_name_the_offending_statement() {
         (
             "t\n.subckt s a b params: p=1\n.ends\nX1 1 0 s q=2\n",
             "<string>:4:12: error[unknown_parameter]: 'q' is not a parameter of subcircuit 's'",
+        ),
+        (
+            // A body parameter alone cannot be passed on the call.
+            "t\n.subckt s a b params: p=1\n.param q=3\n.ends\nX1 1 0 s q=2\n",
+            "<string>:5:12: error[unknown_parameter]: 'q' is not a parameter of subcircuit 's'",
+        ),
+        (
+            // As in ngspice-47, neither the global `g` nor the value on the
+            // call breaks the cycle.
+            "t\n.param g=7\n.subckt s a params: p={g} g={p}\nR1 a 0 {p}\n.ends\nX1 1 s p=20\n",
+            "<string>:3:24: error[undefined_parameter]: parameter 'p' reads 'g', which a circular definition leaves undefined",
+        ),
+        (
+            // The header must be acyclic even if the body replaces g.
+            "t\n.subckt s a params: p={g} g={p}\n.param g=3\nR1 a 0 {p}\n.ends\nX1 1 s\n",
+            "<string>:2:24: error[undefined_parameter]: parameter 'p' reads 'g', which a circular definition leaves undefined",
+        ),
+        (
+            // ngspice-47 evaluates the comparison before the local g=3.
+            "t\n.subckt s a params: p={4>g}\n.param g=3\nV1 a 0 {p}\n.ends\nX1 1 s\n",
+            "<string>:2:26: error[undefined_parameter]: undefined parameter 'g'",
+        ),
+        (
+            // The second sign keeps g={+-5} after p, as in ngspice-47.
+            "t\n.subckt s a params: p=0 g={+-5}\nV1 a 0 {p}\n.ends\nX1 1 s p={g}\n",
+            "<string>:5:11: error[undefined_parameter]: undefined parameter 'g'",
+        ),
+        (
+            // Changing the source in the unused probe to {p} forces the
+            // deferred default. The explicit 9 cannot supply its value.
+            "t\n.param p=50\nX1 z s p=9 q={p}\n.subckt s out params: p={temper} q=0\nV1 out 0 {p}\n.ends\n",
+            "<string>:4:26: error[undefined_parameter]: undefined parameter 'temper'",
+        ),
+        (
+            // ngspice-47 substitutes a definition reading `temper` into
+            // itself and fails, whatever the global p or the call says.
+            "t\n.param p=7\n.subckt s a params: p={p+temper} temper=3\nV1 a 0 {p}\n.ends\nX1 1 s p=1\n",
+            "<string>:3:24: error[undefined_parameter]: parameter 'p' depends on 'temper' and cannot read itself",
+        ),
+        (
+            // `x` is a number and is bound first, but `p` is evaluated before `y`.
+            "t\n.subckt s a params: p=0 y=0 x=0\nR1 a 0 {p}\n.ends\nX1 1 s p={y} y={x} x=3\n",
+            "<string>:5:11: error[undefined_parameter]: undefined parameter 'y'",
         ),
         (
             "t\n.subckt s a\n.ends\n.subckt s a\n.ends\n",

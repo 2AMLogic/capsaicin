@@ -338,6 +338,24 @@ impl Expr {
             .map_err(|e| e.at(file))
     }
 
+    /// A subcircuit may substitute a value at one occurrence of a name
+    /// while looking up another occurrence normally, even in `p==p`.
+    pub(crate) fn eval_with_lookup(
+        &self,
+        file: &SourceFile,
+        lookup: &dyn Fn(&Expr, &str) -> Option<f64>,
+    ) -> Result<f64> {
+        Evaluation {
+            scope: &NoParams,
+            lookup,
+            perturbed: false,
+            limit: ThreeArgLimit::Clamp,
+            draw: false,
+        }
+        .expr(self)
+        .map_err(|e| e.at(file))
+    }
+
     /// The value of the expression, and the value it takes when every
     /// statistical draw it met is shifted by one: `None` as the second
     /// element when it met none. A parameter whose expression holds a draw
@@ -377,6 +395,7 @@ fn evaluate(
 ) -> std::result::Result<(f64, bool), ExprError> {
     let mut evaluation = Evaluation {
         scope,
+        lookup: &|_, name| scope.lookup(name),
         perturbed,
         limit,
         draw: false,
@@ -387,6 +406,7 @@ fn evaluate(
 
 struct Evaluation<'a> {
     scope: &'a dyn ParamScope,
+    lookup: &'a dyn Fn(&Expr, &str) -> Option<f64>,
     /// Take every statistical function as its nominal value plus one.
     perturbed: bool,
     limit: ThreeArgLimit,
@@ -407,7 +427,7 @@ impl Evaluation<'_> {
         Ok(match &expr.kind {
             ExprKind::Num(v) => *v,
             ExprKind::Ident(name) => {
-                let value = self.scope.lookup(name).ok_or_else(|| {
+                let value = (self.lookup)(expr, name).ok_or_else(|| {
                     self.error(
                         expr,
                         ErrorKind::UndefinedParameter,
@@ -871,6 +891,23 @@ fn is_ident_continue(c: char) -> bool {
 pub(crate) fn is_identifier(word: &str) -> bool {
     let mut chars = word.chars();
     chars.next().is_some_and(is_ident_start) && chars.all(is_ident_continue)
+}
+
+/// Whether each identifier in source order is immediately followed by
+/// `==`. In ngspice-47 such a name escapes substitution. The tokens retain
+/// the distinction between `(p)==3` and `p==3` lost in the tree.
+pub(crate) fn before_equality(text: &str) -> Vec<bool> {
+    if !text.contains("==") {
+        return Vec::new();
+    }
+    let Ok(tokens) = lex_expression(text, 0, 0) else {
+        return Vec::new();
+    };
+    tokens
+        .windows(2)
+        .filter(|pair| matches!(pair[0].tok, ETok::Ident(_)) && pair[1].tok != ETok::LParen)
+        .map(|pair| pair[1].tok == ETok::Op(BinaryOp::Eq))
+        .collect()
 }
 
 fn lex_expression(

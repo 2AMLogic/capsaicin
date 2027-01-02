@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use capsaicin_netlist::{expand, FlatElement, Parser};
+use capsaicin_netlist::{expand, FlatElement, Parser, Statement};
 
 #[path = "../../capsaicin/tests/rederive/mod.rs"]
 mod rederive;
@@ -170,6 +170,51 @@ fn committed_expected_files_match_a_live_ngspice() {
         }
     }
     fs::remove_dir_all(&work).unwrap();
+}
+
+/// The printer can change the meaning of a subcircuit even when the
+/// printed expression parses back to the same tree. Ask ngspice too.
+#[test]
+#[ignore = "needs ngspice; run with CAPSAICIN_NGSPICE set"]
+fn printed_subcircuits_match_a_live_ngspice() {
+    let source = probes_dir();
+    let printed = std::env::temp_dir().join(format!("capsaicin-printed-{}", std::process::id()));
+    fs::create_dir(&printed).unwrap();
+    fs::copy(
+        source.join("update_expected.sh"),
+        printed.join("update_expected.sh"),
+    )
+    .unwrap();
+    let mut expected = Vec::new();
+    for path in probes() {
+        let deck = Parser::new().parse_file(&path).unwrap();
+        if !deck
+            .statements
+            .iter()
+            .any(|s| matches!(s, Statement::SubcktDef(_)))
+        {
+            continue;
+        }
+        // The debug printer drops comments, including the node list the
+        // generator reads. Restore just that list.
+        let text = fs::read_to_string(&path).unwrap();
+        let observe = text.lines().find(|l| l.starts_with("* observe:")).unwrap();
+        fs::write(
+            printed.join(path.file_name().unwrap()),
+            format!("{deck}{observe}\n"),
+        )
+        .unwrap();
+        expected.push(path.with_extension("expected"));
+    }
+    let work = rederive(&printed, "capsaicin-printed-probes");
+    for path in expected {
+        let name = path.file_name().unwrap();
+        let live = fs::read_to_string(work.join(name)).unwrap();
+        let committed = fs::read_to_string(&path).unwrap();
+        check_rederived(&live, &committed, &name.to_string_lossy()).unwrap();
+    }
+    fs::remove_dir_all(&work).unwrap();
+    fs::remove_dir_all(&printed).unwrap();
 }
 
 #[test]
