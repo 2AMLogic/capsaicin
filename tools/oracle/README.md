@@ -389,7 +389,11 @@ respects `XDG_CACHE_HOME`. With `--check` a generated BSIM-CMG module in the
 Git index fails the run, including a renamed copy. Add `--keep` to inspect
 the generated Rust, its source notices, the verified OSDI snapshot that all
 decks load, the expanded decks and the ngspice result files. An ordinary
-run removes its temporary directory on exit.
+run removes its temporary directory on exit. That run is
+[`oracle_run.py`](oracle_run.py), which [`sg13-passives`](#sg13g2-resistor-and-varactor-blocks)
+goes through too: it refuses a `CAPSAICIN_ORACLE_HOME` inside the
+repository, from a linked worktree as well, and removes the directory
+unless `--keep` is given.
 
 Both polarities run at 27 °C and 77 °C. Each point checks four DC currents,
 the 4 × 4 external admittance at DC and four positive frequencies, and the
@@ -447,7 +451,9 @@ supported by the pinned compiler. It needs Python 3.10 or newer, Git,
 Cargo and rustfmt. It fetches the IHP revision from `osdi.lock`, gets
 the compiler from `osdi --compiler` and the simulator from
 `ngspice --path`. It compares live results with
-[the reference table](expected/sg13-passives.tsv).
+[the reference table](expected/sg13-passives.tsv). The run is
+[`oracle_run.py`](oracle_run.py)'s, as [`bsimcmg-device`'s](#the-bsim-cmg-block);
+`sg13-wrappers` and `sg13-hbt` call this command's `run` the same way.
 
 - `--keep` prints the directory under `CAPSAICIN_ORACLE_HOME` containing
   both compiled OSDI models, the generated Rust crate, expanded numeric
