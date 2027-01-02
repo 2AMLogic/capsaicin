@@ -506,6 +506,9 @@ where the oracle is inconsistent.
 * A `+` after an operator (`1++3`, `2^+3`) is accepted here; ngspice
   rejects it with `Misplaced operator`.
 * `param:` (singular) is accepted beside `params:`.
+* A call can set only parameters declared in the `.subckt` header. With
+  `.subckt s out params: p=1` and `.param q=3` in the body, `X1 z s q=2`
+  sets `q` to 2 in ngspice and is `error[unknown_parameter]` here.
 * `R1 1 2 1k 2k` is an error here; ngspice reads `1k` as a model name.
 * Unknown dot cards are errors here; ngspice warns on them.
 * Include cycles and deep nesting are errors here; ngspice would loop.

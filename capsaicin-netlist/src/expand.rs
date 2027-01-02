@@ -333,6 +333,7 @@ pub fn expand(deck: &Deck) -> Result<FlatCircuit> {
     let mut expander = Expander {
         deck,
         subckts: HashMap::new(),
+        early: HashSet::new(),
         globals: Vec::new(),
         elements: Vec::new(),
         names: HashSet::new(),
@@ -340,6 +341,7 @@ pub fn expand(deck: &Deck) -> Result<FlatCircuit> {
         couplings: Vec::new(),
     };
     expander.collect_subckts(&deck.statements, "")?;
+    expander.classify_parameters();
     for statement in &deck.statements {
         if let Statement::Global(card) = statement {
             for node in &card.nodes {
@@ -381,6 +383,9 @@ struct Expander<'a> {
     deck: &'a Deck,
     /// Every subcircuit definition by qualified name: `s`, `s.inner`.
     subckts: HashMap<String, &'a SubcktDef>,
+    /// The parameter values of `deck` that a call binds first, by address:
+    /// see [`binds_early`].
+    early: HashSet<*const Expr>,
     globals: Vec<String>,
     elements: Vec<FlatElement>,
     names: HashSet<String>,
@@ -525,7 +530,7 @@ impl<'a> Expander<'a> {
                 let value = explicit.get(name.as_str()).copied();
                 (name, value.unwrap_or(definition))
             })
-            .partition(|(_, value)| binds_early(&parameter_text(value, &self.deck.sources)));
+            .partition(|(_, value)| self.early.contains(&std::ptr::from_ref(*value)));
         let mut values = HashMap::new();
         for (name, expr) in early.into_iter().rev().chain(rest) {
             let scope = Scope {
@@ -554,6 +559,33 @@ impl<'a> Expander<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Finds the values that calls bind first. [`parameter_text`] runs the
+    /// recursive expression parser, so this visits each value once, before
+    /// expansion descends into nested instances.
+    fn classify_parameters(&mut self) {
+        let deck = self.deck;
+        let bodies = self.subckts.values().map(|def| def.body.as_slice());
+        let calls = bodies
+            .clone()
+            .chain([deck.statements.as_slice()])
+            .flatten()
+            .filter_map(|statement| match statement {
+                Statement::Element(Element::SubcktInstance(inst)) => Some(&inst.params),
+                _ => None,
+            });
+        self.early = self
+            .subckts
+            .values()
+            .map(|def| &def.params)
+            .chain(calls)
+            .flatten()
+            .chain(bodies.flat_map(param_assignments))
+            .map(|(_, value)| value)
+            .filter(|value| binds_early(&parameter_text(value, &deck.sources)))
+            .map(std::ptr::from_ref)
+            .collect();
     }
 
     /// Finds the subcircuit `name` as seen from the definition named

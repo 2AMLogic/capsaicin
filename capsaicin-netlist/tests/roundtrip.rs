@@ -173,6 +173,32 @@ fn printing_preserves_subcircuit_parameter_order() {
     assert_eq!(reparsed.to_string(), printed);
 }
 
+/// Finding the order of a call reparses its values. That must not happen at
+/// the bottom of a chain of instances, where the parser's recursion adds to
+/// the expander's and overflows a test thread's default stack.
+#[test]
+fn a_nested_value_expands_at_the_bottom_of_a_deep_instance_chain() {
+    const DEPTH: usize = 80;
+    let nested = |digit: u32| format!("{}{digit}{}", "(".repeat(120), ")".repeat(120));
+    let mut text = String::from("t\nX0 z s0\n");
+    for i in 0..DEPTH - 1 {
+        text += &format!(".subckt s{i} out\nX1 out s{}", i + 1);
+        if i == DEPTH - 2 {
+            text += &format!(" p={{{}}}", nested(1));
+        }
+        // Definitions stay shallow: only the instances nest.
+        text += "\n.ends\n";
+    }
+    text += &format!(
+        ".subckt s{} out params: p=0 q={{{}}}\n.param r={{{}}}\nV1 out 0 {{p+q+r}}\n.ends\n.end\n",
+        DEPTH - 1,
+        nested(2),
+        nested(4),
+    );
+    let deck = parse_str(&text).unwrap();
+    assert_eq!(source_volts(&deck), [7.0]);
+}
+
 /// A caller may replace a parameter's value and leave its span alone. The
 /// new value, not the text it replaced, then sets the order of the call.
 #[test]
