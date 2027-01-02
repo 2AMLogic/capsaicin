@@ -9,7 +9,8 @@
 //! * the parameters of an `X` instance are the subcircuit's formal
 //!   parameters and the `.param` cards of its body, resolved together. An
 //!   explicit `name=value` replaces either definition of its name, and a
-//!   body assignment replaces a formal default;
+//!   body assignment replaces a formal default. Definitions depending on
+//!   `temper` are substituted separately, where used;
 //! * node `0` and the nodes of `.global` keep their names; every other node
 //!   of an instance is prefixed with the instance path, `x1.n`, `x1.x2.n`;
 //! * element names get the same prefix, so `x1.r1` is unique.
@@ -21,11 +22,12 @@
 //! evaluates to infinity or not-a-number.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::error::{Error, ErrorKind, Result};
-use crate::expr::{parse_at, scan_number, Expr, ExprKind, ParamScope};
+use crate::expr::{before_equality, parse_at, scan_number, BinaryOp, Expr, ExprKind};
 use crate::source::{SourceMap, Span};
 
 /// Maximum depth of nested subcircuit instances.
@@ -247,8 +249,8 @@ fn param_assignments(statements: &[Statement]) -> impl DoubleEndedIterator<Item 
     })
 }
 
-/// The text that decides when a subcircuit parameter is bound: the value as
-/// written in the source, or as printed if the deck was edited since.
+/// The spelling that decides parameter order and substitution sites. Use
+/// the printed form if a caller has replaced the parsed expression.
 ///
 /// The expression tree loses redundant parentheses, a leading `+` and
 /// blanks inside the braces, and all of them affect the order in ngspice-47.
@@ -305,45 +307,26 @@ pub(crate) fn binds_early(text: &str) -> bool {
         && !unsigned[end..].contains(['+', '-', '*', '/', '^', '=', '(', '{'])
 }
 
-/// Whether `expr` reads a parameter for which `wanted` holds.
-fn reads(expr: &Expr, wanted: impl Fn(&str) -> bool) -> bool {
-    let mut found = false;
+/// Classify the occurrences of parameter names, in source order. A name
+/// directly before `==` escapes substitution in ngspice-47, so even the two
+/// sides of `p==p` can read different values.
+fn classify_references<'a>(
+    expr: &'a Expr,
+    text: &str,
+    ordinary: &mut HashSet<*const Expr>,
+) -> Vec<&'a str> {
+    let mut before_eq = before_equality(text).into_iter();
+    let mut reads = Vec::new();
     expr.walk(&mut |e| {
-        if let ExprKind::Ident(read) = &e.kind {
-            found |= wanted(read);
+        if let ExprKind::Ident(name) = &e.kind {
+            if before_eq.next().unwrap_or(false) {
+                ordinary.insert(std::ptr::from_ref(e));
+            } else {
+                reads.push(name.as_str());
+            }
         }
     });
-    found
-}
-
-/// The definitions of `def`, in its header or body, that read `temper` or
-/// the name of another such definition.
-///
-/// ngspice-47 takes these out of the call and substitutes their expressions
-/// wherever the name is used, so they see the final values and win over
-/// every other value of the name.
-fn temper_definitions(def: &SubcktDef) -> Vec<&Expr> {
-    let mut names = HashSet::from(["temper"]);
-    let mut pending: Vec<_> = def
-        .params
-        .iter()
-        .chain(param_assignments(&def.body))
-        .collect();
-    let mut found = Vec::new();
-    loop {
-        let known = found.len();
-        pending.retain(|(name, value)| {
-            let deferred = reads(value, |read| names.contains(read));
-            if deferred {
-                names.insert(name);
-                found.push(value);
-            }
-            !deferred
-        });
-        if found.len() == known {
-            return found;
-        }
-    }
+    reads
 }
 
 /// The dependency level of the definition of `name`: 0 when it reads no
@@ -375,7 +358,8 @@ pub fn expand(deck: &Deck) -> Result<FlatCircuit> {
         deck,
         subckts: HashMap::new(),
         early: HashSet::new(),
-        deferred: HashSet::new(),
+        deferred: HashMap::new(),
+        ordinary: HashSet::new(),
         globals: Vec::new(),
         elements: Vec::new(),
         names: HashSet::new(),
@@ -393,7 +377,10 @@ pub fn expand(deck: &Deck) -> Result<FlatCircuit> {
             }
         }
     }
-    let scope = expander.resolve_globals()?;
+    let scope = Scope {
+        locals: expander.resolve_globals()?,
+        ..Scope::default()
+    };
     for statement in &deck.statements {
         if let Statement::Element(element) = statement {
             expander.flatten_element(element, "", &scope, "", &mut Vec::new(), &HashMap::new())?;
@@ -408,16 +395,37 @@ pub fn expand(deck: &Deck) -> Result<FlatCircuit> {
 
 /// An instance borrows its caller's resolved bindings. The top-level
 /// parameter map is the last scope in the chain.
+#[derive(Default)]
 struct Scope<'a> {
-    locals: &'a HashMap<String, f64>,
-    parent: &'a dyn ParamScope,
+    locals: HashMap<String, f64>,
+    parent: Option<&'a Scope<'a>>,
+    /// In dependency order. Each instance caches its own values.
+    deferred: Vec<Deferred<'a>>,
 }
 
-impl ParamScope for Scope<'_> {
-    fn lookup(&self, name: &str) -> Option<f64> {
-        self.locals
-            .lookup(name)
-            .or_else(|| self.parent.lookup(name))
+struct Deferred<'a> {
+    name: &'a str,
+    expr: &'a Expr,
+    value: OnceCell<f64>,
+}
+
+impl Scope<'_> {
+    fn enclosing(&self) -> impl Iterator<Item = &Self> {
+        std::iter::successors(Some(self), |scope| scope.parent)
+    }
+
+    fn lookup(&self, name: &str, substitute: bool) -> Option<f64> {
+        for scope in self.enclosing() {
+            if substitute {
+                if let Some(d) = scope.deferred.iter().find(|d| d.name == name) {
+                    return d.value.get().copied();
+                }
+            }
+            if let Some(value) = scope.locals.get(name) {
+                return Some(*value);
+            }
+        }
+        None
     }
 }
 
@@ -428,9 +436,10 @@ struct Expander<'a> {
     /// The parameter values of `deck` that a call binds first, by address:
     /// see [`binds_early`].
     early: HashSet<*const Expr>,
-    /// The definitions a call evaluates last, by address: see
-    /// [`temper_definitions`].
-    deferred: HashSet<*const Expr>,
+    /// Definitions a call substitutes on demand, with their dependencies.
+    deferred: HashMap<*const Expr, Vec<&'a str>>,
+    /// Individual identifier nodes where substitution is suppressed.
+    ordinary: HashSet<*const Expr>,
     globals: Vec<String>,
     elements: Vec<FlatElement>,
     names: HashSet<String>,
@@ -446,8 +455,51 @@ impl<'a> Expander<'a> {
         self.deck.sources.error(kind, span, message)
     }
 
-    fn eval(&self, expr: &Expr, scope: &dyn ParamScope) -> Result<f64> {
-        expr.eval(scope, self.deck.sources.file(expr.span.file))
+    fn eval(&self, expr: &Expr, scope: &Scope) -> Result<f64> {
+        let sources = &self.deck.sources;
+        if self.deferred.is_empty() {
+            return expr.eval_with_lookup(sources.file(expr.span.file), &|_, name| {
+                scope.lookup(name, false)
+            });
+        }
+        let substitute = |node: &Expr| !self.ordinary.contains(&std::ptr::from_ref(node));
+        let evaluate = |expr: &Expr, scope: &Scope| {
+            expr.eval_with_lookup(sources.file(expr.span.file), &|node, name| {
+                scope.lookup(name, substitute(node))
+            })
+        };
+        let mut needed = HashSet::new();
+        expr.walk(&mut |node| {
+            if let ExprKind::Ident(name) = &node.kind {
+                if substitute(node) {
+                    needed.insert(name.as_str());
+                }
+            }
+        });
+        // Work backwards through the dependency order to find just the
+        // definitions this expression uses. Evaluate them forwards, in
+        // their own scope, without recursing down a parameter chain.
+        let mut pending = Vec::new();
+        for current in scope.enclosing() {
+            for d in current.deferred.iter().rev() {
+                if needed.remove(d.name) && d.value.get().is_none() {
+                    let dependencies = &self.deferred[&std::ptr::from_ref(d.expr)];
+                    needed.extend(dependencies.iter().copied());
+                    pending.push((current, d));
+                }
+            }
+            needed.retain(|name| !current.locals.contains_key(*name));
+            if needed.is_empty() {
+                break;
+            }
+        }
+        for (current, d) in pending.into_iter().rev() {
+            let value = evaluate(d.expr, current)?;
+            d.value
+                .set(value)
+                .expect("only uncached definitions are pending");
+        }
+        evaluate(expr, scope)
     }
 
     fn finite(&self, value: f64, expr: &Expr, what: &str) -> Result<f64> {
@@ -462,12 +514,7 @@ impl<'a> Expander<'a> {
         }
     }
 
-    fn optional(
-        &self,
-        expr: Option<&Expr>,
-        scope: &dyn ParamScope,
-        what: &str,
-    ) -> Result<Option<f64>> {
+    fn optional(&self, expr: Option<&Expr>, scope: &Scope, what: &str) -> Result<Option<f64>> {
         expr.map(|e| self.finite(self.eval(e, scope)?, e, what))
             .transpose()
     }
@@ -481,14 +528,16 @@ impl<'a> Expander<'a> {
         while !pending.is_empty() {
             let remaining = pending.len();
             let mut first_error = None;
-            pending.retain(|(name, expr)| match self.eval(expr, &values) {
-                Ok(value) => {
-                    values.insert(name.clone(), value);
-                    false
-                }
-                Err(error) => {
-                    first_error.get_or_insert(error);
-                    true
+            pending.retain(|(name, expr)| {
+                match expr.eval(&values, self.deck.sources.file(expr.span.file)) {
+                    Ok(value) => {
+                        values.insert(name.clone(), value);
+                        false
+                    }
+                    Err(error) => {
+                        first_error.get_or_insert(error);
+                        true
+                    }
                 }
             });
             if pending.len() == remaining {
@@ -539,12 +588,12 @@ impl<'a> Expander<'a> {
 
     /// Resolve one call as measured on ngspice-47 in
     /// `tests/probes/subckt_parameter_collisions.sp`.
-    fn resolve_instance(
+    fn resolve_instance<'s>(
         &self,
-        def: &SubcktDef,
+        def: &'s SubcktDef,
         inst: &SubcktInstance,
-        caller: &dyn ParamScope,
-    ) -> Result<HashMap<String, f64>> {
+        caller: &'s Scope<'s>,
+    ) -> Result<Scope<'s>> {
         let mut explicit = HashMap::new();
         for (key, expr) in &inst.params {
             if !def.params.iter().any(|(k, _)| k == key) {
@@ -572,7 +621,7 @@ impl<'a> Expander<'a> {
             deferred = self.ordered_definitions(deferred.into_iter().chain(deferred_body))?;
         }
         for (name, value) in &deferred {
-            if reads(value, |read| read == name) {
+            if self.deferred[&std::ptr::from_ref(value)].contains(&name.as_str()) {
                 return Err(self.error(
                     ErrorKind::UndefinedParameter,
                     value.span,
@@ -591,22 +640,29 @@ impl<'a> Expander<'a> {
                 (name, value.unwrap_or(definition))
             })
             .partition(|(_, value)| self.early.contains(&std::ptr::from_ref(*value)));
-        // An explicit value does not replace a deferred definition.
-        let deferred = deferred.into_iter().map(|(name, value)| (name, value));
-        let mut values = HashMap::new();
-        for (name, expr) in early.into_iter().rev().chain(rest).chain(deferred) {
-            let scope = Scope {
-                locals: &values,
-                parent: caller,
-            };
+        let mut scope = Scope {
+            parent: Some(caller),
+            ..Scope::default()
+        };
+        for (name, expr) in early.into_iter().rev().chain(rest) {
             let value = self.eval(expr, &scope)?;
-            values.insert(name.clone(), value);
+            scope.locals.insert(name.clone(), value);
         }
-        Ok(values)
+        // Explicit expressions see only ordinary bindings. Deferred
+        // definitions are substituted on demand in the finished call.
+        scope.deferred = deferred
+            .into_iter()
+            .map(|(name, expr)| Deferred {
+                name,
+                expr,
+                value: OnceCell::new(),
+            })
+            .collect();
+        Ok(scope)
     }
 
     fn is_deferred(&self, (_, value): &(String, Expr)) -> bool {
-        self.deferred.contains(&std::ptr::from_ref(value))
+        self.deferred.contains_key(&std::ptr::from_ref(value))
     }
 
     fn collect_subckts(&mut self, statements: &'a [Statement], prefix: &str) -> Result<()> {
@@ -627,38 +683,71 @@ impl<'a> Expander<'a> {
         Ok(())
     }
 
-    /// Finds the values that calls bind first and the definitions they
-    /// evaluate last. [`parameter_text`] runs the recursive expression
-    /// parser, so this visits each value once, before expansion descends
-    /// into nested instances.
+    /// Classify early values, deferred definitions and the references that
+    /// escape substitution. [`parameter_text`] runs the recursive expression
+    /// parser, so finish this pass before descending into nested calls.
     fn classify_parameters(&mut self) {
         let deck = self.deck;
+        for def in self.subckts.values() {
+            let mut pending = Vec::new();
+            for (name, expr) in def.params.iter().chain(param_assignments(&def.body)) {
+                let text = parameter_text(expr, &deck.sources);
+                if binds_early(&text) {
+                    self.early.insert(std::ptr::from_ref(expr));
+                }
+                let reads = classify_references(expr, &text, &mut self.ordinary);
+                pending.push((name.as_str(), expr, reads));
+            }
+
+            // Collect direct and indirect dependencies, including forward
+            // references, before considering any explicit arguments.
+            let mut names = HashSet::from(["temper"]);
+            loop {
+                let before = names.len();
+                pending.retain_mut(|(name, expr, reads)| {
+                    if reads.iter().any(|read| names.contains(read)) {
+                        names.insert(*name);
+                        self.deferred
+                            .insert(std::ptr::from_ref(*expr), std::mem::take(reads));
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if names.len() == before {
+                    break;
+                }
+            }
+        }
+
         let bodies = self.subckts.values().map(|def| def.body.as_slice());
-        let calls = bodies
-            .clone()
-            .chain([deck.statements.as_slice()])
-            .flatten()
-            .filter_map(|statement| match statement {
-                Statement::Element(Element::SubcktInstance(inst)) => Some(&inst.params),
-                _ => None,
+        for statement in bodies.chain([deck.statements.as_slice()]).flatten() {
+            let Statement::Element(element) = statement else {
+                continue;
+            };
+            let call = matches!(element, Element::SubcktInstance(_));
+            if !call && self.deferred.is_empty() {
+                continue;
+            }
+            element.visit_values(|expr| {
+                if !call {
+                    let mut equality = false;
+                    expr.walk(&mut |e| {
+                        equality |= matches!(e.kind, ExprKind::Binary(BinaryOp::Eq, ..))
+                    });
+                    if !equality {
+                        return;
+                    }
+                }
+                let text = parameter_text(expr, &deck.sources);
+                if call && binds_early(&text) {
+                    self.early.insert(std::ptr::from_ref(expr));
+                }
+                if text.contains("==") {
+                    classify_references(expr, &text, &mut self.ordinary);
+                }
             });
-        self.deferred = self
-            .subckts
-            .values()
-            .flat_map(|def| temper_definitions(def))
-            .map(std::ptr::from_ref)
-            .collect();
-        self.early = self
-            .subckts
-            .values()
-            .map(|def| &def.params)
-            .chain(calls)
-            .flatten()
-            .chain(bodies.flat_map(param_assignments))
-            .map(|(_, value)| value)
-            .filter(|value| binds_early(&parameter_text(value, &deck.sources)))
-            .map(std::ptr::from_ref)
-            .collect();
+        }
     }
 
     /// Finds the subcircuit `name` as seen from the definition named
@@ -710,7 +799,7 @@ impl<'a> Expander<'a> {
         &mut self,
         element: &'a Element,
         path: &str,
-        scope: &dyn ParamScope,
+        scope: &Scope,
         context: &str,
         stack: &mut Vec<String>,
         ports: &HashMap<String, String>,
@@ -904,7 +993,7 @@ impl<'a> Expander<'a> {
     fn flatten_waveform(
         &self,
         waveform: Option<&Waveform>,
-        scope: &dyn ParamScope,
+        scope: &Scope,
     ) -> Result<Option<FlatWaveform>> {
         let Some(waveform) = waveform else {
             return Ok(None);
@@ -976,7 +1065,7 @@ impl<'a> Expander<'a> {
         &mut self,
         inst: &'a SubcktInstance,
         path: &str,
-        caller: &dyn ParamScope,
+        caller: &Scope,
         context: &str,
         stack: &mut Vec<String>,
         ports: &HashMap<String, String>,
@@ -1018,11 +1107,7 @@ impl<'a> Expander<'a> {
                 ),
             ));
         }
-        let locals = self.resolve_instance(def, inst, caller)?;
-        let scope = Scope {
-            locals: &locals,
-            parent: caller,
-        };
+        let scope = self.resolve_instance(def, inst, caller)?;
         let child_path = format!("{path}{}.", inst.name);
         let nested_context = format!("{qualified}.");
         let child_ports: HashMap<String, String> = def

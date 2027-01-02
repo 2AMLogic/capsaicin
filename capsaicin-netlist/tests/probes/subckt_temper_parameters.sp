@@ -1,5 +1,5 @@
-* Definitions reading temper are evaluated last and win over other values.
-* observe: no_global no_global_false spelled body transitive conditional explicit_temper overridden overridden_number later_number reads_last reads_final ordinary kept_default
+* Which definitions ngspice substitutes when a subcircuit uses temper.
+* observe: no_global no_global_false spelled body transitive conditional explicit_temper overridden overridden_number later_number reads_last reads_final ordinary kept_default equal_left equal_right equal_grouped indirect_left indirect_grouped body_left body_grouped unused unused_chain element_left element_grouped mixed both_local
 * No global temper: subckt_parameter_collisions.sp has the cases with one.
 .param g=20 p=50
 
@@ -64,5 +64,60 @@ X14 kept_default s14 q={p}
 .subckt s14 out params: p=8 q=0 temper=3
 .param p={temper}
 V1 out 0 {q}
+.ends
+
+* A name directly before == allows the override. A closing parenthesis
+* between the name and the operator changes the result.
+X15 equal_left s15 p=9
+.subckt s15 out params: p={temper==3} temper=3
+V1 out 0 {p}
+.ends
+X16 equal_right s16 p=9
+.subckt s16 out params: p={3==temper} temper=3
+V1 out 0 {p}
+.ends
+X17 equal_grouped s17 p=9
+.subckt s17 out params: p={(temper)==3} temper=3
+V1 out 0 {p}
+.ends
+
+* The same distinction applies through p and in the body.
+X18 indirect_left s18 q=8
+.subckt s18 out params: q={p==3} p={temper} temper=3
+V1 out 0 {q}
+.ends
+X19 indirect_grouped s19 q=8
+.subckt s19 out params: q={(p)==3} p={temper} temper=3
+V1 out 0 {q}
+.ends
+X20 body_left s20 p=9
+.subckt s20 out params: p=0 temper=3
+.param p={1+Temper == 4}
+V1 out 0 {p}
+.ends
+X21 body_grouped s21 p=9
+.subckt s21 out params: p=0 temper=3
+.param p={1+(Temper) == 4}
+V1 out 0 {p}
+.ends
+
+* As in ordinary, q reads the caller's p. Nothing needs the local p,
+* so the missing temper is harmless, even through another definition.
+X22 unused s22 p=9 q={p}
+.subckt s22 out params: p={temper} q=0
+V1 out 0 {q}
+.ends
+X23 unused_chain s23
+.subckt s23 out params: p={temper} q={p+1} r={p==50}
+V1 out 0 {r}
+.ends
+* The first p in p==p reads 50 and the second reads 3, even after
+* another source has used the deferred definition.
+X24 element_left element_grouped mixed both_local s24
+.subckt s24 a b c d params: p={temper} temper=3 r={p==p} t={(p)==p}
+V1 b 0 {(p)==3}
+V2 a 0 {p==3}
+V3 c 0 {r}
+V4 d 0 {t}
 .ends
 .op

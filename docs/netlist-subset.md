@@ -193,11 +193,11 @@ into a flat circuit:
 
 ### Parameters of a call
 
-Each name gets one value per call. An explicit value on the `X` line wins
-over the last `.param` assignment to that name in the body, which wins over
-the formal default, except for [definitions that read
-`temper`](#definitions-that-read-temper). Repeating a name in the formal list or in the arguments
-of one `X` line is `error[duplicate_name]`.
+An explicit value on the `X` line wins over the last `.param` assignment
+to that name in the body, which wins over the formal default. There is an
+exception for [definitions that read `temper`](#definitions-that-read-temper).
+Repeating a name in the formal list or in the arguments of one `X` line is
+`error[duplicate_name]`.
 
 The order of evaluation decides which value an expression reads.
 
@@ -238,27 +238,35 @@ Even a default can read the caller. With the same global `g=7` and
 `error[undefined_parameter]`. The equivalent test `p={g<4}` stays after
 `g=3` and gives 1.
 
-Step 4 depends on spelling. It never moves a definition that reads
-`temper`. An early value starts with a number that has at
+Step 4 depends on spelling and applies only to ordinary bindings. An
+early value starts with a number that has at
 most one sign, so `{-5}` and `{+5}` are early but `{+-5}` is not. After
 that number, the operators `<`, `>`, `%`, `&&`, `||`, `!` and `?:` can occur.
 Parentheses, a trailing space inside the braces, or any of `+`, `-`, `*`,
 `/`, `^` and `=` after the number keep the value in place. For example,
 `{4>=g}`, `{(4>g)}` and `{4>g }` all use the local `g=3` above. Even
 `{(5)}` and `{5 }` stay in place. When printing a deck, the debug printer
-keeps the original spelling if rewriting it would change this order. If a
-program has replaced a parsed value, both expansion and the printer use the
-new value as printed.
+keeps the original spelling if rewriting it would change this order or
+the substitutions below. If a program has replaced a parsed parameter,
+both expansion and the printer use the new value as printed.
 
 #### Definitions that read `temper`
 
 `temper` is ngspice's circuit temperature, but a parameter may have that
-name. A header default or body assignment that reads `temper`, directly or
-through another such definition of the same subcircuit, takes no part in
-steps 1 to 4, apart from the check for header cycles. It is evaluated after
-them from the final values of the call. The last such definition of a name
-wins over every other value, even one on the `X` line. A definition of this
-kind that reads its own name is `error[undefined_parameter]`.
+name. ngspice defers a header default or body assignment that reads
+`temper` directly or through another deferred definition in the same
+subcircuit. After ordering the header, it sets these definitions aside.
+Where an element uses one, the last deferred definition of that name
+takes precedence even over an explicit argument. It reads the final
+values of the call. A deferred definition that substitutes itself is
+`error[undefined_parameter]`.
+
+A bare name immediately before `==` uses ordinary lookup. Spaces between
+the name and `==` make no difference. In `p={temper==3}` this leaves `p`
+open to an explicit argument. In `p={(temper)==3}` or `p={3==temper}`,
+`p` is deferred. The same distinction applies to indirect references
+and to element values. With a global `p=50` and local `p={temper} temper=3`,
+`{p==p}` compares 50 with 3, while `{(p)==p}` compares 3 with 3.
 
 These values hold with or without a global `temper`.
 
@@ -268,8 +276,15 @@ These values hold with or without a global `temper`.
 | `X1 2 s temper=9` | `p={4>temper} temper=3` | 0 | `temper` itself can be set on the call |
 | `X1 2 s p=9` | `p={temper} temper=3` | 3 | the explicit value is ignored |
 | `X1 2 s q=5` | `p={q+1} q={temper} temper=3` | 4 | `p` reads `temper` through `q` |
+| `X1 2 s p=9` | `p={temper==3} temper=3` | 9 | the bare name precedes `==` |
+| `X1 2 s p=9` | `p={(temper)==3} temper=3` | 1 | grouping the name defers the test |
 
-An explicit value that reads `temper` follows steps 3 and 4 as usual.
+Explicit arguments follow steps 3 and 4. They cannot see deferred
+definitions of the call. For example, with a global `p=50`, no global
+`temper` and header `p={temper} q=0`, the call `X1 2 s p=9 q={p}` sets
+`q` to 50. A source reading only `{q}` works because it never needs the
+deferred `p`. Changing the source to `{p}` gives
+`error[undefined_parameter]` at `temper`.
 
 #### Nested instances and measurements
 

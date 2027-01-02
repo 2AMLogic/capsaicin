@@ -214,6 +214,41 @@ pub enum Element {
 }
 
 impl Element {
+    /// Visit each complete value, including optional source and waveform
+    /// arguments. The expander checks their spelling before instantiation.
+    pub(crate) fn visit_values(&self, mut visit: impl FnMut(&Expr)) {
+        match self {
+            Self::Resistor(e) | Self::Inductor(e) | Self::Capacitor(e) => {
+                visit(&e.value);
+                for (_, value) in &e.params {
+                    visit(value);
+                }
+            }
+            Self::VoltageSource(s) | Self::CurrentSource(s) => {
+                s.dc.iter().for_each(&mut visit);
+                if let Some(ac) = &s.ac {
+                    visit(&ac.magnitude);
+                    ac.phase.iter().for_each(&mut visit);
+                }
+                if let Some(waveform) = &s.waveform {
+                    waveform.visit_arguments(|arg| {
+                        if let Some(value) = arg {
+                            visit(value);
+                        }
+                    });
+                }
+            }
+            Self::Vcvs(c) | Self::Vccs(c) => visit(&c.gain),
+            Self::Ccvs(s) | Self::Cccs(s) => visit(&s.gain),
+            Self::Coupling(k) => visit(&k.k),
+            Self::SubcktInstance(x) => {
+                for (_, value) in &x.params {
+                    visit(value);
+                }
+            }
+        }
+    }
+
     pub fn name(&self) -> &str {
         match self {
             Element::Resistor(e) | Element::Inductor(e) | Element::Capacitor(e) => &e.name,
@@ -355,4 +390,70 @@ pub enum Waveform {
         td2: Option<Expr>,
         tau2: Option<Expr>,
     },
+}
+
+impl Waveform {
+    /// Visit arguments in netlist order. Include gaps between arguments
+    /// so that the printer can fill them with zeroes.
+    pub(crate) fn visit_arguments(&self, mut visit: impl FnMut(Option<&Expr>)) {
+        let values: &[Option<&Expr>] = match self {
+            Self::Pulse {
+                v1,
+                v2,
+                td,
+                tr,
+                tf,
+                pw,
+                per,
+            } => &[
+                Some(v1),
+                Some(v2),
+                td.as_ref(),
+                tr.as_ref(),
+                tf.as_ref(),
+                pw.as_ref(),
+                per.as_ref(),
+            ],
+            Self::Sin {
+                vo,
+                va,
+                freq,
+                td,
+                theta,
+                phase,
+            } => &[
+                Some(vo),
+                Some(va),
+                freq.as_ref(),
+                td.as_ref(),
+                theta.as_ref(),
+                phase.as_ref(),
+            ],
+            Self::Exp {
+                v1,
+                v2,
+                td1,
+                tau1,
+                td2,
+                tau2,
+            } => &[
+                Some(v1),
+                Some(v2),
+                td1.as_ref(),
+                tau1.as_ref(),
+                td2.as_ref(),
+                tau2.as_ref(),
+            ],
+            Self::Pwl { points } => {
+                for (t, v) in points {
+                    visit(Some(t));
+                    visit(Some(v));
+                }
+                return;
+            }
+        };
+        if let Some(last) = values.iter().rposition(Option::is_some) {
+            values[..=last].iter().copied().for_each(visit);
+        }
+    }
 }

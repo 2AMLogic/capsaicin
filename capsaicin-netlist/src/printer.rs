@@ -6,12 +6,11 @@
 //! round-trip property checked by the tests and the fuzz targets. Included
 //! files are printed in place; the `.include` card itself is gone.
 
-use std::borrow::Cow;
 use std::fmt;
 
 use crate::ast::*;
 use crate::expand::{binds_early, parameter_text};
-use crate::expr::Expr;
+use crate::expr::{before_equality, Expr};
 use crate::source::SourceMap;
 
 /// Appends `statement` and a newline to `out`.
@@ -137,27 +136,49 @@ pub fn write_element(element: &Element, out: &mut String) {
 }
 
 fn write_element_in(element: &Element, out: &mut String, sources: Option<&SourceMap>) {
+    let text = |expr: &Expr| value_text(expr, sources, false);
     match element {
         Element::Resistor(e) | Element::Inductor(e) | Element::Capacitor(e) => {
-            write_two_terminal(e, out)
+            out.push_str(&format!(
+                "{} {} {} {{{}}}",
+                e.name,
+                e.n_plus,
+                e.n_minus,
+                text(&e.value)
+            ));
+            for (name, value) in &e.params {
+                out.push_str(&format!(" {name}={{{}}}", text(value)));
+            }
         }
-        Element::VoltageSource(s) | Element::CurrentSource(s) => write_source(s, out),
+        Element::VoltageSource(s) | Element::CurrentSource(s) => write_source(s, out, &text),
         Element::Vcvs(c) | Element::Vccs(c) => {
             out.push_str(&format!(
                 "{} {} {} {} {} {{{}}}",
-                c.name, c.n_plus, c.n_minus, c.control_plus, c.control_minus, c.gain
+                c.name,
+                c.n_plus,
+                c.n_minus,
+                c.control_plus,
+                c.control_minus,
+                text(&c.gain)
             ));
         }
         Element::Ccvs(s) | Element::Cccs(s) => {
             out.push_str(&format!(
                 "{} {} {} {} {{{}}}",
-                s.name, s.n_plus, s.n_minus, s.sensing, s.gain
+                s.name,
+                s.n_plus,
+                s.n_minus,
+                s.sensing,
+                text(&s.gain)
             ));
         }
         Element::Coupling(k) => {
             out.push_str(&format!(
                 "{} {} {} {{{}}}",
-                k.name, k.inductor1, k.inductor2, k.k
+                k.name,
+                k.inductor1,
+                k.inductor2,
+                text(&k.k)
             ));
         }
         Element::SubcktInstance(x) => {
@@ -171,121 +192,66 @@ fn write_element_in(element: &Element, out: &mut String, sources: Option<&Source
     }
 }
 
-fn write_two_terminal(e: &TwoTerminal, out: &mut String) {
-    out.push_str(&format!(
-        "{} {} {} {{{}}}",
-        e.name, e.n_plus, e.n_minus, e.value
-    ));
-    write_params(&e.params, out, None);
+/// Preserve the spelling if normalizing it changes the order of a call
+/// or where ngspice substitutes a definition. The latter matters in
+/// element expressions too, e.g. `{(p)==3}` versus `{p==3}`.
+fn value_text(value: &Expr, sources: Option<&SourceMap>, parameter: bool) -> String {
+    let printed = value.to_string();
+    let Some(sources) = sources.filter(|_| parameter || printed.contains("==")) else {
+        return printed;
+    };
+    let text = parameter_text(value, sources);
+    if (parameter && binds_early(&text) != binds_early(&printed))
+        || before_equality(&text) != before_equality(&printed)
+    {
+        return text.into_owned();
+    }
+    printed
 }
 
 fn write_params(params: &[(String, Expr)], out: &mut String, sources: Option<&SourceMap>) {
     for (name, value) in params {
-        // Keep the original spelling only if normalizing it would reorder
-        // the call.
-        let printed = value.to_string();
-        let text = sources
-            .map(|s| parameter_text(value, s))
-            .filter(|text| binds_early(text) != binds_early(&printed))
-            .unwrap_or(Cow::Borrowed(&printed));
+        let text = value_text(value, sources, true);
         out.push_str(&format!(" {name}={{{text}}}"));
     }
 }
 
-fn write_source(s: &Source, out: &mut String) {
+fn write_source(s: &Source, out: &mut String, text: &dyn Fn(&Expr) -> String) {
     out.push_str(&format!("{} {} {}", s.name, s.n_plus, s.n_minus));
     if let Some(dc) = &s.dc {
-        out.push_str(&format!(" dc {{{dc}}}"));
+        out.push_str(&format!(" dc {{{}}}", text(dc)));
     }
     if let Some(ac) = &s.ac {
-        out.push_str(&format!(" ac {{{}}}", ac.magnitude));
+        out.push_str(&format!(" ac {{{}}}", text(&ac.magnitude)));
         if let Some(phase) = &ac.phase {
-            out.push_str(&format!(" {{{phase}}}"));
+            out.push_str(&format!(" {{{}}}", text(phase)));
         }
     }
     if let Some(waveform) = &s.waveform {
         out.push(' ');
-        write_waveform(waveform, out);
+        write_waveform(waveform, out, text);
     }
 }
 
-fn write_optional(values: &[Option<&Expr>], out: &mut String) {
-    let last = values.iter().rposition(Option::is_some);
-    if let Some(last) = last {
-        for value in &values[..=last] {
-            match value {
-                Some(v) => out.push_str(&format!(" {{{v}}}")),
-                None => out.push_str(" {0}"),
-            }
+fn write_waveform(waveform: &Waveform, out: &mut String, text: &dyn Fn(&Expr) -> String) {
+    out.push_str(match waveform {
+        Waveform::Pulse { .. } => "pulse(",
+        Waveform::Sin { .. } => "sin(",
+        Waveform::Pwl { .. } => "pwl(",
+        Waveform::Exp { .. } => "exp(",
+    });
+    let mut first = true;
+    waveform.visit_arguments(|arg| {
+        if !first {
+            out.push(' ');
         }
-    }
-}
-
-fn write_waveform(waveform: &Waveform, out: &mut String) {
-    match waveform {
-        Waveform::Pulse {
-            v1,
-            v2,
-            td,
-            tr,
-            tf,
-            pw,
-            per,
-        } => {
-            out.push_str(&format!("pulse({{{v1}}} {{{v2}}}"));
-            write_optional(
-                &[
-                    td.as_ref(),
-                    tr.as_ref(),
-                    tf.as_ref(),
-                    pw.as_ref(),
-                    per.as_ref(),
-                ],
-                out,
-            );
-            out.push(')');
+        first = false;
+        match arg {
+            Some(expr) => out.push_str(&format!("{{{}}}", text(expr))),
+            None => out.push_str("{0}"),
         }
-        Waveform::Sin {
-            vo,
-            va,
-            freq,
-            td,
-            theta,
-            phase,
-        } => {
-            out.push_str(&format!("sin({{{vo}}} {{{va}}}"));
-            write_optional(
-                &[freq.as_ref(), td.as_ref(), theta.as_ref(), phase.as_ref()],
-                out,
-            );
-            out.push(')');
-        }
-        Waveform::Pwl { points } => {
-            out.push_str("pwl(");
-            for (i, (t, v)) in points.iter().enumerate() {
-                if i > 0 {
-                    out.push(' ');
-                }
-                out.push_str(&format!("{{{t}}} {{{v}}}"));
-            }
-            out.push(')');
-        }
-        Waveform::Exp {
-            v1,
-            v2,
-            td1,
-            tau1,
-            td2,
-            tau2,
-        } => {
-            out.push_str(&format!("exp({{{v1}}} {{{v2}}}"));
-            write_optional(
-                &[td1.as_ref(), tau1.as_ref(), td2.as_ref(), tau2.as_ref()],
-                out,
-            );
-            out.push(')');
-        }
-    }
+    });
+    out.push(')');
 }
 
 /// Writes the whole deck: the title line followed by every statement.

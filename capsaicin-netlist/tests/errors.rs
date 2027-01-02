@@ -1079,6 +1079,12 @@ fn expansion_errors_name_the_offending_statement() {
             "<string>:5:11: error[undefined_parameter]: undefined parameter 'g'",
         ),
         (
+            // Changing the source in the unused probe to {p} forces the
+            // deferred default. The explicit 9 cannot supply its value.
+            "t\n.param p=50\nX1 z s p=9 q={p}\n.subckt s out params: p={temper} q=0\nV1 out 0 {p}\n.ends\n",
+            "<string>:4:26: error[undefined_parameter]: undefined parameter 'temper'",
+        ),
+        (
             // ngspice-47 substitutes a definition reading `temper` into
             // itself and fails, whatever the global p or the call says.
             "t\n.param p=7\n.subckt s a params: p={p+temper} temper=3\nV1 a 0 {p}\n.ends\nX1 1 s p=1\n",
