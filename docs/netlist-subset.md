@@ -183,11 +183,10 @@ into a flat circuit:
    not a parameter of the subcircuit is `error[unknown_parameter]`.
 4. Defaults that were not overridden are evaluated in the new scope.
    The body then evaluates its `.param` cards in that scope, using the
-   last assignment from those cards for each name. A reference from
-   another body assignment waits for that local value even when a
-   global parameter has the same name. The
-   `tests/probes/subckt_parameter_shadowing.sp` deck checks this against
-   ngspice.
+   last assignment from those cards for each name. Other assignments
+   in the same pass wait for that value even if an outer scope defines
+   the name. A direct self-reference can use the value available before
+   the pass, as in `tests/probes/subckt_parameter_shadowing.sp`.
 5. The instance's formal nodes map to the nodes it connects to. Node `0`
    and `.global` nodes keep their names; every other node of the body is
    prefixed with the instance path, as is every element name: `x1.r1`,
@@ -195,6 +194,14 @@ into a flat circuit:
 6. `F`/`H` find their sensing voltage source, and `K` its inductors, in
    the instance's own scope first, then in each enclosing instance, then
    at the top level.
+
+Defaults, body `.param` expressions and element values look up a name in
+the current instance first, then in each enclosing instance from nearest
+to outermost, then among the global parameters. An explicit `X` argument
+starts the same search in the caller. Each child sees its parent's
+resolved formal parameters and final body assignments, even those written
+after the child's `X` line. The deck `tests/probes/subckt_enclosing_params.sp`
+checks these rules across multiple calls and nesting levels.
 
 A subcircuit that instantiates itself is `error[recursive_subcircuit]`.
 Nesting is limited to 100 levels of instances and 100 levels of
