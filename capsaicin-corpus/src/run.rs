@@ -233,7 +233,9 @@ pub enum Selection {
 }
 
 impl Selection {
-    fn includes(&self, deck: &Deck) -> bool {
+    /// Whether `deck` belongs to this selection: the one membership rule,
+    /// shared by `run_all` and the corpus profiler.
+    pub fn includes(&self, deck: &Deck) -> bool {
         match self {
             Selection::Verified => deck.verified,
             Selection::Ci => deck.ci,
@@ -412,27 +414,30 @@ fn tail(path: &Path, fallback: &Path) -> String {
 /// the CI gate; `--only` names decks explicitly, whatever their flags, and
 /// combines with `--ci`; `--pdk` narrows any of these to one PDK.
 pub fn selection(m: &Manifest, pdk: Option<&str>, only: &[String], ci: bool) -> Selection {
-    let ids: Vec<String> = m
+    if only.is_empty() && pdk.is_none() {
+        return if ci {
+            Selection::Ci
+        } else {
+            Selection::Verified
+        };
+    }
+    let ids = m
         .deck
         .iter()
         .filter(|d| pdk.is_none_or(|p| p == d.pdk))
-        .filter(|d| only.is_empty() || only.iter().any(|i| i == &d.id))
-        // Without --only a deck must be verified; --ci then keeps only those
-        // in the gate. A deck named by --only runs whatever its flags say,
-        // and --ci still narrows it.
+        .filter(|d| !ci || d.ci)
+        // Without --only a deck must be verified. A deck named by --only
+        // runs whatever its flags say, and --ci still narrows it.
         .filter(|d| {
-            let named = only.iter().any(|i| i == &d.id);
-            (named || d.verified) && (!ci || d.ci)
+            if only.is_empty() {
+                d.verified
+            } else {
+                only.contains(&d.id)
+            }
         })
         .map(|d| d.id.clone())
         .collect();
-    if only.is_empty() && !ci && pdk.is_none() {
-        Selection::Verified
-    } else if only.is_empty() && ci && pdk.is_none() {
-        Selection::Ci
-    } else {
-        Selection::Ids(ids)
-    }
+    Selection::Ids(ids)
 }
 
 /// Run every deck in `selection`, in manifest order.
